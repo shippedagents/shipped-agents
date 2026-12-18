@@ -57,7 +57,7 @@ export const tradingRecordSchema = z
         at,
         by,
         flatAt: nullable(at).describe("When a run of the stop ended with nothing left open; null while the desk is still closing."),
-        runs: z.number().int().describe("How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."),
+        runs: z.number().int().describe("How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."),
         error: nullable(text).describe("What the last run left open, or why it failed."),
       }),
     ).describe("Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."),

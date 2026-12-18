@@ -197,10 +197,10 @@ test("each holding, network and account has its own key: a later holder of the a
   assert.notEqual(theirs, w.key);
   await w.refused(w.order("BTC", true, "0.01", "95000"), "not_approved", "holding-2");
   await w.refused(w.order("BTC", false, "0.01", "96000", { reduceOnly: true, tif: "Ioc" }), "not_approved", "holding-2");
+  const sent = w.hl.exchanged().length;
   const stop = await w.guard.stop("7");
-  assert.deepEqual(stop.closed.map((c) => [c.market, c.ok]), [["BTC", false], ["BTC", false], ["BTC", false]], "and the later holder's Stop cannot close the earlier client's position either");
-  assert.deepEqual([stop.rounds, stop.flat, stop.open.map((o) => [o.market, o.size])], [3, false, [["BTC", "0.03"]]]);
-  assert.match(stop.error!, /After 3 rounds these are still open: BTC 0\.03\./);
+  assert.deepEqual([stop.flat, stop.closed, w.hl.exchanged().length], [false, [], sent], "and the later holder's Stop sends nothing for the earlier client's position");
+  assert.match(stop.error!, /no longer approved/);
   assert.equal(w.hl.position(w.client.address, "BTC"), 3n * 10n ** 16n);
   assert.equal(w.hl.resting(w.client.address).length, 1, "nor touch the earlier seat's orders");
   assert.equal(w.trades.actions("holding-2").filter((a) => a.decision === "signed").length, 0);
@@ -493,13 +493,15 @@ test("Stop is checked again just before signing: an order whose reads were under
   assert.equal(w.hl.resting(w.client.address).length, 0);
 });
 
-test("Stop tries again from a fresh read when a round fails, and gives up after its rounds with the reason", async () => {
+test("a close whose answer was lost is not sent again while it may land; the desk's next round closes once it has expired, and Stop gives up after its rounds with the reason", async () => {
   let failing = 1;
   const w = await world({ fetch: (inner) => async (url, init) => (url.endsWith("/exchange") && JSON.parse(String(init.body)).action.type === "order" && failing-- > 0 ? Promise.reject(new TypeError("socket hang up")) : inner(url, init)) });
   w.hl.setPosition(w.client.address, "BTC", "0.03", "97000");
   const out = await w.guard.stop("7");
-  assert.deepEqual([out.rounds, out.flat, out.error, out.closed.map((c) => [c.market, c.ok])], [2, true, null, [["BTC", false], ["BTC", true]]]);
-  assert.deepEqual(w.paused, [2_000]);
+  assert.deepEqual([out.rounds, out.flat, out.closed.map((c) => [c.market, c.ok]), out.open.map((o) => o.kind)], [3, false, [["BTC", false]], ["unanswered", "position"]]);
+  assert.deepEqual(w.paused, [2_000, 2_000]);
+  w.tick(91_000);
+  assert.equal((await w.guard.retryStop("7"))!.flat, true);
   assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
 
   const down = await world();
@@ -906,7 +908,7 @@ test("an order whose answer was lost may land until 90 seconds after its nonce, 
   assert.deepEqual([w.trades.stopOf("holding-1")!.tries, w.trades.stopOf("holding-1")!.flat_at], [1, null]);
   await w.refused(w.order("BTC", true, "0.01", "90000"), "stopped");
 
-  w.tick(25_000);
+  w.tick(60_000);
   const again = (await w.guard.retryStop("7"))!;
   assert.deepEqual([again.flat, again.open], [true, []]);
   const stop = w.trades.stopOf("holding-1")!;
@@ -978,6 +980,7 @@ test("a Stop the venue could not finish is run again by the desk, whose closes a
   const out = await w.guard.stop("7");
   assert.deepEqual([out.flat, out.rounds], [false, 3]);
   w.hl.setDepth("BTC", "1");
+  w.tick(60_000);
   const again = (await w.guard.retryStop("7"))!;
   assert.deepEqual([again.flat, again.closed.map((c) => c.ok)], [true, [true]]);
   assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
@@ -1014,4 +1017,105 @@ test("the agent's outcome orders are held to the band around the mid and around 
   await w.refused(w.order("#6734700", true, "100", "0.36"), "off_price");
   assert.equal((await w.order("#6734700", true, "100", "0.295")).status?.state, "resting");
   await w.refused(w.order("#6734700", false, "100", "0.26"), "off_price");
+});
+
+test("an immediate order whose answer was lost keeps Stop from ending flat until it can no longer land, and the desk's next round closes what it opened", async () => {
+  const w = await stalled();
+  w.lose("request");
+  await assert.rejects(w.order("BTC", true, "0.01", "99000", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
+  const out = await w.guard.stop("7");
+  assert.deepEqual([out.flat, out.open.map((o) => [o.kind, o.market])], [false, [["unanswered", "BTC"]]]);
+  // It lands after the stop's read.
+  w.hl.setPosition(w.client.address, "BTC", "0.01", "97123.5");
+  w.tick(91_000);
+  assert.equal((await w.guard.retryStop("7"))!.flat, true);
+  assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
+});
+
+test("an outcome sale counts the holding less the sales already resting or still in flight", async () => {
+  const w = await stalled();
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  // A renewal that drops the outcomes: only a sale up to the holding may go there.
+  w.setSeat({ ...w.seat(), mandate: { ...w.mandate, markets: ["BTC"] }, reach: ["outcomes:BTC"] });
+  w.lose("request");
+  await assert.rejects(w.order("#6734700", false, "40", "0.6", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
+  await w.refused(w.order("#6734700", false, "40", "0.6", { tif: "Ioc" }), "market_not_allowed");
+  assert.equal((await w.order("#6734700", false, "20", "0.6", { tif: "Ioc" })).status?.state, "filled", "what is left of the holding still sells");
+
+  const rests = await world();
+  rests.hl.setSpot(rests.client.address, "+6734700", "60");
+  rests.setSeat({ ...rests.seat(), mandate: { ...rests.mandate, markets: ["BTC"] }, reach: ["outcomes:BTC"] });
+  assert.equal((await rests.order("#6734700", false, "40", "0.66")).status?.state, "resting");
+  await rests.refused(rests.order("#6734700", false, "40", "0.66"), "market_not_allowed");
+});
+
+test("Stop sends no second close in a market while the first may still land", async () => {
+  const w = await stalled();
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  const closes = () => w.hl.exchanged().filter((s) => (s.body.action as { type: string }).type === "order").length;
+  w.lose("request");
+  const out = await w.guard.stop("7");
+  assert.equal(closes(), 0, "the lost close never reached the venue");
+  assert.equal(w.trades.actions("holding-1").filter((a) => a.kind === "order" && a.decision === "signed").length, 1, "and no other was signed");
+  assert.deepEqual([out.flat, out.open.map((o) => o.kind).sort()], [false, ["position", "unanswered"]]);
+  w.tick(91_000);
+  assert.equal((await w.guard.retryStop("7"))!.flat, true);
+  assert.equal(closes(), 1);
+});
+
+test("the desk's retries of a Stop run one round each, and wait twice as long each time nothing changes", async () => {
+  const w = await world();
+  w.hl.setPosition(w.client.address, "BTC", "0.03", "97000");
+  w.hl.setDepth("BTC", "0");
+  await w.guard.stop("7");
+  const paused = w.paused.length;
+  w.tick(60_000);
+  const first = (await w.guard.retryStop("7"))!;
+  assert.deepEqual([first.flat, first.rounds, w.paused.length], [false, 1, paused], "one round, no pauses");
+  w.tick(60_000);
+  assert.equal(await w.guard.retryStop("7"), null, "nothing changed, so the next waits two minutes");
+  w.tick(60_000);
+  assert.equal((await w.guard.retryStop("7"))!.rounds, 1);
+  w.tick(180_000);
+  assert.equal(await w.guard.retryStop("7"), null, "then four");
+  w.tick(60_000);
+  w.hl.setPosition(w.client.address, "BTC", "0.02", "97000");
+  assert.equal((await w.guard.retryStop("7"))!.flat, false);
+  w.tick(60_000);
+  w.hl.setDepth("BTC", "1000");
+  assert.equal((await w.guard.retryStop("7"))!.flat, true, "a change brings the next one back to a minute");
+});
+
+test("a Stop on a revoked key sends nothing, is not retried, and says what the client has to do", async () => {
+  const w = await world();
+  w.hl.setPosition(w.client.address, "BTC", "0.03", "97000");
+  w.hl.revoke(w.key);
+  w.tick(61_000);
+  const sent = w.hl.exchanged().length;
+  const out = await w.guard.stop("7");
+  assert.equal(w.hl.exchanged().length, sent);
+  assert.equal(out.flat, false);
+  assert.match(out.error!, /no longer approved/);
+  assert.equal(w.trades.stopOf("holding-1")!.blocked, "not_approved");
+  w.tick(3_600_000);
+  assert.equal(await w.guard.retryStop("7"), null);
+  assert.equal(w.trades.stopOf("holding-1")!.tries, 1);
+});
+
+test("a holder's read of the record is charged to the holder's wallet, which every seat it holds shares", async () => {
+  const w = await world();
+  await w.guard.view("7", "holder", "0x00000000000000000000000000000000000000AA");
+  assert.ok(w.budget.used("0x00000000000000000000000000000000000000aa", "holder") > 0);
+  assert.equal(w.budget.used("holding-1", "holder"), 0);
+});
+
+test("after the mandate's end, Stop sells what is left of an outcome holding beside the client's own resting sale of part of it", async () => {
+  const w = await world();
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  w.hl.clientOrder(w.client.address, "#6734700", false, "20", "0.9");
+  w.tick(8 * 86_400_000);
+  const out = await w.guard.stop("7");
+  assert.deepEqual(out.closed.map((c) => [c.market, c.size, c.ok]), [["#6734700", "40", true]]);
+  const close = w.trades.actions("holding-1").filter((a) => a.kind === "order" && a.decision === "signed").at(-1)!;
+  assert.deepEqual([close.size, close.counted], ["40", 0]);
 });

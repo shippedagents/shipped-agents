@@ -91,6 +91,12 @@ export const READS_PER_MINUTE = 4;
 const VIEW_MS = 15_000;
 /** Stop trading reads the account and sends what is left of its cancels and closes again, up to this many rounds. */
 export const STOP_ROUNDS = 3;
+/**
+ * The desk runs a stop that has not ended flat again, one round at a time: a minute after the last, and twice as long
+ * each time a round leaves the same things open, up to RETRY_MAX_S.
+ */
+const RETRY_S = 60;
+export const RETRY_MAX_S = 960;
 const STOP_PAUSE_MS = 2_000;
 /** A position worth less than this at its market's price is left by Stop trading: Hyperliquid takes no order under $10. */
 export const SMALL = 10n * ONE;
@@ -223,9 +229,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
   }
 
   /** Runs `work` in a lane of the venue's request budget, for the seat; as it is when the desk has no venue for it. */
-  const lane = <T>(seat: SeatMandate, name: Lane, work: () => Promise<T>): Promise<T> => {
+  /** Runs `work` in a lane of the request budget, charged to the seat, or to `payer` such as the holder's wallet. */
+  const lane = <T>(seat: SeatMandate, name: Lane, work: () => Promise<T>, payer = seat.holdingId): Promise<T> => {
     const venue = venues(seat.mandate.network);
-    return venue ? venue.run(name, seat.holdingId, work) : work();
+    return venue ? venue.run(name, payer, work) : work();
   };
 
   /** The address of the seat's key, made in the enclave the first time a paid seat's mandate needs it. Only the address leaves. */
@@ -248,6 +255,8 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
   const venueNow = (seat: SeatMandate) => now() + (offsets.get(seat.mandate.network) ?? 0);
   /** Whether an order whose answer was lost can no longer land: its action has expired by the venue's clock. */
   const expired = (seat: SeatMandate, r: { nonce: number | null; at: number }) => venueNow(seat) - (r.nonce ?? r.at * 1000) >= LOST_MS;
+  /** The seat's orders under this key whose answer never came and that may still land. */
+  const inFlight = (seat: SeatMandate) => trades.unanswered(seat.holdingId).filter((r) => same(r.account, seat.mandate.account) && r.network === seat.mandate.network && !expired(seat, r));
 
   function signer(seat: SeatMandate): LocalAccount {
     const name = tradeKeyName(seat);
@@ -533,8 +542,11 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     const state = early?.state ?? (market.kind === "outcome" ? await read(venue, seat).catch((e: Error) => unread(row, e, "The account")) : null);
     band(row, market, await markOf(venue, market).catch(() => null), input.buy, fixed(price));
     if (early) band(row, market, await outcomePrice(row, venue, market, fixed(size), early.state), input.buy, fixed(price));
+    // A sale resting or still in flight has spoken for that much of the holding already.
     const held = state?.positions.find((p) => p.market === market.name)?.size;
-    const reducing = input.reduceOnly || (!input.buy && market.kind === "outcome" && (held ? fixed(held) : 0n) >= fixed(size));
+    const resting = state?.orders.filter((o) => o.market === market.name && !o.buy).reduce((sum, o) => sum + fixed(o.size), 0n) ?? 0n;
+    const flying = market.kind === "outcome" ? inFlight(seat).filter((r) => r.market === market.name && r.buy === 0).reduce((sum, r) => sum + fixed(r.size), 0n) : 0n;
+    const reducing = input.reduceOnly || (!input.buy && market.kind === "outcome" && (held ? fixed(held) : 0n) - resting - flying >= fixed(size));
     if (!opens && !reducing) refuse(row, "market_not_allowed", `${input.market} is no longer one of the mandate's markets: an earlier mandate named it, so a position there may only be reduced, with a reduce-only order or an outcome sale up to the holding.`);
     const agentSale = origin.source === "agent" && reducing && !input.reduceOnly;
     const free = reducing && !agentSale;
@@ -698,10 +710,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     const byName = new Map(markets.map((m) => [m.name, m]));
     const scope = scopeOf(seat);
     const orders: StillOpen[] = state.orders.filter((o) => mine.has(o)).map((o) => ({ kind: "order", market: o.market, oid: o.oid, cloid: o.cloid, size: o.size, value: null, small: false }));
-    const unanswered: StillOpen[] = trades
-      .resting(seat.holdingId)
-      .filter((r) => r.oid === null && same(r.account, seat.mandate.account) && r.network === seat.mandate.network && !expired(seat, r))
-      .map((r) => ({ kind: "unanswered", market: r.market, oid: null, cloid: r.cloid, size: null, value: null, small: false }));
+    const unanswered: StillOpen[] = inFlight(seat).map((r) => ({ kind: "unanswered", market: r.market, oid: null, cloid: r.cloid, size: null, value: null, small: false }));
     const positions = state.positions.filter((p) => {
       const m = byName.get(p.market);
       return fixed(p.size) !== 0n && m !== undefined && m.kind !== "spot" && allows(scope, m);
@@ -709,21 +718,30 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     return [...orders, ...unanswered, ...positions.map((p): StillOpen => ({ kind: "position", market: p.market, oid: null, cloid: null, size: p.size, value: p.value, small: worthOf(byName.get(p.market)!, p) < SMALL }))];
   }
 
-  /** One round of closing, against the account as read: the agent's resting orders cancelled, then each position closed. */
+  /**
+   * One round of closing, against the account as read: the agent's resting orders cancelled, then each position closed,
+   * but none in a market where an order whose answer never came may still land: a second close there could sell past
+   * the holding once the first lands.
+   */
   async function closeRound(seat: SeatMandate, venue: Venue, origin: Origin, state: Account, markets: Market[]) {
     const cancelled = await cancelMine(seat, state, origin);
     const closed: Done<{ market: string; size: string }>[] = [];
-    for (const p of stillOpen(seat, state, markets).filter((o) => o.kind === "position")) {
+    const flying = new Set(inFlight(seat).map((r) => r.market));
+    const gone = new Set(cancelled.filter((c) => c.ok).map((c) => c.oid));
+    for (const p of stillOpen(seat, state, markets).filter((o) => o.kind === "position" && !flying.has(o.market))) {
       const market = markets.find((m) => m.name === p.market)!;
-      const size = fixed(p.size!);
+      // An outcome sale already resting, such as the client's own, has that part of the holding: sell the rest.
+      const offered = market.kind === "outcome" ? state.orders.filter((o) => o.market === p.market && !o.buy && !gone.has(o.oid)).reduce((sum, o) => sum + fixed(o.size), 0n) : 0n;
+      const size = fixed(p.size!) - offered;
+      if (market.kind === "outcome" && size <= 0n) continue;
       const buy = size < 0n;
       try {
         const mark = (await markOf(venue, market).catch(() => null)) ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
         // An outcome holding closes by selling it; only a perp takes the reduce-only flag.
         const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
-        closed.push({ market: p.market, size: p.size!, ...outcome(out) });
+        closed.push({ market: p.market, size: text(size), ...outcome(out) });
       } catch (error) {
-        closed.push({ market: p.market, size: p.size!, ok: false, error: (error as Error).message });
+        closed.push({ market: p.market, size: text(size), ok: false, error: (error as Error).message });
       }
     }
     return { cancelled, closed };
@@ -740,14 +758,14 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     return serial(seat.holdingId, () => lane(seat, "agent", () => closeNow(seat, origin)));
   }
 
-  async function closeNow(seat: SeatMandate, origin: Origin) {
+  async function closeNow(seat: SeatMandate, origin: Origin, rounds = STOP_ROUNDS) {
     const venue = venueOf(seat);
     const cancelled: Done<{ market: string; oid: number }>[] = [];
     const closed: Done<{ market: string; size: string }>[] = [];
     let open: StillOpen[] = [];
     let error: string | null = null;
     let state: Account | null = null;
-    for (let round = 1; round <= STOP_ROUNDS; round++) {
+    for (let round = 1; round <= rounds; round++) {
       try {
         const markets = await venue.markets(scopeOf(seat));
         state ??= await read(venue, seat);
@@ -762,10 +780,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
         error = (e as Error).message;
         state = null;
       }
-      if (round < STOP_ROUNDS) await pause(STOP_PAUSE_MS);
+      if (round < rounds) await pause(STOP_PAUSE_MS);
     }
     const still = open.filter((o) => !o.small).map((o) => (o.kind === "position" ? `${o.market} ${o.size}` : o.kind === "unanswered" ? `an order in ${o.market} whose answer was lost, until its action expires` : `order ${o.oid} in ${o.market}`));
-    return { cancelled, closed, rounds: STOP_ROUNDS, flat: false, open, error: error ?? `After ${STOP_ROUNDS} rounds these are still open: ${still.join(", ")}.` };
+    return { cancelled, closed, rounds, flat: false, open, error: error ?? `After ${rounds === 1 ? "this round" : `${rounds} rounds`} these are still open: ${still.join(", ")}.` };
   }
 
   function stoppable(agentId: string): SeatMandate {
@@ -779,7 +797,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
    * cancel its own orders; then the desk cancels them and closes every position in the markets the key acts in. It acts
    * on the seat's latest mandate, so it still works in the seat's grace and after a month without a mandate. It runs in
    * the request budget's Stop lane, which keeps room nothing else may use. Until a round ends flat, the desk's loop
-   * runs it again every minute (`retryStop`).
+   * runs it again (`retryStop`).
    */
   async function stop(agentId: string) {
     const seat = stoppable(agentId);
@@ -790,25 +808,44 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     return { stopped, ...(await stopRound(seat, { source: "client", taskId: null })) };
   }
 
-  async function stopRound(seat: SeatMandate, origin: Origin) {
-    let out: Awaited<ReturnType<typeof closeNow>>;
+  /**
+   * One run of a stop: the client's, with its STOP_ROUNDS rounds in the Stop lane, or the desk's retry, one round in the
+   * retry lane, which leaves the Stop lane's own room to the clients. With the key no longer approved it sends nothing
+   * and blocks the retries: only the client can close what is left then.
+   */
+  async function stopRound(seat: SeatMandate, origin: Origin, retry = false) {
+    const before = trades.stopOf(seat.holdingId);
+    const venue = venueOf(seat);
+    let out: Awaited<ReturnType<typeof closeNow>> & { blocked?: "not_approved" };
     try {
-      out = await serial(seat.holdingId, () => lane(seat, "stop", () => closeNow(seat, origin)));
+      out = await serial(seat.holdingId, () =>
+        lane(seat, retry ? "retry" : "stop", async () => {
+          if ((await principal(seat, venue).catch(() => null)) === false) {
+            const error = `The seat's key ${keyOf(seat)} is no longer approved for ${seat.mandate.account} on ${venue.name}, so the desk can neither cancel nor close anything. Close what is left in Hyperliquid's app, or approve the key again and stop trading again.`;
+            return { cancelled: [], closed: [], rounds: 0, flat: false, open: [], error, blocked: "not_approved" as const };
+          }
+          return closeNow(seat, origin, retry ? 1 : STOP_ROUNDS);
+        }),
+      );
     } catch (error) {
       out = { cancelled: [], closed: [], rounds: 0, flat: false, open: [], error: (error as Error).message };
     }
-    trades.tried(seat.holdingId, seconds(), out.flat, out.error);
+    const seen = out.flat ? null : JSON.stringify(out.open.map((o) => [o.kind, o.market, o.size]).sort());
+    const wait = out.flat ? null : retry && before?.seen === seen ? Math.min((before.wait ?? RETRY_S) * 2, RETRY_MAX_S) : RETRY_S;
+    trades.tried(seat.holdingId, seconds(), out.flat, out.error, { wait, seen, blocked: out.blocked ?? null });
     return out;
   }
 
   /**
-   * A stop that has not ended flat, run again by the desk's loop: its cancels and reduce-only closes are the desk's,
-   * which a stop does not refuse.
+   * A stop that has not ended flat, run again by the desk's loop once its wait is over: its cancels and reduce-only
+   * closes are the desk's, which a stop does not refuse. A stop blocked on a revoked key is left to the client.
    */
   async function retryStop(agentId: string) {
     const seat = lastOf(agentId);
-    if (!seat || !trades.stopped(seat.holdingId) || trades.stopOf(seat.holdingId)?.flat_at) return null;
-    return stopRound(seat, DESK);
+    const stop = seat ? trades.stopOf(seat.holdingId) : null;
+    if (!seat || !stop || stop.flat_at !== null || stop.blocked) return null;
+    if (seconds() < (stop.tried_at ?? stop.at) + (stop.wait ?? RETRY_S)) return null;
+    return stopRound(seat, DESK, true);
   }
 
   /** Lifts a stop. Only the client's signed resume calls this; a renewal or a wipe never does. */
@@ -823,14 +860,19 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
 
   /** A read of the account for the agent and the record, kept VIEW_MS and dropped when the seat signs anything. */
   const views = new Map<string, { at: number; load: Promise<{ markets: Market[]; approved: boolean; snap: Snapshot }> }>();
-  function viewed(seat: SeatMandate, venue: Venue, by: "agent" | "holder") {
+  function viewed(seat: SeatMandate, venue: Venue, by: "agent" | "holder", payer?: string) {
     const kept = views.get(seat.holdingId);
     if (kept && now() - kept.at < VIEW_MS) return kept.load;
     if (by === "agent") readPaced(seat);
-    const load = lane(seat, by, async () => {
-      const [markets, approved, snap] = await Promise.all([venue.markets(scopeOf(seat)), principal(seat, venue), snapshot(seat, venue, true)]);
-      return { markets, approved, snap };
-    });
+    const load = lane(
+      seat,
+      by,
+      async () => {
+        const [markets, approved, snap] = await Promise.all([venue.markets(scopeOf(seat)), principal(seat, venue), snapshot(seat, venue, true)]);
+        return { markets, approved, snap };
+      },
+      payer,
+    );
     views.set(seat.holdingId, { at: now(), load });
     load.catch(() => {
       if (views.get(seat.holdingId)?.load === load) views.delete(seat.holdingId);
@@ -842,10 +884,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
    * The account, what is left under each limit, and its change over the day and the month, as last read: for the agent
    * in its share of the request budget, and for the holder's record in the holder's.
    */
-  async function view(agentId: string, by: "agent" | "holder" = "agent") {
+  async function view(agentId: string, by: "agent" | "holder" = "agent", holder?: string) {
     const seat = live(agentId);
     const venue = venueOf(seat);
-    const { markets, approved, snap } = await viewed(seat, venue, by);
+    const { markets, approved, snap } = await viewed(seat, venue, by, holder?.toLowerCase());
     const value = snap.state.value === null ? null : usdc(fixed(snap.state.value));
     const now = value === null ? null : periods(seat, snap, value);
     const pnl = (p: ReturnType<typeof periodOf>) => ({ from: p.mark.at, start: BigInt(p.mark.value), moved: p.moved, change: -p.loss });
@@ -926,10 +968,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     await syncEvery(seat, venue, SYNC_MS, "desk");
   }
 
-  async function syncEvery(seat: SeatMandate, venue: Venue, ms: number, by: "desk" | "holder") {
+  async function syncEvery(seat: SeatMandate, venue: Venue, ms: number, by: "desk" | "holder", payer?: string) {
     if (now() - (synced.get(seat.holdingId) ?? -Infinity) < ms) return 0;
     synced.set(seat.holdingId, now());
-    return lane(seat, by, () => sync(seat, venue));
+    return lane(seat, by, () => sync(seat, venue), payer);
   }
 
   /**
@@ -991,7 +1033,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     book,
     tick,
     tidy,
-    sync: (seat: SeatMandate) => syncEvery(seat, venueOf(seat), SYNC_READ_MS, "holder"),
+    sync: (seat: SeatMandate, holder?: string) => syncEvery(seat, venueOf(seat), SYNC_READ_MS, "holder", holder?.toLowerCase()),
   };
 }
 

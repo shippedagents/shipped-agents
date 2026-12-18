@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recoverTypedDataAddress, toHex, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { OverBudget, requestBudget, storedLedger, type Lane } from "../src/trading/budget.ts";
 import { fixed } from "../src/trading/decimal.ts";
@@ -493,8 +494,8 @@ test("each request is weighed as Hyperliquid's docs list it, and a lane with no 
   const sent = hl.sent.length;
   await assert.rejects(venue.run("agent", "seat-a", () => venue.account(client.address, ["BTC"])), (e: VenueError) => e.code === "venue_busy" && /at their limit/.test(e.message));
   assert.equal(hl.sent.length, sent, "nothing was sent");
-  // Stop trading runs in its reserve, which the desk's own count never refuses.
-  assert.equal((await venue.run("stop", "seat-a", () => venue.account(client.address, ["BTC"]))).value, "0");
+  // A client's Stop runs in its reserve, the last 20 of the minute.
+  assert.equal(await venue.run("stop", "seat-a", () => venue.mode(client.address)), "default");
   tick(60_001);
   await venue.run("agent", "seat-a", () => venue.book({ name: "BTC" } as Market));
   await assert.rejects(venue.run("agent", "seat-a", () => venue.principal(client.address)), (e: VenueError) => e.code === "venue_busy" && /share/.test(e.message), "userRole's 60 is past one seat's 30");
@@ -558,6 +559,14 @@ test("the venue's clock is read from exchangeStatus and kept for a minute", asyn
   assert.equal(await venue.clock(), 4_000);
   tick(60_001);
   assert.equal(await venue.clock(), -3_000);
+  // A minute passes on Hyperliquid's clock, as a book read shows, while the desk's stands still: the reading is stale.
+  hl.setSkew(57_000);
+  await venue.book(await market(venue, "BTC"));
+  assert.equal(await venue.clock(), 57_000);
+  // The desk's clock steps back: the reading is stale too.
+  hl.setSkew(0);
+  tick(-30_000);
+  assert.equal(await venue.clock(), 0);
 });
 
 test("Stop keeps room no other lane may use, the upkeep a part no seat's work may, and each seat's agent and holder a share of their own", async () => {
@@ -568,15 +577,20 @@ test("Stop keeps room no other lane may use, the upkeep a part no seat's work ma
   await spend("agent", "seat-a", 500);
   await refused("agent", "seat-a", 1, /at its share/);
   await spend("holder", "seat-a", 150);
-  await refused("holder", "seat-a", 1, /reads of its trading record are at their share/);
+  await refused("holder", "seat-a", 1, /reads of its trading records are at their share/);
   await spend("agent", "seat-b", 250);
   await refused("agent", "seat-c", 1, /less what it keeps for Stop trading and for cancelling orders/);
   await refused("desk", null, 1, /less what it keeps/);
   await spend("upkeep", null, 150);
   await refused("upkeep", null, 1, /less what it keeps for Stop trading\./);
+  await refused("retry", "seat-a", 1, /less what it keeps for Stop trading\./);
   await spend("stop", "seat-a", 150);
-  await spend("stop", "seat-a", 100);
-  assert.equal(budget.used(), 1_300, "Stop is never held back by the desk's own count");
+  await refused("stop", "seat-b", 1, /at their limit for this minute\./);
+  assert.equal(budget.used(), 1_200, "Stop has the last 150 to itself, and never takes the desk past Hyperliquid's limit");
+  clock += 60_001;
+  await spend("retry", "seat-a", 1_050);
+  await refused("retry", "seat-b", 1, /less what it keeps for Stop trading\./);
+  await spend("stop", "seat-b", 150);
   clock += 60_001;
   await spend("agent", "seat-a", 500);
 });
@@ -602,20 +616,56 @@ test("a 429 holds every lane for its Retry-After, or for a backoff that doubles,
   assert.deepEqual([restarted.budget.used(), restarted.budget.waitUntil()], [1_200, clock + 3_000], "a restart keeps the count and the wait");
   clock += 3_001;
   await assert.rejects(restarted.venue.run("agent", "seat-a", () => restarted.venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /at their limit/.test(e.message), "the minute is still full");
-  assert.equal(await restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), "default", "and Stop may still go");
+  await assert.rejects(restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /at their limit for this minute\./.test(e.message), "for Stop as well");
 
   clock += 60_001;
-  hl.limit(2);
-  await assert.rejects(restarted.venue.mode(client.address), (e: VenueError) => e.code === "venue_busy");
-  assert.equal(restarted.budget.waitUntil(), clock + 2_000, "without a Retry-After, 2 seconds");
-  clock += 2_001;
-  // The minute counts as full, so only Stop sends again inside it.
-  await assert.rejects(restarted.venue.mode(client.address), (e: VenueError) => e.code === "venue_busy" && /at their limit/.test(e.message));
-  await assert.rejects(restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /answered 429/.test(e.message));
-  assert.equal(restarted.budget.waitUntil(), clock + 4_000, "a second 429 in a row waits twice as long");
-  clock += 64_001;
-  assert.equal(await restarted.venue.mode(client.address), "default");
+  assert.equal(await restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), "default");
   hl.limit(1);
   await assert.rejects(restarted.venue.mode(client.address), (e: VenueError) => e.code === "venue_busy");
-  assert.equal(restarted.budget.waitUntil(), clock + 2_000, "an answer in between starts the backoff again");
+  assert.equal(restarted.budget.waitUntil(), clock + 2_000, "without a Retry-After, 2 seconds");
+  // A 429 in a row waits twice as long, and an answer in between starts again from 2 seconds.
+  restarted.budget.limited(null);
+  assert.equal(restarted.budget.waitUntil(), clock + 4_000);
+  clock += 4_001;
+  restarted.budget.answered();
+  restarted.budget.limited(null);
+  assert.equal(restarted.budget.waitUntil(), clock + 2_000);
+});
+
+test("holders' reads of trading records are held to a share for each wallet, however many seats it holds, and to one cap for every wallet together", async () => {
+  const budget = requestBudget({ now: () => START });
+  const spend = (wallet: string, weight: number) => budget.run("holder", wallet, async () => budget.take(weight));
+  await spend("0xa", 150);
+  await assert.rejects(spend("0xa", 1), (e: Error) => e instanceof OverBudget && /at their share/.test(e.message));
+  await spend("0xb", 150);
+  await assert.rejects(spend("0xc", 1), (e: Error) => e instanceof OverBudget && /every holder/.test(e.message), "two wallets at their share leave no room for a third");
+  await budget.run("agent", "seat-a", async () => budget.take(500));
+});
+
+test("on Hyperliquid's testnet, a unified account with isolated and cross positions on the main exchange and on xyz is worth its spot USDC total, as Hyperliquid's portfolio shows", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/hyperliquid-unified-testnet.json", import.meta.url), "utf8")) as {
+    accounts: { markets: string[]; hyperliquidValue: string; positions: { coin: string; margin: string; unrealizedPnl: string }[]; responses: { spotClearinghouseState: unknown; clearinghouseState: Record<string, unknown>; frontendOpenOrders: Record<string, unknown> } }[];
+  };
+  const margins = new Set(fixture.accounts.flatMap((a) => a.positions.map((p) => `${p.coin.includes(":") ? "xyz" : "main"} ${p.margin}`)));
+  assert.deepEqual([...margins].sort(), ["main cross", "main isolated", "xyz cross", "xyz isolated"], "every kind of position the claim covers");
+  // Open profit and loss that the spot total already holds: adding it again would miss Hyperliquid's value.
+  assert.ok(Math.abs(fixture.accounts[0]!.positions.reduce((sum, p) => sum + Number(p.unrealizedPnl), 0)) > 10);
+  for (const [i, account] of fixture.accounts.entries()) {
+    const user = `0x${(i + 1).toString(16).padStart(40, "0")}` as const;
+    const { venue } = setup({
+      fetch: (inner) => async (url, init) => {
+        const body = JSON.parse(String(init.body)) as { type: string; user?: string; dex?: string };
+        const answer = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+        if (body.user?.toLowerCase() !== user) return inner(url, init);
+        if (body.type === "userAbstraction") return answer("unifiedAccount");
+        if (body.type === "spotClearinghouseState") return answer(account.responses.spotClearinghouseState);
+        if (body.type === "clearinghouseState") return answer(account.responses.clearinghouseState[body.dex ?? ""]);
+        if (body.type === "frontendOpenOrders") return answer(account.responses.frontendOpenOrders[body.dex ?? ""]);
+        return inner(url, init);
+      },
+    });
+    const read = await venue.account(user, account.markets);
+    assert.equal(read.value, account.hyperliquidValue, `account ${i + 1}`);
+    assert.deepEqual(read.positions.map((p) => p.market).sort(), [...account.markets].sort());
+  }
 });

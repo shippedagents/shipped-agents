@@ -103,7 +103,7 @@ Leverage: At most 2x the account's value, positions and resting orders in these 
 Loss limits: 50 USDC a day (UTC) and 200 USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends. Positions already open stay open and can lose more.
 Orders: At most 10 an hour, spot and outcome sales included. Cancels and reduce-only orders are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.
 Ends: 2027-01-15 00:00 UTC. After that the agent may only cancel its orders and send reduce-only orders.
-To stop: Use Stop trading from the CLI or MCP until the seat is released: the desk cancels the agent's resting orders, closes every position in these markets with immediate orders, yours as well, leaves spot balances as they are, and signs nothing more for the agent until you resume. If anything is left open, the desk tries again every minute. Revoking the key on Hyperliquid stops every signature, at any time.
+To stop: Use Stop trading from the CLI or MCP until the seat is released: the desk cancels the agent's resting orders, closes every position in these markets with immediate orders, yours as well, leaves spot balances as they are, and signs nothing more for the agent until you resume. If anything is left open, the desk keeps trying until it is closed, unless you revoke the key. Revoking the key on Hyperliquid stops every signature, at any time.
 When the seat ends: The desk cancels the agent's resting orders when the last month with this mandate ends, and deletes the key when the seat is released. Your positions stay. Revoke the key on Hyperliquid's API page as well.
 ```
 
@@ -174,11 +174,12 @@ An order that opens or adds to a position passes only when all of these hold:
 | The account and its ledger can be read, and the desk's requests to Hyperliquid have room this minute ([Request limits](#request-limits)) | `venue_unreadable`, `venue_busy` |
 
 A reduce-only order on a perpetual can only shrink a position, so it passes the mandate's limits, its hourly count, its
-end and the clock check. The agent's spot and outcome sales of what the account holds open nothing, so they pass the
-exposure limits; they still count toward the hour and stop when the mandate ends. A spot sale passes the loss limits
-too. An outcome sale is held to them, since selling into a thin book can give away what the holding was worth. Each of
-these orders still has to be in the mandate's markets, within the price band, with the key approved, and before you stop
-trading. A cancel passes for orders the agent placed itself; your own orders are refused with `not_agent_order`.
+end and the clock check. The agent's spot and outcome sales of what the account holds open nothing, counting the holding
+less the sales already resting or waiting for an answer, so they pass the exposure limits; they still count toward the
+hour and stop when the mandate ends. A spot sale passes the loss limits too. An outcome sale is held to them, since
+selling into a thin book can give away what the holding was worth. Each of these orders still has to be in the mandate's
+markets, within the price band, with the key approved, and before you stop trading. A cancel passes for orders the agent
+placed itself; your own orders are refused with `not_agent_order`.
 
 Each outcome order of the agent's, a buy or a sale, is checked against the book for its size as well. The desk averages
 what selling that size into the bids and buying it from the asks would cost. It refuses the order with `no_price` when
@@ -197,9 +198,9 @@ Every order goes out with a client order id that the desk records before sending
 is lost on the way back, the desk looks for the order on your account by that id, and an order it finds there counts as
 the agent's, even after an earlier read missed it. Until then, the trading record lists it under `resting` without an
 order id. Hyperliquid refuses a signed order a minute after it was signed, so the desk stops looking for it 90 seconds
-after it was signed, by Hyperliquid's clock; an immediate order never rests, so it is not looked for at all. A cancel of
-an order the desk has no order id for goes out by its client order id. After a lost answer, check your open orders on
-Hyperliquid as well.
+after it was signed, by Hyperliquid's clock; an immediate order never rests, so a read does not look for it among the
+open orders, but Stop counts it as open until then. A cancel of an order the desk has no order id for goes out by its
+client order id. After a lost answer, check your open orders on Hyperliquid as well.
 
 ### How a loss is measured
 
@@ -235,18 +236,19 @@ work.
 
 ### Request limits
 
-Hyperliquid limits the requests each internet address sends, to 1,200 units of weight a minute, and one desk sends
-every seat's requests from one address. The desk keeps its own count, which survives a restart. It sets 150 a minute
-aside for Stop trading alone, and 150 more for cancelling the agent's orders when a mandate no longer allows them and
-for the readings the loss limits are measured from. If Hyperliquid answers that the address is sending too much, the
-desk sends nothing for as long as Hyperliquid asks, or for 2 seconds doubling with each such answer in a row, and counts
-the minute as used up.
+Hyperliquid limits the requests each internet address sends, to 1,200 units of weight a minute, and one desk sends every
+seat's requests from one address. The desk keeps its own count, which survives a restart. It sets 150 a minute aside for
+your Stop trading alone, and 150 more for cancelling the agent's orders when a mandate no longer allows them, for the
+desk's further rounds of a stop, and for the readings the loss limits are measured from. Stop never takes the desk past
+Hyperliquid's limit. If Hyperliquid answers that the address is sending too much, the desk sends nothing for as long as
+Hyperliquid asks, or for 2 seconds doubling with each such answer in a row, and counts the minute as used up.
 
-Each seat's agent gets a share of 500 a minute, and your reads of the trading record a share of 150. An opening order's
-checks weigh 127 on a mandate in Hyperliquid's main perpetuals and one stock exchange, since the desk reads the
-account's ledger and mode before and after its value. Each further exchange adds 22, each spot token or outcome holding
-in the mandate's markets adds 2, and the minute's first order adds 60 to check the key's approval. That leaves room for
-three opening orders a minute on such a mandate; a mandate across more exchanges places fewer.
+Each seat's agent gets a share of 500 a minute, and your reads of your seats' trading records a share of 150 for your
+wallet, with 300 for every holder together. An opening order's checks weigh 127 on a mandate in Hyperliquid's main
+perpetuals and one stock exchange, since the desk reads the account's ledger and mode before and after its value. Each
+further exchange adds 22, each spot token or outcome holding in the mandate's markets adds 2, and the minute's first
+order adds 60 to check the key's approval. That leaves room for three opening orders a minute on such a mandate; a
+mandate across more exchanges places fewer.
 
 A read of the account is kept for 15 seconds, or until the agent's next order, and the agent can read the account or a
 market's book 4 times a minute beyond that; the next read is refused with `too_many_reads`. The list of markets and
@@ -287,15 +289,20 @@ npm run cli -- seat stop-trading 26697
 Stop is done when a fresh read of the account shows none of the agent's orders resting, no order of the agent's whose
 answer was lost and that could still land, and no position worth $10 or more in those markets. After each round of
 cancels and closes the desk reads the account, and while something is still open, such as a close that filled only in
-part, it sends what is left, up to three rounds. The answer lists every cancel and close and whether it went through,
-says whether the account ended flat (`flat`), and lists what is still open (`open`). Hyperliquid takes no order under
-$10, so a position worth less than that at the market's price can stay open; it is listed and marked `small`. An outcome
-whose book has too few bids within 5% of the price stays open in part, and counts as open.
+part, it sends what is left, up to three rounds. While an order of the agent's whose answer was lost may still land in a
+market, it sends no close there, so the two cannot sell past the holding. The answer lists every cancel and close and
+whether it went through, says whether the account ended flat (`flat`), and lists what is still open (`open`).
+Hyperliquid takes no order under $10, so a position worth less than that at the market's price can stay open; it is
+listed and marked `small`. An outcome whose book has too few bids within 5% of the price stays open in part, and counts
+as open.
 
-If the account is not flat after those rounds, the desk runs Stop again every minute until it is, and alerts its
-operator after the second run. The trading record's `stopped` says how many runs it took (`runs`), when the last one
-ended flat (`flatAt`), and what the last one left open (`error`). Revoking the key on Hyperliquid stops every signature
-as well, at any time, without the desk.
+If the account is not flat after those rounds, the desk runs one more round a minute later, and keeps going until it is,
+waiting twice as long each time nothing has changed, up to 16 minutes. It alerts its operator after the second run. If
+the seat's key is no longer approved on Hyperliquid, the desk can send nothing: it stops trying and alerts its operator
+at once, and what is left is yours to close in Hyperliquid's app, or to hand back by approving the key and stopping
+trading again. The trading record's `stopped` says how many runs it took (`runs`), when the last one ended flat
+(`flatAt`), and what the last one left open (`error`). Revoking the key on Hyperliquid stops every signature as well, at
+any time, without the desk.
 
 ### Resume trading
 

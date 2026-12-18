@@ -7,21 +7,24 @@ import type { DatabaseSync } from "node:sqlite";
  * it. Work runs in a lane; a request outside any lane counts as the desk's.
  *
  * - `agent`: what one seat's agent asks for, held to SEAT_SHARE for the seat.
- * - `holder`: the seat's trading record its holder reads, held to HOLDER_SHARE for the seat.
+ * - `holder`: the trading records a holder reads, held to HOLDER_SHARE for the holder's wallet however many seats it
+ *   holds, and to HOLDER_TOTAL for every holder together.
  * - `desk`: the desk's own reads for a seat, such as its fills.
  * - `upkeep`: the minute's cancels of orders a mandate no longer keeps, and the loss limits' value marks. It may use
  *   UPKEEP_RESERVE, which the three lanes above may not.
- * - `stop`: Stop trading and its retries. It may use the whole minute, STOP_RESERVE included, which nothing else may.
+ * - `retry`: the desk's own rounds of a stop that has not ended flat, with the same room as `upkeep`.
+ * - `stop`: a client's Stop trading. It may use the whole minute, STOP_RESERVE included, which nothing else may, and
+ *   never more: however many seats are stuck, the desk stays inside Hyperliquid's limit.
  *
  * When Hyperliquid answers 429 anyway (another process on the address, or its own count running ahead of ours), every
  * lane waits for its Retry-After, or a backoff that doubles with each 429 in a row, and the minute counts as full.
  */
-export type Lane = "agent" | "holder" | "desk" | "upkeep" | "stop";
+export type Lane = "agent" | "holder" | "desk" | "upkeep" | "retry" | "stop";
 
 export const PER_MINUTE = 1_200;
-/** Weight a minute only Stop trading may use. One Stop round weighs 72 to 136. */
+/** Weight a minute only a client's Stop trading may use. One Stop round weighs 72 to 136. */
 export const STOP_RESERVE = 150;
-/** Weight a minute only the upkeep and Stop lanes may use. */
+/** Weight a minute only the upkeep, retry and Stop lanes may use. */
 export const UPKEEP_RESERVE = 150;
 /**
  * Weight a minute one seat's agent may use: three opening orders a minute and the minute's approval read (60) on a
@@ -31,8 +34,10 @@ export const UPKEEP_RESERVE = 150;
  * every order, so a wider mandate places fewer a minute before the desk answers venue_busy.
  */
 export const SEAT_SHARE = 500;
-/** Weight a minute one seat's holder may spend reading its trading record: about one fresh read of the account. */
+/** Weight a minute one holder's wallet may spend reading its seats' trading records: about one fresh read of an account. */
 export const HOLDER_SHARE = 150;
+/** Weight a minute every holder together may spend on trading records, so they cannot crowd out the agents. */
+export const HOLDER_TOTAL = 300;
 
 const WINDOW_MS = 60_000;
 /** The first wait after a 429 without a Retry-After; each 429 in a row doubles it, up to a minute. */
@@ -83,7 +88,7 @@ export function retryAfterMs(header: string | null, nowMs: number): number | nul
   return Number.isNaN(at) ? null : Math.max(0, at - nowMs);
 }
 
-export function requestBudget({ perMinute = PER_MINUTE, stopReserve = STOP_RESERVE, upkeepReserve = UPKEEP_RESERVE, seatShare = SEAT_SHARE, holderShare = HOLDER_SHARE, ledger = null, now = () => Date.now() }: { perMinute?: number; stopReserve?: number; upkeepReserve?: number; seatShare?: number; holderShare?: number; ledger?: BudgetLedger | null; now?: () => number } = {}) {
+export function requestBudget({ perMinute = PER_MINUTE, stopReserve = STOP_RESERVE, upkeepReserve = UPKEEP_RESERVE, seatShare = SEAT_SHARE, holderShare = HOLDER_SHARE, holderTotal = HOLDER_TOTAL, ledger = null, now = () => Date.now() }: { perMinute?: number; stopReserve?: number; upkeepReserve?: number; seatShare?: number; holderShare?: number; holderTotal?: number; ledger?: BudgetLedger | null; now?: () => number } = {}) {
   const spent: Spent[] = ledger ? ledger.load(now() - WINDOW_MS) : [];
   let { until, strikes } = ledger ? ledger.held() : { until: 0, strikes: 0 };
   let pruned = now();
@@ -103,7 +108,7 @@ export function requestBudget({ perMinute = PER_MINUTE, stopReserve = STOP_RESER
     spent.push(row);
     ledger?.add(row);
   };
-  const capOf = (lane: Lane) => (lane === "stop" ? Infinity : lane === "upkeep" ? perMinute - stopReserve : perMinute - stopReserve - upkeepReserve);
+  const capOf = (lane: Lane) => (lane === "stop" ? perMinute : lane === "upkeep" || lane === "retry" ? perMinute - stopReserve : perMinute - stopReserve - upkeepReserve);
   const shareOf = (lane: Lane) => (lane === "agent" ? seatShare : lane === "holder" ? holderShare : null);
 
   return {
@@ -119,9 +124,10 @@ export function requestBudget({ perMinute = PER_MINUTE, stopReserve = STOP_RESER
       const { lane, seat } = here();
       if (now() < until) throw new OverBudget(`Hyperliquid asked this desk to slow down, so it sends nothing for ${Math.ceil((until - now()) / 1000)} seconds.`);
       const rows = recent();
-      if (total(rows) + weight > capOf(lane)) throw new OverBudget(lane === "upkeep" ? "This desk's requests to the venue are at their limit for this minute, less what it keeps for Stop trading." : "This desk's requests to the venue are at their limit for this minute, less what it keeps for Stop trading and for cancelling orders.");
+      if (total(rows) + weight > capOf(lane)) throw new OverBudget(lane === "stop" ? "This desk's requests to the venue are at their limit for this minute." : lane === "upkeep" || lane === "retry" ? "This desk's requests to the venue are at their limit for this minute, less what it keeps for Stop trading." : "This desk's requests to the venue are at their limit for this minute, less what it keeps for Stop trading and for cancelling orders.");
       const share = shareOf(lane);
-      if (share !== null && seat !== null && total(rows.filter((r) => r.lane === lane && r.seat === seat)) + weight > share) throw new OverBudget(lane === "holder" ? "This seat's reads of its trading record are at their share for this minute." : "This seat's requests to the venue are at its share for this minute.");
+      if (share !== null && seat !== null && total(rows.filter((r) => r.lane === lane && r.seat === seat)) + weight > share) throw new OverBudget(lane === "holder" ? "This wallet's reads of its trading records are at their share for this minute." : "This seat's requests to the venue are at its share for this minute.");
+      if (lane === "holder" && total(rows.filter((r) => r.lane === "holder")) + weight > holderTotal) throw new OverBudget("Reads of trading records by every holder together are at their limit for this minute.");
       record({ at: now(), weight, lane, seat });
     },
     /** Weight a request turned out to cost beyond what was taken, such as a long list's extra; never refused. */

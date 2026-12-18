@@ -27,7 +27,7 @@ The client signed a trading mandate with this seat. You trade the client's own a
 
 - **Perps** (such as BTC, or a stock perp such as xyz:TSLA): long or short with margin. Close with `reduceOnly` orders. Some stock perps are isolated margin only.
 - **Spot** (such as PURR/USDC or @107): buy with USDC, sell what the account holds. A sale of a holding opens nothing, so it passes the value, loss and exposure limits; it counts toward the hour's orders and stops when the mandate ends. Spot balances are the client's own, and `trade_close_all` leaves them.
-- **Outcomes** (such as #6734700, Yes or No of an outcome market): fully collateralised, priced between 0 and 1, and settled by the venue. Sell what the account holds to close; a sale beyond the holding takes the other side and counts as a new position. A sale counts toward the hour's orders, stops when the mandate ends, and is held to the loss limits.
+- **Outcomes** (such as #6734700, Yes or No of an outcome market): fully collateralised, priced between 0 and 1, and settled by the venue. Sell what the account holds to close; a sale beyond the holding takes the other side and counts as a new position. A sale counts toward the hour's orders, stops when the mandate ends, and is held to the loss limits. Sales of yours already resting or still waiting for an answer count against the holding first.
 
 A market an earlier month's mandate named on the same account, and this one does not, is closed to new positions: you may only reduce a position there, with `reduceOnly` orders or an outcome sale up to the holding.
 

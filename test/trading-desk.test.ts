@@ -265,7 +265,7 @@ test("an order whose answer was lost is cancelled by Stop and at the month's end
   assert.deepEqual((await seat.read()).resting, []);
 });
 
-test("a Stop that leaves a position open is run again each minute until flat, the operator is alerted after its second round, and the record says how it went", async () => {
+test("a Stop that leaves a position open is run again until flat, waiting longer while nothing changes, the operator is alerted after its second run, and the record says how it went", async () => {
   const seat = await tradingSeat({ approve: true });
   const { client, agentId } = seat;
   hl.setPosition(client.address, "BTC", "0.004", "97000");
@@ -286,7 +286,10 @@ test("a Stop that leaves a position open is run again each minute until flat, th
     hl.setDepth("BTC", "1000");
     await d.travel(61);
     await d.trading!.tick();
-    assert.equal(hl.position(client.address, "BTC"), 0n, "the desk's third round closed it");
+    assert.notEqual(hl.position(client.address, "BTC"), 0n, "nothing changed, so the third run waits two minutes");
+    await d.travel(61);
+    await d.trading!.tick();
+    assert.equal(hl.position(client.address, "BTC"), 0n, "the desk's third run closed it");
     assert.deepEqual(alerts(), []);
     const after = (await (await d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) })).json()) as { stopped: { flatAt: number | null; runs: number } };
     assert.equal(after.stopped.runs, 3);
@@ -310,4 +313,20 @@ test("a stopped seat keeps none of the agent's orders: the minute's tidy cancels
   await d.trading!.tick();
   assert.deepEqual(hl.resting(client.address), []);
   assert.equal(d.trading!.trades.actions(h.id).at(-1)!.source, "desk");
+});
+
+test("a Stop on a key the client revoked alerts the operator at once and is not run again", async () => {
+  const seat = await tradingSeat({ approve: true });
+  const { client, agentId } = seat;
+  hl.setPosition(client.address, "BTC", "0.004", "97000");
+  hl.revoke((await seat.read()).key!);
+  await d.travel(61);
+  const stop = await d.post(`/v1/seats/${agentId}/trading/stop`, await signed(client, agentId, STOP_TRADING));
+  assert.match(((await stop.json()) as { error: string }).error, /no longer approved/);
+  const alert = d.trading!.alerts().find((a) => a.key === `stop:${agentId}`);
+  assert.match(alert?.detail ?? "", /does not try again/);
+  const sent = hl.exchanged().length;
+  await d.travel(61);
+  await d.trading!.tick();
+  assert.equal(hl.exchanged().length, sent);
 });

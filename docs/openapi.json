@@ -19402,7 +19402,7 @@
                                       "type": "integer",
                                       "minimum": -9007199254740991,
                                       "maximum": 9007199254740991,
-                                      "description": "How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."
+                                      "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
                                     },
                                     "error": {
                                       "description": "What the last run left open, or why it failed.",
@@ -21537,7 +21537,7 @@
                               "type": "integer",
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991,
-                              "description": "How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."
+                              "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
                             },
                             "error": {
                               "description": "What the last run left open, or why it failed.",
@@ -22489,7 +22489,7 @@
                       "description": "What that read showed still open."
                     },
                     "error": {
-                      "description": "Why it is not flat, when it is not. The desk runs the stop again every minute until it is.",
+                      "description": "Why it is not flat, when it is not. The desk runs the stop again until it is, unless the seat's key is no longer approved.",
                       "type": [
                         "string",
                         "null"
@@ -22674,7 +22674,7 @@
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991,
-                                  "description": "How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
                                 },
                                 "error": {
                                   "description": "What the last run left open, or why it failed.",
@@ -23685,7 +23685,7 @@
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991,
-                                  "description": "How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
                                 },
                                 "error": {
                                   "description": "What the last run left open, or why it failed.",
@@ -40635,7 +40635,7 @@
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "How many times the stop has run, each of up to three rounds: once when the client stopped, then once a minute until it ends flat."
+                            "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
                           },
                           "error": {
                             "description": "What the last run left open, or why it failed.",

@@ -11,7 +11,7 @@ import type { ToolSpec } from "../tools.ts";
 import type { Wiper } from "../lifecycle.ts";
 import { silent, type Logger } from "../log.ts";
 import { fixed, usdc } from "./decimal.ts";
-import { createGuard, scopeOf, tradeKeyName, type Resting, type SeatMandate, type TradingSettings } from "./guard.ts";
+import { createGuard, RETRY_MAX_S, scopeOf, tradeKeyName, type Resting, type SeatMandate, type TradingSettings } from "./guard.ts";
 import { allows, buildMandate, mandateLines, TRADE_SKILL, TradingOff, usdcText, venueName, type Mandate, type MandateRequest, type Network } from "./mandate.ts";
 import { tradeStore, type ActionRow, type FillRow } from "./store.ts";
 import { tradeTools } from "./tools.ts";
@@ -164,8 +164,8 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
     if (!seat || !venue || !settings.on) return { ...base, resting: resting(), live: null, error: seat && !settings.on ? "Trading is off on this desk." : null };
     if (!current) return { ...base, resting: resting(), live: null, error: null };
     try {
-      await guard.sync(current).catch(() => 0);
-      const view = await guard.view(h.agent_id, "holder");
+      await guard.sync(current, h.client).catch(() => 0);
+      const view = await guard.view(h.agent_id, "holder", h.client);
       const pnl = (p: { from: number; start: bigint; moved: bigint; change: bigint } | undefined) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
       const closed = trades.fills(h.id, current.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
       return { ...base, resting: resting(), live: { approved: view.approved, value: view.state.value, unvalued: view.state.unvalued, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(view.pnl?.day), month: pnl(view.pnl?.month), closedOnAgentFills: usdcText(closed) } }, error: null };
@@ -194,12 +194,19 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
     }
   }
 
-  /** A stop that has run twice without ending flat needs the operator: the desk keeps trying every minute. */
+  /**
+   * A stop that has run twice without ending flat needs the operator, and one on a key the client revoked at once: the
+   * desk keeps trying the first, and cannot do anything about the second.
+   */
   function alerts() {
     return trades.unfinished().flatMap((s) => {
       const h = store.seats.get(s.holding_id) ?? null;
-      if (s.tries < 2 || !h || (h.state !== "active" && h.state !== "grace")) return [];
-      return [{ kind: "stop_failing" as const, key: `stop:${h.agent_id}`, detail: `Stop trading on seat ${h.agent_id} has not closed everything after ${s.tries} runs, the last at ${new Date((s.tried_at ?? s.at) * 1000).toISOString()}: ${s.error ?? "no reason recorded"}. The desk tries again every minute.`, since: s.at }];
+      if (!h || (h.state !== "active" && h.state !== "grace") || (s.tries < 2 && !s.blocked)) return [];
+      const last = new Date((s.tried_at ?? s.at) * 1000).toISOString();
+      const detail = s.blocked
+        ? `Stop trading on seat ${h.agent_id} cannot close what is left: the seat's key is no longer approved on Hyperliquid (${last}). The desk does not try again; the client closes it in Hyperliquid's app, or approves the key and stops trading again.`
+        : `Stop trading on seat ${h.agent_id} has not closed everything after ${s.tries} runs, the last at ${last}: ${s.error ?? "no reason recorded"}. The desk tries again, waiting longer each time nothing changes, up to ${RETRY_MAX_S / 60} minutes.`;
+      return [{ kind: "stop_failing" as const, key: `stop:${h.agent_id}`, detail, since: s.at }];
     });
   }
 

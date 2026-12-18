@@ -22,10 +22,11 @@ create table if not exists trade_marks (
   primary key (holding_id, period)
 );
 -- A stop holds for the seat until the holder's signed resume lifts it: renewals and a wipe of the seat's data leave it.
--- Until a round of it ends flat, the desk tries again every minute.
+-- Until a round of it ends flat, the desk tries again, waiting longer while nothing changes.
 create table if not exists trade_stops (
   holding_id text not null, at integer not null, by text not null, lifted_at integer,
-  flat_at integer, tries integer not null default 0, tried_at integer, error text
+  flat_at integer, tries integer not null default 0, tried_at integer, error text,
+  wait integer, seen text, blocked text
 );
 create index if not exists trade_stops_holding on trade_stops(holding_id, lifted_at);
 -- Orders the agent placed, by their action, that a read of the account showed no longer rest: filled, cancelled
@@ -124,6 +125,19 @@ export interface UnresolvedRow {
   gone: number;
 }
 
+/** A signed order whose answer never came, which may still land until its action expires: any time in force. */
+export interface UnansweredRow {
+  id: number;
+  at: number;
+  nonce: number | null;
+  cloid: string;
+  market: string;
+  buy: number;
+  size: string;
+  account: string;
+  network: string;
+}
+
 /** A stop as the desk keeps it, with how its rounds went. */
 export interface StopRow {
   at: number;
@@ -132,6 +146,12 @@ export interface StopRow {
   tries: number;
   tried_at: number | null;
   error: string | null;
+  /** Seconds after the last run before the desk runs the stop again. */
+  wait: number | null;
+  /** What the last run left open, to tell whether the next one changed anything. */
+  seen: string | null;
+  /** Why the desk does not run the stop again until the client stops trading again: `not_approved`. */
+  blocked: string | null;
 }
 
 /** The trading record: every action the guard decided, every fill of an order it signed, the value marks and stops. */
@@ -140,7 +160,7 @@ export function tradeStore(db: DatabaseSync) {
   const columns = new Set((db.prepare("pragma table_info(trade_actions)").all() as { name: string }[]).map((c) => c.name));
   if (!columns.has("cloid")) db.exec("alter table trade_actions add column cloid text");
   const stopColumns = new Set((db.prepare("pragma table_info(trade_stops)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["flat_at", "integer"], ["tries", "integer not null default 0"], ["tried_at", "integer"], ["error", "text"]] as const) if (!stopColumns.has(name)) db.exec(`alter table trade_stops add column ${name} ${type}`);
+  for (const [name, type] of [["flat_at", "integer"], ["tries", "integer not null default 0"], ["tried_at", "integer"], ["error", "text"], ["wait", "integer"], ["seen", "text"], ["blocked", "text"]] as const) if (!stopColumns.has(name)) db.exec(`alter table trade_stops add column ${name} ${type}`);
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
@@ -200,13 +220,13 @@ export function tradeStore(db: DatabaseSync) {
     },
     stopped: (holdingId: string) => one<{ at: number; by: Source }>("select at, by from trade_stops where holding_id = ? and lifted_at is null order by at limit 1", holdingId) ?? null,
     /** The stop in force with how its rounds went, or null. */
-    stopOf: (holdingId: string) => one<StopRow>("select at, by, flat_at, tries, tried_at, error from trade_stops where holding_id = ? and lifted_at is null order by at limit 1", holdingId) ?? null,
+    stopOf: (holdingId: string) => one<StopRow>("select at, by, flat_at, tries, tried_at, error, wait, seen, blocked from trade_stops where holding_id = ? and lifted_at is null order by at limit 1", holdingId) ?? null,
     /** How a round of the stop in force ended: flat, or with what is still open. */
-    tried(holdingId: string, at: number, flat: boolean, error: string | null) {
-      run("update trade_stops set tries = tries + 1, tried_at = ?, flat_at = case when ? then ? else null end, error = ? where holding_id = ? and lifted_at is null", at, flat ? 1 : 0, at, error, holdingId);
+    tried(holdingId: string, at: number, flat: boolean, error: string | null, next: { wait: number | null; seen: string | null; blocked: string | null } = { wait: null, seen: null, blocked: null }) {
+      run("update trade_stops set tries = tries + 1, tried_at = ?, flat_at = case when ? then ? else null end, error = ?, wait = ?, seen = ?, blocked = ? where holding_id = ? and lifted_at is null", at, flat ? 1 : 0, at, error, next.wait, next.seen, next.blocked, holdingId);
     },
     /** Every seat whose stop is in force and has not ended flat. */
-    unfinished: () => all<{ holding_id: string } & StopRow>("select holding_id, at, by, flat_at, tries, tried_at, error from trade_stops where lifted_at is null and flat_at is null order by at"),
+    unfinished: () => all<{ holding_id: string } & StopRow>("select holding_id, at, by, flat_at, tries, tried_at, error, wait, seen, blocked from trade_stops where lifted_at is null and flat_at is null order by at"),
     resume(holdingId: string, at: number) {
       run("update trade_stops set lifted_at = ? where holding_id = ? and lifted_at is null", at, holdingId);
     },
@@ -239,6 +259,20 @@ export function tradeStore(db: DatabaseSync) {
          from trade_actions a
          where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed' and a.cloid is not null
            and (a.state is null or a.state = 'unknown' or exists (select 1 from trade_gone g where g.holding_id = ?1 and g.action_id = a.id))
+         order by a.id`,
+        holdingId,
+      ),
+    /**
+     * Signed orders whose answer never came, an immediate one included, that no read has found or given up on: until
+     * their action expires each may still land, and Stop counts it as open.
+     */
+    unanswered: (holdingId: string) =>
+      all<UnansweredRow>(
+        `select a.id, a.at, a.nonce, a.cloid, a.market, a.buy, a.size, a.account, a.network from trade_actions a
+         where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed' and a.cloid is not null
+           and (a.state is null or a.state = 'unknown')
+           and not exists (select 1 from trade_gone g where g.holding_id = ?1 and g.action_id = a.id)
+           and not exists (select 1 from trade_actions c where c.holding_id = ?1 and c.kind = 'cancel' and c.state = 'done' and c.cloid = a.cloid)
          order by a.id`,
         holdingId,
       ),

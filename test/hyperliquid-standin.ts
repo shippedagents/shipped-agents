@@ -203,7 +203,7 @@ export function hyperliquidStandIn({
         return [...agents].filter(([, a]) => a.user === user.toLowerCase()).map(([address, a]) => ({ name: a.name.replace(/ valid_until \d+$/, ""), address: getAddress(address), validUntil: a.validUntil ?? now() + 180 * DAY }));
       case "l2Book": {
         const px = marks.get(String(body.coin));
-        if (!px) return assets.size && [...assets.values()].some((a) => a.coin === body.coin) ? { coin: body.coin, time: now(), levels: [[], []] } : null;
+        if (!px) return assets.size && [...assets.values()].some((a) => a.coin === body.coin) ? { coin: body.coin, time: venueNow(), levels: [[], []] } : null;
         const mid = fixed(px);
         const step = mid / 1000n;
         const deep = (10_000n * ONE * ONE) / mid;
@@ -214,7 +214,7 @@ export function hyperliquidStandIn({
           for (const o of resting.filter((o) => o.coin === body.coin && o.buy === buy)) at.set(o.px, (at.get(o.px) ?? 0n) + o.sz);
           return [...at].sort(([a], [b]) => (buy ? (b > a ? 1 : -1) : a > b ? 1 : -1)).map(([p, sz]) => ({ px: text(p), sz: text(sz), n: 1 }));
         };
-        return { coin: body.coin, time: now(), levels: [side(true), side(false)] };
+        return { coin: body.coin, time: venueNow(), levels: [side(true), side(false)] };
       }
       default:
         return null;
@@ -461,6 +461,8 @@ export function hyperliquidStandIn({
     down: (value: boolean) => {
       down = value;
     },
+    /** The client revokes an approved key on Hyperliquid's API page. */
+    revoke: (agent: Address) => agents.delete(agent.toLowerCase()),
     /** The venue's clock runs `ms` ahead of the desk's (behind when negative). */
     setSkew: (ms: number) => {
       skew = ms;
