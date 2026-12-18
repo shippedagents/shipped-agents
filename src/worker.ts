@@ -50,7 +50,7 @@ import type { CheckRecord, Line, Step } from "./lines.ts";
 import { checksKey, shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
 import type { WorkroomFiles } from "./workroom/files.ts";
 import { entryOf, note, PART_WHY, reportOf, revised, tryOf, workParts, type HireWork, type PartWork } from "./subagents/hire.ts";
-import { PLAIN, PLAIN_NOW } from "./subagents/contain.ts";
+import { PLAIN_NOW } from "./subagents/contain.ts";
 import { outputsOf } from "./subagents/manifest.ts";
 import type { Sized } from "./subagents/sized.ts";
 import { openParts, partKey } from "./subagents/table.ts";
@@ -1090,7 +1090,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const rows = parts.rows(task.id);
     if (!rows.some((r) => r.state === "delivered")) return `No part of the hire could be delivered. ${rows[0]!.why ?? ""}`.trim();
     const outputs = rows.map((row) => (row.state === "delivered" ? runs.delivery(tryOf(task.id, row).key)!.delivery : null));
-    runs.deliver(task.id, await reportOf(hire, rows.map((row, i) => entryOf(row, outputs[i]?.stuck.length ?? 0)), outputs), now());
+    runs.deliver(task.id, await reportOf(hire, rows.map((row, i) => entryOf(row, outputs[i] ?? null)), outputs), now());
     return "delivered";
   }
 
@@ -1514,7 +1514,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(round ? { evidenceClosed: "While you work on a revision note, step one stays the job's evidence until you deliver again, so nothing else is posted on the job. Put progress in the delivery." } : part ? { evidenceClosed: "You work one part of this job, and its evidence is for the whole of it. Put progress in your delivery." } : {}),
         budget,
         delivered: () => slot.get() !== null,
-        deliver: (delivery: Delivery) => slot.put(part ? PLAIN[PLAIN_NOW]!(redact(delivery) as Delivery) : (redact(delivery) as Delivery)),
+        deliver: (delivery: Delivery) => slot.put(part ? PLAIN_NOW.plain(redact(delivery) as Delivery) : (redact(delivery) as Delivery)),
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,

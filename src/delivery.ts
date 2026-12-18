@@ -303,7 +303,7 @@ const paidCallsOf = (list: { paid: number; succeeded: number }[]) => {
 export function partRecordOf(lines: readonly Line[]): PartRecord {
   const report = { deliverable: { payments: [], stuck: [] }, transcript: lines } as unknown as ReportLike;
   const { requests, endpoints } = sectionsOf(report);
-  return { transcript: lines.at(-1)!.hash, lines: lines.length, requests: requests.length, endpoints: endpoints as string[], paidCalls: outcomeOf(report, null).paidCalls ?? { paid: 0, succeeded: 0 } };
+  return { transcript: lines.at(-1)!.hash, lines: lines.length, requests: requests.length, endpoints: endpoints as string[], paidCalls: outcomeOf(report, null).paidCalls ?? { paid: 0, succeeded: 0 }, at: lines.at(-1)!.at };
 }
 
 /** The parts as step one shows them, read from the manifest and the sections it places in the body. */

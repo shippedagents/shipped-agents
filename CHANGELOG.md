@@ -21,8 +21,10 @@ All notable changes to this project are recorded here. The format follows
   key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
   text is made plain before it is signed: one kind of line break and space, tabs as spaces where blocks turn on them,
   closed code blocks, every `<` outside code written `&lt;`, and no link definitions; titles in headers are made plain
-  too. The signed list names that way (`plain`), and clients hold each part to the way it names and keep every earlier
-  one. The web app reads character references in a report's text as other Markdown readers do, but never into a
+  too. The signed list names the way each part was made plain (`plain`), and clients hold each part to the way it names,
+  to no older way than its time asks for (when its work log ended, and never before the terms were quoted), and keep
+  every earlier way. A way a client does not know fails for a part older than the client's list of ways, and leaves a
+  newer part not checked, with a note to update the client. The signed list is `shipped-agents/subagents/v2`. The web app reads character references in a report's text as other Markdown readers do, but never into a
   control, format, direction or separator character. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
   app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
 - A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
