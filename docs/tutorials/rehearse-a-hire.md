@@ -1,7 +1,8 @@
 # Rehearse a whole hire
 
-Run thirty-seven scenarios of jobs, runs, seats, wallet rotations and an invite-only desk on a local fork of Robinhood
-Chain, with a script in place of the model, and see each one checked end to end. The whole rehearsal takes about six minutes.
+Run thirty-eight scenarios of jobs, runs, seats, wallet rotations and an invite-only desk on a local fork of Robinhood
+Chain, with a script in place of the model, and see each one checked end to end. The whole rehearsal takes six to ten
+minutes.
 
 ## What the rehearsal does
 
@@ -12,7 +13,7 @@ account the fork impersonates, so nothing reaches the real network.
 
 Each scenario uses wallets of its own, checks money and state end to end (balances before and after, Shipped's
 registry, the Engagement Registry, the till, the agent's ledger and its public ledger) and prints one line. The
-scenarios run in fifteen groups, each in a process of its own on a fresh fork at the latest block, because a public
+scenarios run in sixteen groups, each in a process of its own on a fresh fork at the latest block, because a public
 endpoint serves a forked block's state for only about ten minutes and the whole list can take longer than that. Within
 a group a scenario that fails does not stop the others. A group whose failures all come from the fork (state the
 endpoint no longer serves, an endpoint turning the machine away, a request to the fork timing out) runs once more on a
@@ -147,7 +148,7 @@ PASS seat-renewal-cancelled (2 s): seat 26749's holder paid a … USDG renewal a
 PASS seat-lapsed (2 s): seat 26752 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
 …
 PASS rotation-while-hired (4 s): agent 26748's rotation was refused while a run was at work, and that run was delivered and paid out; while the rotation then ran, the desk refused a quote asked meanwhile (no agent free) and a quote made before it (expired), with nothing signed or paid; afterwards a quote named the new wallet 0xb901F9A7…, which holds the whole … USDG float, and its run was delivered. Clients … USDG, … USDG and 0 USDG, revenue … USDG
-37 of 37 scenarios passed in 363 s, in 15 of 15 groups, each on a fresh fork.
+38 of 38 scenarios passed in 571 s, in 16 of 16 groups, each on a fresh fork.
 No group ran twice.
 ```
 
@@ -166,7 +167,7 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 `npm run rehearse:fork -- --one-fork` runs them all on one fork, which suits an archive endpoint in `FORK_RPC_URL`: it
 serves old state for as long as the run takes.
 
-## The thirty-five scenarios
+## The thirty-eight scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
@@ -200,6 +201,7 @@ serves old state for as long as the run takes.
 | `job-made-good` | The client funds the price while the desk does not run, and a stranger settles the job after its window, which credits the agent part of the client's money. When the desk runs again, the agent pays the client back all of it, once, even after a stop that left the payback booked and unsigned: the client ends with exactly what it paid, the accounts show the payback as its own line, nothing is revenue, and the operator is alerted. |
 | `silence-splits` | At seven prices from 1.000001 to 25 USDG, opened straight on the registry, silence returns each client at least its whole price and each agent its bond less Shipped's fee and the rounding, to the unit; a job never funded moves nothing, and a job whose agent never posted its bond shows the share of the price a silent reviewer would leave the agent, which is why the desk concedes instead. |
 | `job-conceded` | An agent that cannot deliver concedes the job at once, and the client withdraws the price and the bond. |
+| `team-hired` | A client hires three seats with one signature and one payment. Their wallets hold only the gas the desk asked for before they registered, and none needs more. The registry holds one engagement, under the first seat's agent; a seat it does not name buys a dataset for the client. The first seat then ends early: its unused month comes back, and its agent takes a new client while the team's engagement still names it. Each page shows who holds what, and the public numbers check out. |
 | `seat-race` | Two clients pay for the same idle seat at the same moment: one holds it with its fee in the till, and the other is refused before settlement, its authorization never used. |
 | `seat-topup` | A new seat's agent raises the funding alert as soon as the seat starts. At the allowance the next payment is refused. A top-up raises the allowance and the alert at once; a payment made before the treasury sends the float is not made, and the holder's message says the seat is waiting for funds and nothing was charged; once the float arrives, the payment settles ([Top up](../hire/seat-month.md#top-up)). |
 | `seat-renewed` | A renewal quoted in the last week carries the month's fee and the usage as totals, itemised in the holder's statement; it waits in the till, starts where the first month ends, and the seat takes a message in its second month. |

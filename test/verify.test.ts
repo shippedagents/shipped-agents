@@ -18,7 +18,7 @@ import { CollateralError, type Pins, type QuoteVerdict } from "../src/evidence.t
 import { indexer, reasonOf, shippedRecords, type Indexer } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { deskVerifier } from "../src/mcp.ts";
-import { mountNumbers, numbers, shippedWallets, type Hire, type JobFacts, type NumbersDocument } from "../src/numbers.ts";
+import { mountNumbers, numbers, shippedWallets, type BundlePayment, type Hire, type JobFacts, type NumbersDocument } from "../src/numbers.ts";
 import { mountRecord, pages } from "../src/pages.ts";
 import { policyOf } from "../src/policy.ts";
 import { EMPTY_SKILLS, skillLine, type SkillLine } from "../src/skills/chain.ts";
@@ -46,6 +46,7 @@ let ledgers: Books;
 let record: PublicRecord;
 let till: PrivateKeyAccount;
 let hires: Hire[] = [];
+const bundles: BundlePayment[] = [];
 let pins: Pins;
 const served = new Map<string, string>();
 /** The terms the desk serves, by the hash an engagement holds. */
@@ -177,7 +178,7 @@ before(async () => {
     return doc ? c.body(doc, 200, { "content-type": "application/json; charset=utf-8" }) : c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
   });
   mountRecord(app, { site, record });
-  mountNumbers(app, numbers({ config, hires: () => hires, record, excluded: shippedWallets({ config, store, index, desk: w.accounts.desk.address, till: till.address }), jobOf, agents: () => store.agents.list().map((a) => a.agent_id), desk: w.accounts.desk.address, till: till.address, ttl: 0 }));
+  mountNumbers(app, numbers({ config, hires: () => ({ bundles, hires }), record, excluded: shippedWallets({ config, store, index, desk: w.accounts.desk.address, till: till.address }), jobOf, agents: () => store.agents.list().map((a) => a.agent_id), desk: w.accounts.desk.address, till: till.address, ttl: 0 }));
 });
 
 after(() => {
@@ -576,7 +577,8 @@ test("verify numbers lets a bundle's one payment back every seat of it, each cla
   type Claim = { amount: string; part: number };
   const as = (claims: Claim[], listed = parts, clients = [client, client]) => {
     hires.splice(0, hires.length, ...original);
-    for (const [i, { h, n }] of seats.entries()) hires[n] = { ...h, client: clients[i]!, payment: { payer: w.accounts.clientA.address, amount: claims[i]!.amount, tx, bundle: { id: "bundle-1", amount: listed.reduce((sum, p) => sum + BigInt(p), 0n).toString(), parts: listed, part: claims[i]!.part } }, moves: [] };
+    for (const [i, { h, n }] of seats.entries()) hires[n] = { ...h, client: clients[i]!, payment: { payer: w.accounts.clientA.address, amount: claims[i]!.amount, tx, bundle: { id: "bundle-1", part: claims[i]!.part } }, moves: [] };
+    bundles.splice(0, bundles.length, { id: "bundle-1", amount: listed.reduce((sum, p) => sum + BigInt(p), 0n).toString(), parts: listed });
   };
   const payments = async () => (await numbersRun()).checks.find((c) => c.name === "payments")!;
   const own = parts.map((amount, part) => ({ amount, part }));
@@ -592,7 +594,18 @@ test("verify numbers lets a bundle's one payment back every seat of it, each cla
     assert.match((await payments()).detail, /is listed differently by another hire, or for another client/, "every seat one client's");
     as([own[0]!, { amount: parts[1]!, part: 2 }]);
     assert.match((await payments()).detail, /its part 2 is not one of bundle bundle-1's 2/, "a part the bundle does not list");
+    as(own);
+    bundles[0]!.amount = (total + 1n).toString();
+    assert.match((await payments()).detail, /its bundle bundle-1's parts come to \d+, not the \d+ it was paid/);
+    bundles.length = 0;
+    assert.match((await payments()).detail, /the export lists no payment for its bundle bundle-1/);
+    // A desk from before v2 answers v1, where each seat carries the bundle's payment.
+    as(own);
+    const whole = bundles.splice(0)[0]!;
+    for (const { n } of seats) hires[n] = { ...hires[n]!, payment: { ...hires[n]!.payment!, bundle: { ...hires[n]!.payment!.bundle!, amount: whole.amount, parts: whole.parts } as never } };
+    assert.equal((await payments()).ok, true, "a v1 export from an older desk still checks");
   } finally {
+    bundles.length = 0;
     hires.splice(0, hires.length, ...original);
   }
 });

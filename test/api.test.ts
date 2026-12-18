@@ -267,14 +267,15 @@ test("stopping the loops waits for the steps in flight, and one failing part doe
   const slow = new Promise<void>((resolve) => (release = resolve));
   const worker = { start: () => void ran.push("worker started"), stop: async () => { ran.push("worker stopping"); await slow; ran.push("worker stopped"); } };
   const running = loops({ desk: { tick: async () => { throw new Error("desk broke"); } }, worker, pool: { keep: async () => void ran.push("pool") }, log: { error: (msg: string) => void ran.push(msg) } as never, metrics: { count: () => {} } }, { every: 60_000 });
-  await until(() => ran.includes("pool"), "the pool to run after the desk failed");
+  await until(() => ran.includes("pool") && ran.includes("desk loop failed"), "the pool to run beside the desk's loop, which failed");
   let stopped = false;
   const stopping = running.stop().then(() => (stopped = true));
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(stopped, false, "stop waits for the worker's steps");
   release();
   await stopping;
-  assert.deepEqual(ran, ["worker started", "desk loop failed", "pool", "worker stopping", "worker stopped"]);
+  assert.deepEqual(ran.slice(0, 3).sort(), ["desk loop failed", "pool", "worker started"]);
+  assert.deepEqual(ran.slice(3), ["worker stopping", "worker stopped"]);
 });
 
 test("the till's movements run in a loop of their own, so one waiting for its receipt holds no other loop", async () => {

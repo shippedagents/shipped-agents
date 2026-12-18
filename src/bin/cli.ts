@@ -461,7 +461,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.trade && values.seats !== undefined) throw new Usage("--trade goes with one seat at a time: each mandate names the key of its own agent.");
   const follow = (task: TaskView) => client.waitFor(task.id, {
     ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}),
-    onProgress: (p) => p.step === "state" && io.err(values.seats ? `Seat ${task.agentId}: ${p.detail}` : p.detail),
+    onProgress: (p) => p.step === "state" && io.err(p.detail),
   });
   if (values.seats !== undefined) {
     const count = Number(values.seats);
@@ -469,9 +469,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
     if (request.agentId || values.agent || prior) throw new Usage("--seats takes new seats with agents the desk picks: not with --renew, --agent or --resume.");
     if (!values.max) throw new Usage("With --seats, pass --max: the most you allow all the seats together to cost, in USDG.");
     const bundle = await client.takeSeats(request, count, { maxPrice: values.max, onProgress });
-    if (values.wait) {
-      for (const [i, task] of bundle.tasks.entries()) bundle.tasks[i] = await follow(task);
-    }
+    if (values.wait) bundle.tasks = await client.waitForSeats(bundle.bundleId, { onProgress });
     if (values.json) json(io, bundle);
     else {
       io.out(`\nBundle ${bundle.bundleId}: ${count} seats, ${usdgText(bundle.quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n))} USDG.`);
@@ -1135,8 +1133,8 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
-  --seats <n>           Take n new seats in one bundle: one engagement signed for each seat, then one payment for
-                        all of them. Every seat is taken or none is. Needs --max, the most for all of them.
+  --seats <n>           Take n new seats in one bundle, up to 100 where the desk has them free: one signature and one
+                        payment for all of them. Every seat is taken or none is. Needs --max, the most for all of them.
   --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
                         billed on your next renewal, so this bounds that bill. The desk's cap without it.
   --spend-cap <usdg>    The same for what the agent spends from its wallet.

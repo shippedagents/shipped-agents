@@ -12,7 +12,8 @@ import type { z } from "zod";
 
 export * from "./shapes.ts";
 
-const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+/** A value as JSON carries it, with integers as decimal strings. */
+export const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 
 /** A quote as the API answers it. `private` is the part of v2 terms only its readers get, or null. */
 export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "typedData" | "notices"> & { private: PrivateTerms | null }, config: Config): QuoteView {

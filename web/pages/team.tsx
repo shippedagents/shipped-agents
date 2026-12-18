@@ -2,11 +2,14 @@ import { useEffect, useState } from "preact/hooks";
 import { SESSION_HOURS } from "../../src/signing.ts";
 import { BUNDLE_MAX } from "../../src/terms-shape.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { date } from "../format.ts";
+import { KeptSeats } from "../kept.tsx";
 import { href } from "../routes.ts";
 import { Button, Field } from "../ui.tsx";
 import { deferred, type ModuleFile } from "./later.tsx";
 import * as host from "./team-host.ts";
+
+/** The most seats a list names one by one before it folds them. */
+export const LISTED = 10;
 
 declare const TEAM_FORM: ModuleFile;
 const TeamPanel = deferred<typeof import("./team-parts.tsx")>(TEAM_FORM, host);
@@ -15,7 +18,8 @@ export function SeatsPage() {
   const { saved, navigate, config, origin, session } = useApp();
   usePage("Team hire and your seats");
   const target = Math.min(config.team?.bundleMax ?? BUNDLE_MAX, BUNDLE_MAX);
-  const [bundle, setBundle] = useState<{ id: string; count: number } | null>(null);
+  /** The bundle just paid. `settling`: its payment was sent and had no receipt yet, so it may still open or lapse. */
+  const [bundle, setBundle] = useState<{ id: string; count: number; settling: boolean } | null>(null);
   const [opening, setOpening] = useState(false);
   const [progress, setProgress] = useState("");
   useEffect(() => {
@@ -34,26 +38,28 @@ export function SeatsPage() {
       try {
         const response = await fetch(`${origin}/v1/bundles/${encodeURIComponent(bundle.id)}`, { signal: AbortSignal.timeout(10_000), cache: "no-store" });
         if (!response.ok) throw new Error("Cannot read the bundle.");
-        const { seats, paid, bundleId } = await response.json() as { paid: boolean; bundleId: string; seats: { task: { state: string } | null }[] };
+        const { seats, paid, bundleId } = await response.json() as { paid: boolean; bundleId: string; seats: { task: { state: string; agentId: string } | null }[] };
         if (!paid || bundleId !== bundle.id || seats.length !== bundle.count) throw new Error("Cannot confirm the paid seats.");
         if (stopped) return;
         const active = seats.filter(({ task }) => task?.state === "working").length;
         if (active === seats.length) {
           setProgress(`All ${active} new seats are ready for messages.`);
           setOpening(false);
+          if (bundle.settling) saved.note({ kind: "team", id: bundle.id, product: "seat", title: `Team of ${active} seats`, at: Math.floor(Date.now() / 1000), seats: seats.map(({ task }) => task!.agentId) });
           return;
         }
         if (seats.some(({ task }) => task && ["ended", "failed", "refunded"].includes(task.state))) {
-          setProgress("Some seats did not open. Check the paid seats below before trying again.");
+          setProgress(bundle.settling ? "The payment did not settle, so the seats did not open. If it still lands, it goes back to your wallet. You can hire the team again." : "Some seats did not open. Check the paid seats below before trying again.");
           setOpening(false);
           return;
         }
-        setProgress(`${active} of ${seats.length} seats ready. Waiting for the remaining engagements.`);
+        setProgress(bundle.settling && active === 0 ? "Your payment is still settling. Do not pay again: the seats open here once it lands, and if it never does, nothing is taken." : `${active} of ${seats.length} seats ready. Waiting for the rest.`);
       } catch {
         if (stopped) return;
         setProgress("Checking the payment and seat status again. Do not repay.");
       }
-      if (Date.now() - started > 180_000) {
+      // A payment still settling holds the form until the chain decides it, which is within its authorization's life.
+      if (Date.now() - started > (bundle.settling ? 900_000 : 180_000)) {
         setProgress("Still waiting for the desk. Check the seats below before paying again.");
         setOpening(false);
         return;
@@ -65,9 +71,10 @@ export function SeatsPage() {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [bundle, origin]);
+  }, [bundle, origin, saved]);
   const [id, setId] = useState("");
-  const seats = saved.work().filter((w) => w.kind === "seat");
+  const seats = saved.work().filter((w) => w.kind === "seat" || w.kind === "team");
+  const opened = <KeptSeats items={seats} />;
   return (
     <div class="wrap page">
       <header class="page-head">
@@ -102,10 +109,10 @@ export function SeatsPage() {
       {target >= 2 && (
         <TeamPanel what="Loading bulk hire">
           {({ TakeSeats }) => (
-            <TakeSeats target={target} opening={opening} onPaid={(id, count) => {
+            <TakeSeats target={target} opening={opening} onPaid={(id, count, settling = false) => {
               setOpening(true);
-              setProgress("Payment sent. Checking each seat.");
-              setBundle({ id, count });
+              setProgress(settling ? "Your payment is still settling. Do not pay again: the seats open here once it lands." : "Payment sent. Checking each seat.");
+              setBundle({ id, count, settling });
             }} />
           )}
         </TeamPanel>
@@ -113,16 +120,14 @@ export function SeatsPage() {
       {seats.length ? (
         <section class="section stack-sm" aria-labelledby="seats-here">
           <h2 id="seats-here">Opened in this browser</h2>
-          <ul class="work-list">
-            {seats.map((s) => (
-              <li key={s.id}>
-                <A href={href.seat(s.id)} class="title">
-                  Seat {s.id}
-                </A>
-                <span class="meta">Opened in this browser {date(s.at)}</span>
-              </li>
-            ))}
-          </ul>
+          {seats.length > LISTED ? (
+            <details class="fold">
+              <summary>{seats.reduce((n, s) => n + (s.seats?.length ?? 1), 0)} seats</summary>
+              {opened}
+            </details>
+          ) : (
+            opened
+          )}
         </section>
       ) : null}
       <form

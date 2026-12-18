@@ -7,6 +7,7 @@ import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
 import type { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
+import { seatTerms } from "../team.ts";
 import { measuredRuntime, type Approval, type ApprovalReader, type EventEntry, type MeasuredRuntime } from "./runtime.ts";
 
 /**
@@ -243,6 +244,8 @@ export interface ChainContext {
   deeds?: Address;
   /** Step one exactly as served, for a job delivered in two steps: its hash, not the envelope's, is the job's evidence. */
   delivery?: string | null;
+  /** The terms the desk serves by hash, for a seat hired in a team: its engagement's terms name the seat and its own. */
+  terms?: (hash: Hash) => Promise<string>;
 }
 
 const firstLine = (error: unknown) => (error as Error).message.split("\n")[0]!.slice(0, 160);
@@ -253,7 +256,7 @@ const refused = (error: unknown) => error instanceof BaseError && Boolean(error.
  * What the chain shows: the engagement, the job's evidence hash, and each payment the report lists. A read that fails
  * leaves its check under `notChecked`; only an answer from the chain that does not match the report fails one.
  */
-export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, chainId, registry, deeds = DEEDS, delivery = null }: ChainContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[] }> {
+export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, chainId, registry, deeds = DEEDS, delivery = null, terms }: ChainContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[] }> {
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const warnings: string[] = [];
@@ -272,6 +275,10 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
         .engagement(BigInt(d.engagementId!))
         .catch((error: unknown) => (refused(error) ? null : Promise.reject(error)));
       if (!e) return { ok: false, detail: `The Engagement Registry has no engagement ${d.engagementId}.` };
+      if (d.product === "seat" && same(e.client, d.client) && !same(e.termsHash, d.termsHash) && terms) {
+        const document = await terms(e.termsHash);
+        if (hashOf(document) === e.termsHash.toLowerCase() && same(seatTerms(e, document, d.agentId) ?? "", d.termsHash)) return { ok: true, detail: `Engagement ${d.engagementId} on the Engagement Registry is this client's, for a team of seats, and its terms name this agent and these terms.` };
+      }
       const wrong = [e.agentId.toString() !== d.agentId && "agent", !same(e.client, d.client) && "client", !same(e.termsHash, d.termsHash) && "terms"].filter(Boolean);
       return { ok: wrong.length === 0, detail: wrong.length ? `Engagement ${d.engagementId} on the Engagement Registry names another ${wrong.join(", ")}.` : `Engagement ${d.engagementId} on the Engagement Registry names this agent, this client and these terms.` };
     });

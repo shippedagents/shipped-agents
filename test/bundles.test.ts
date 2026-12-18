@@ -5,9 +5,11 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { paymentIdOf, remaining, tokenAbi } from "../src/settlement.ts";
 import { bundleQuoteSchema, bundleViewSchema, configSchema } from "../src/hiring.ts";
+import { bundleSignatures } from "../src/openapi.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
-/** Bundles of seats: one quote for each seat, one engagement signed for each, one payment for all of them. */
+/** Bundles of seats: one quote for each seat, one signature for the team or one for each seat, one payment for all. */
 let d: DeskWorld;
 before(async () => {
   // A wallet takes up two quotes in a short time at most here, so a bundle of three pays only as one hire.
@@ -75,7 +77,7 @@ test("a bundle quotes one ordinary seat for each of as many free agents as asked
   for (const [seats, extra, status, code, detail] of [
     [free + 1, {}, 409, "not_enough_seats", new RegExp(`^This desk has ${free} seats free now, so a bundle takes at most ${free}\\.`)],
     [1, {}, 400, "bad_request", /A bundle is 2 seats or more/],
-    [26, {}, 400, "bad_request", /at most 25 seats/],
+    [101, {}, 400, "bad_request", /at most 100 seats/],
     [2, { agentId: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { agent: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { trading: { venue: "hyperliquid", account: client.address, markets: ["BTC"], maxPosition: "100", maxTotal: "100", maxLeverage: 1, maxLossDay: "10", maxLossMonth: "50", maxOrdersHour: 5, ends: Math.floor(Date.now() / 1000) + 86_400 } }, 400, "bad_request", /A bundle takes seats that do not trade/],
@@ -91,7 +93,7 @@ test("team limits cover existing agents after capacity falls and leave the dashb
   const prior = d.config.maxSeats;
   const wallet = await d.client();
   try {
-    for (const [limit, expected] of [[null, 25], [100, 25], [5, 5], [2, 2], [1, 1], [0, 0]] as const) {
+    for (const [limit, expected] of [[null, 100], [1_000, 100], [100, 100], [5, 5], [2, 2], [1, 1], [0, 0]] as const) {
       d.config.maxSeats = limit;
       const config = configSchema.parse(await (await d.request("/v1/config")).json());
       const team = config.team!;
@@ -167,7 +169,7 @@ test("a bundle is taken whole or not at all: a seat that cannot be taken when th
   for (const t of tasks) {
     const task = d.store.tasks.get(t.id)!;
     assert.equal(task.state, "failed");
-    assert.match(task.error!, /^One seat of this bundle could not be taken when its payment arrived \(seat \d+'s agent is no longer held for it\), so none was\. The whole payment goes back to the wallet that paid\.$/);
+    assert.equal(task.error, `One seat of this bundle could not be taken when its payment arrived (seat ${tasks[1]!.agent_id}'s agent is no longer held for it), so none was. Your payment of 3 USDG goes back to ${client.address}.`);
   }
   assert.equal(d.store.agents.get(tasks[0]!.agent_id)!.status, "idle", "the seat that could have been taken is free again");
   await settled(() => tasks.every((t) => d.till.forTask(t.id)[0]!.state === "refunded"), "both parts to go back");
@@ -253,7 +255,7 @@ test("a bundle's settlement the desk missed is found on the chain and takes ever
   }
 });
 
-test("a bundle counts once against the open quotes and as one hire against the wallet's own, once for each seat against the address's quotes, and one that cannot be quoted whole leaves no quote behind", async () => {
+test("a bundle counts once against the open quotes and as one hire against the wallet's own, once for every ten seats against the address's quotes, and one that cannot be quoted whole leaves no quote behind", async () => {
   for (let i = 0; i < 6; i++) await d.addAgent("seat");
   const client = await d.client(30_000_000n);
   // Open quotes: a bundle is quoted, paid and refunded as one, so it counts once, whatever its size.
@@ -279,11 +281,12 @@ test("a bundle counts once against the open quotes and as one hire against the w
   }
   assert.equal(open().n, 0, "the first seat's quote is not left open");
 
-  // From one address, a bundle spends the quote limit once for each seat, and a request the desk refuses spends nothing.
+  // From one address, a bundle spends the quote limit once for every ten seats, and a request the desk refuses spends nothing.
   const from = "198.51.100.77";
   const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: privateKeyToAccount(generatePrivateKey()).address, brief } }) }, from);
-  for (let i = 0; i < 5; i++) assert.equal((await quote(25)).status, 409, "too few seats free: refused before anything is counted");
-  for (let i = 0; i < 10; i++) assert.equal((await quote(4)).status, 201, `bundle ${i + 1} of four seats, ${4 * (i + 1)} of the forty allowed`);
+  while (d.store.agents.idle("seat").length < 11) await d.addAgent("seat");
+  for (let i = 0; i < 5; i++) assert.equal((await quote(100)).status, 409, "too few seats free: refused before anything is counted");
+  for (let i = 0; i < 20; i++) assert.equal((await quote(11)).status, 201, `bundle ${i + 1} of eleven seats, ${2 * (i + 1)} of the forty allowed`);
   const limited = await quote(2);
   assert.deepEqual([limited.status, ((await limited.json()) as { error: string }).error], [429, "rate_limited"]);
 
@@ -303,4 +306,77 @@ test("old bundles that were never paid are pruned with their quotes", async () =
   await d.travel(3_700);
   await d.desk.tick();
   assert.equal((await d.request(`/v1/bundles/${b.bundleId}`)).status, 404);
+});
+
+test("a payment that does not settle frees every agent at once and can be asked for again, and money that still arrives goes back", async () => {
+  while (d.store.agents.idle("seat").length < 4) await d.addAgent("seat");
+  const client = await d.client(2n * SEAT);
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).sendTransaction({ account: d.w.accounts.desk, chain: d.chains.chain, to: client.address, value: 10n ** 17n }) });
+  const away = await d.client();
+  const hold = d.desk.holdBundle;
+  let payload: Parameters<typeof hold>[2];
+  // The wallet empties itself between the check of its payment and the settlement, so the token refuses the transfer.
+  d.desk.holdBundle = async (...args) => {
+    payload = args[2];
+    const tasks = await hold(...args);
+    assert.ok(tasks.every((t) => d.store.agents.get(t.agent_id)!.status === "reserved"));
+    await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(client).writeContract({ account: client, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "transfer", args: [away.address, 2n * SEAT] }) });
+    return tasks;
+  };
+  const b = await bundle(client, 2);
+  let res: Response;
+  try {
+    res = await payBundle(client, b.bundleId, b.signatures);
+  } finally {
+    d.desk.holdBundle = hold;
+  }
+  assert.equal(res.status, 402, await res.clone().text());
+  const tasks = b.quotes.map((q) => d.store.tasks.forQuote(q.quoteId)!);
+  assert.deepEqual(tasks.map((t) => [t.state, d.store.agents.get(t.agent_id)!.status]), [["failed", "idle"], ["failed", "idle"]]);
+  assert.match(tasks[0]!.error!, /nothing was charged/);
+  assert.equal((await ask((await d.client()).address, d.store.agents.idle("seat").length)).status, 201, "another client is quoted every one of them");
+
+  // The signed authorization still stands until it lapses: whoever submits it once the wallet holds the money again.
+  await d.mint(client.address, 2n * SEAT);
+  const { authorization: auth, signature } = payload as { authorization: { from: Address; to: Address; value: string; validAfter: string; validBefore: string; nonce: Hex }; signature: Hex };
+  const { v, r, s: s0 } = parseSignature(signature);
+  const hash = await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [auth.from, auth.to, BigInt(auth.value), BigInt(auth.validAfter), BigInt(auth.validBefore), auth.nonce, Number(v), r, s0] });
+  await d.w.reads.waitForTransactionReceipt({ hash });
+  d.store.db.prepare("update till_payments set created_at = created_at - 600 where bundle = ?").run(paymentIdOf(auth));
+  await d.desk.tick();
+  await settled(() => tasks.every((t) => d.till.forTask(t.id)[0]!.state === "refunded"), "the late money to go back");
+  assert.equal(await d.balance(client.address), 2n * SEAT);
+  for (const t of tasks) assert.equal(d.store.tasks.get(t.id)!.error, `The payment settled after its request had ended. Your payment of 3 USDG goes back to ${client.address}.`, "each seat says it was refunded, as a seat paid alone does");
+});
+
+test("a settlement reported as failed whose money did arrive goes on, and one still waiting for its receipt holds its agents", async () => {
+  while (d.store.agents.idle("seat").length < 4) await d.addAgent("seat");
+  const client = await d.client(20_000_000n);
+  const arrived = await bundle(client, 2);
+  const first = await authorization(client, 2n * SEAT);
+  const tasks = await d.desk.holdBundle(arrived.bundleId, arrived.signatures, first.payload);
+  await first.submit();
+  await d.desk.settleFailed(first.payload, "transaction_failed: the request took too long to respond");
+  await until(() => tasks.every((t) => d.store.tasks.get(t.id)!.state === "working"), "both seats to open on the money that arrived", 30_000);
+
+  const waiting = await bundle(client, 2);
+  const second = await authorization(client, 2n * SEAT);
+  const held = await d.desk.holdBundle(waiting.bundleId, waiting.signatures, second.payload);
+  await d.desk.settleFailed(second.payload, "settlement_pending: no receipt yet");
+  assert.ok(held.every((t) => d.store.tasks.get(t.id)!.state === "paying" && d.store.agents.get(t.agent_id)!.status === "reserved"));
+  d.desk.canceled(second.payload, "done here");
+});
+
+test("signing seat by seat covers ten seats, and a larger bundle is told to sign once for the team", async () => {
+  while (d.store.agents.idle("seat").length < 11) await d.addAgent("seat");
+  const client = await d.client(40_000_000n);
+  const from = "198.51.100.78";
+  const res = await d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats: 11, request: { product: "seat", client: client.address, brief } }) }, from);
+  const b = bundleQuoteSchema.parse(await res.json());
+  const signatures = await Promise.all(b.quotes.map((q) => d.sign(client, q)));
+  const refused = await payBundle(client, b.bundleId, signatures);
+  assert.deepEqual([refused.status, await refused.json()], [400, { error: "bad_request", detail: "body: signatures covers a bundle of 10 seats or fewer, and this has 11. For a larger bundle, sign team.typedData once and send it as { signature }; an up-to-date Shipped Agents package does. Nothing was charged." }]);
+  assert.equal(await d.balance(client.address), 40_000_000n);
+  assert.ok(b.quotes.every((q) => d.store.agents.get(q.terms.agentId)!.status === "idle"));
+  assert.ok(bundleSignatures.safeParse({ signatures: signatures.slice(0, 10) }).success);
 });

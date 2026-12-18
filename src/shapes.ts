@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Problem } from "./skills/check.ts";
-import { privateTermsSchema, termsSchema } from "./terms-shape.ts";
+import { privateTermsSchema, teamTermsSchema, termsSchema } from "./terms-shape.ts";
 import { NETWORKS, TRADE_SKILL, VENUES } from "./trading/mandate.ts";
 import { tradingRecordSchema } from "./trading/shape.ts";
 
@@ -272,7 +272,7 @@ export const configSchema = z.strictObject({
     sessions: text,
     seats: text,
     sessionHoursMax: z.number().int().positive(),
-  }).optional().describe("Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. Each seat needs its own engagement signature. One payment covers the bundle."),
+  }).optional().describe("Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. One signature and one payment cover the bundle."),
   work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
@@ -371,9 +371,15 @@ export const featuredSchema = z.strictObject({
 export type FeaturedView = z.infer<typeof featuredSchema>;
 
 /** A bundle as quoted: its total and every seat's quote, in the order their signatures are sent. */
-export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });
+export const bundleQuoteSchema = z.strictObject({
+  bundleId: text,
+  total: units,
+  expiresAt: at,
+  quotes: z.array(quoteViewSchema),
+  team: z.strictObject({ terms: teamTermsSchema, termsHash: text, termsURI: text, typedData: typedDataSchema }).describe("What the client signs once for every seat: an engagement under the first seat's agent, whose terms name each seat's agent and the hash of that seat's own terms."),
+});
 /** A bundle as its client follows it: each seat's quote, and its task once taken. */
-export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });
+export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), engagementId: nullable(text).describe("The team's engagement on the registry, for a bundle signed for once; null until it is recorded, and for a bundle signed seat by seat."), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });
 
 /** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
 export interface Unreviewed {

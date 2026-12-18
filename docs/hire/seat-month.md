@@ -88,6 +88,11 @@ publishes in `/v1/config`. The terms and private part the desk serves for it mus
 A renewal cannot raise a cap you did not ask to raise, whatever the seat's status says. Asked for without the proof, a
 renewal quote carries the caps its request names, or the desk's, and says so in `notices`.
 
+Version 0.1.0 of the packages on npm cannot check the renewal of a seat hired in a team, so the desk answers it with 409
+`client_outdated`. Update the package, or name both `caps.model` and `caps.spend` in the request. A client of your own
+that reads a [team's terms](seat.md#several-seats-at-once) says so with the header
+`X-Team-Terms: shipped-agents/team-terms/v1` and gets the quote.
+
 ### Lower a cap during the month
 
 You can lower a seat's caps for the rest of its month, and your wallet's cap across its seats, with one signature and

@@ -107,6 +107,85 @@ it("the team dashboard and purchase form fit a phone with reachable team control
   }
 });
 
+it("a hundred seats are hired on a phone in two wallet prompts, and the dashboard folds them to lines that open one at a time", async () => {
+  for (let i = world.store.agents.idle("seat").length; i < 100; i++) await world.addAgent("seat");
+  const price = Number(world.config.prices.seat) / 1e6;
+  const wallet = await world.wallet({ usdgUnits: world.config.prices.seat * 100n });
+  const { page, context, problems } = await world.open({ ...PHONES[1]!, wallet });
+  // This browser already keeps as many hires as it lists.
+  await page.addInitScript((items) => localStorage.getItem("sa:work") ?? localStorage.setItem("sa:work", items), JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ kind: "submission", id: `s${i}`, product: "listing", title: `Listing ${i}`, at: 1 }))));
+  await page.goto(`${DESK}/seats#take-seats`);
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByText(`Choose 2 to 100 seats at ${price} USDG each for a month.`).waitFor();
+  await page.getByRole("button", { name: "Sign and pay for 2 seats" }).waitFor({ timeout: 20_000 });
+  const count = page.getByLabel("Seats", { exact: true });
+  await count.click();
+  await count.press("ControlOrMeta+a");
+  await count.pressSequentially("100");
+  await page.getByLabel("What every seat works on", { exact: true }).fill("Answer our partner inbox and keep notes on every thread.");
+  await page.getByText(`Your wallet asks twice: once to sign for all 100 seats, then once for one payment of ${price * 100} USDG.`).waitFor();
+  await page.getByRole("button", { name: "Sign and pay for 100 seats" }).click();
+  await page.getByText("All 100 new seats are ready for messages.").waitFor({ timeout: 60_000 });
+  assert.equal(wallet.calls.filter((method) => /^eth_sign|^personal_sign/.test(method)).length, 2, "the wallet asked twice");
+  assert.deepEqual(await measure(page, "after hiring a hundred seats"), []);
+  const kept = JSON.parse((await page.evaluate(() => localStorage.getItem("sa:work")))!) as { kind: string; title: string; seats?: string[] }[];
+  assert.deepEqual([kept.length, kept[0]!.kind, kept[0]!.title, kept[0]!.seats!.length, kept.at(-1)!.title], [100, "team", "Team of 100 seats", 100, "Listing 98"], "the team is one entry, so one earlier item makes room for it");
+  await page.getByText("Team of 100 seats").click();
+  assert.equal(await page.locator(".fold a").count(), 200, "its seats, under the hire's own confirmation and in the list kept here");
+
+  await page.getByRole("button", { name: "Sign and open your seats" }).click();
+  await page.getByRole("heading", { name: /^100 seats held by/ }).waitFor({ timeout: 20_000 });
+  assert.equal(await page.locator(".fleet-seat summary").count(), 100);
+  assert.equal(await page.locator(".fleet-seat textarea").count(), 0, "no seat's form is drawn until it is opened");
+  const first = page.locator(".fleet-seat").first();
+  await first.locator("summary").click();
+  await first.getByRole("textbox").fill("Draft replies to the three newest partner threads.");
+  await first.getByRole("button", { name: "Send" }).click();
+  await first.locator("summary").getByText(/Working|Done|Stopped/).waitFor({ timeout: 20_000 });
+  assert.deepEqual(await measure(page, "with a hundred seats listed"), []);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a team whose payment is still settling is followed on the page, with paying held until it lands, and no API address shown", async () => {
+  for (let i = world.store.agents.idle("seat").length; i < 2; i++) await world.addAgent("seat");
+  const price = Number(world.config.prices.seat) / 1e6;
+  const wallet = await world.wallet({ usdgUnits: world.config.prices.seat * 2n });
+  const { page, context, problems } = await world.open({ ...PHONES[0]!, wallet });
+  await page.goto(`${DESK}/seats#take-seats`);
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByText(`Choose 2 to 100 seats at ${price} USDG each for a month.`).waitFor();
+  const pay = page.getByRole("button", { name: "Sign and pay for 2 seats" });
+  await pay.waitFor({ timeout: 20_000 });
+  // The form is drawn again once the wallet's session is read, so the brief is written until it stays.
+  const brief = page.getByLabel("What every seat works on", { exact: true });
+  await until(async () => {
+    if ((await brief.inputValue()) === "") await brief.fill("Answer our partner inbox and keep notes on every thread.");
+    return !(await pay.isDisabled());
+  }, "the form to take the hire", 20_000);
+  world.settling.pending = true;
+  try {
+    await pay.click();
+    await page.getByText("Your payment is still settling. Do not pay again").first().waitFor({ timeout: 30_000 });
+  } finally {
+    world.settling.pending = false;
+  }
+  assert.equal(await pay.isDisabled(), true, "paying again is held while the payment settles");
+  const shown = await page.locator("main").innerText();
+  assert.doesNotMatch(shown, /\/v1\/|https?:\/\//, "no API address on the page");
+  assert.equal(await page.locator(".notice").filter({ hasText: "The desk said no" }).count(), 0);
+
+  // The chain shows the money: the desk's next pass takes the seats, and the page says so and lets the form go.
+  world.store.db.prepare("update till_payments set created_at = created_at - 600 where state = 'pending'").run();
+  await world.desk.tick();
+  await page.getByText("All 2 new seats are ready for messages.").waitFor({ timeout: 30_000 });
+  await until(async () => !(await pay.isDisabled()), "the form to take a hire again");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("on a phone the wallet prompt opens in reach, and the task page fits after signing", async () => {
   const found: string[] = [];
   for (const phone of PHONES) {

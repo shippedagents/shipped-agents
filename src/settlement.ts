@@ -400,6 +400,15 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       return setPayment(id, "pending", { state: "held", payer: who, settle_tx: hash });
     },
 
+    /** The transaction that paid the till with a pending payment, or null when the chain shows none now. */
+    async arrived(id: string): Promise<Hash | null> {
+      const payment = get(id);
+      if (payment?.state !== "pending") return null;
+      const { authorization } = JSON.parse(payment.authorization) as { authorization: Authorization };
+      const found = await arrival(authorization, payment.block, await reads.getBlock({ blockTag: "latest" }));
+      return found && "tx" in found ? found.tx : null;
+    },
+
     decide,
 
     drive,

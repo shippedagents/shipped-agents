@@ -421,7 +421,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seats",
     {
       title: "Take several seats at once",
-      description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.`,
+      description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, one signature covers every seat, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back. The answer lists each seat's agent and task; task_status follows one.`,
       inputSchema: z.object({
         seats: z.number().int().min(2).max(BUNDLE_MAX).describe("How many seats."),
         brief: z.string().describe("What every seat works on, 20 to 1,500 characters."),
@@ -435,7 +435,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     async (a: { seats: number; brief: string; skills?: string[]; caps?: { model?: string; spend?: string; allSeats?: string }; visibility?: "public" | "parties"; maxPrice: string }) => {
       const request = { product: "seat" as const, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.caps ? { caps: a.caps } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) };
       const { bundleId, tasks } = await client.takeSeats(request as never, a.seats, { maxPrice: a.maxPrice });
-      return { bundleId, tasks: tasks.map((task) => ({ task, summary: describeState(task) })) };
+      return { bundleId, seats: tasks.map(({ id, agentId, state }) => ({ agentId, taskId: id, state })), summary: `${tasks.length} seats paid. They open once the payment settles and the engagement is recorded.` };
     },
   );
 

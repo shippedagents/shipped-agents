@@ -43,3 +43,4 @@ viem
 WCAG
 xhigh
 Hyperliquid
+Multicall
