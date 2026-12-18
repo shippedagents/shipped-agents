@@ -6,7 +6,7 @@ import type { AgentPool } from "../src/agents.ts";
 import { BUNDLE_MAX } from "../src/bundles.ts";
 import { USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { fundingNeeds } from "../src/funding.ts";
+import { deskReserve, fundingNeeds, fundedUnbonded } from "../src/funding.ts";
 
 /** One pool agent holding `usdg` and plenty of gas, and the desk with gas too. */
 function world(usdg: bigint) {
@@ -201,4 +201,40 @@ test("a chain that cannot be read lists its needs with no amount, and the other 
   const failing = { getBalance: down, readContract: down } as unknown as PublicClient;
   const offline = await fundingNeeds({ config, chains: { reads: failing } as unknown as Chains, pool, desk });
   assert.deepEqual(offline.map((n) => [n.address, n.token, n.amount]), [[desk, "ETH", null], [agent, "ETH", null], [agent, "USDG", null]], "the home chain down still lists every wallet");
+});
+
+/** A desk's job tasks for agent 1, each quoted with its bond, and the bonds its ledger records as posted. */
+function deskJobs() {
+  const tasks: Record<string, unknown>[] = [];
+  const posted = new Map<string, string>();
+  const job = (id: string, bond: bigint, over: Record<string, unknown> = {}) => {
+    tasks.push({ id, quote_id: `q-${id}`, agent_id: "1", product: "job", state: "awaiting_funds", funded_at: 1_800_000_000, job_ended_at: null, bond, ...over });
+  };
+  const store = {
+    tasks: { forAgent: (agentId: string) => tasks.filter((t) => t.agent_id === agentId) },
+    quotes: { get: (id: string) => ({ terms: JSON.stringify({ review: { workerBond: String(tasks.find((t) => t.quote_id === id)!.bond) } }), private: null }) },
+  } as never;
+  const books = ((agentId: string) => ({
+    payments: (filter: (e: object) => boolean) => [...posted].map(([task, status]) => ({ agentId, kind: "bond", scope: `task:${task}`, status })).filter(filter),
+  })) as never;
+  return { job, posted, store, books };
+}
+
+test("a pool agent keeps back from board work only the bonds of its desk jobs that clients funded and that wait for them", () => {
+  const { job, posted, store, books } = deskJobs();
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 0n, bonds: 0n }, "no desk job waits, so the board needs only its own bond");
+  job("funded", 10_000_000n);
+  job("pending", 5_000_000n);
+  job("unfunded", 7_000_000n, { funded_at: null });
+  job("working", 9_000_000n, { state: "working" });
+  job("ended", 8_000_000n, { job_ended_at: 1_800_000_100 });
+  job("other", 6_000_000n, { agent_id: "2" });
+  job("run", 4_000_000n, { product: "run" });
+  posted.set("pending", "pending");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 15_000_000n, bonds: 2n }, "a bond still on its way to the job stays held");
+  assert.deepEqual(fundedUnbonded(store, books, "1").map((t) => t.id), ["funded", "pending"]);
+  posted.set("pending", "settled");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 10_000_000n, bonds: 1n }, "a bond in its job is no longer held back");
+  posted.set("funded", "failed");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 10_000_000n, bonds: 1n }, "a failed bond is still owed");
 });

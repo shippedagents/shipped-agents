@@ -5,8 +5,9 @@ import { CHAIN_ID, type Chains } from "../chain.ts";
 import { MAX_AGENTS, type Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
-import { poolFloor } from "../funding.ts";
+import { deskReserve } from "../funding.ts";
 import { shown } from "../hostile.ts";
+import type { Books } from "../ledger.ts";
 import { scrub, type Logger } from "../log.ts";
 import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
@@ -186,11 +187,21 @@ function unsettled(db: Store["db"]) {
     && !!db.prepare(`select 1 from board_auto_jobs where state not in (${ENDED.map((s) => `'${s}'`).join(", ")}) limit 1`).get();
 }
 
+/** What each agent's wallet keeps back from board work: only the bonds its funded desk jobs wait for, read at each check. */
+export function agentFloors(s: AutoSettings, store: Pick<Store, "tasks" | "quotes">, books: Books) {
+  const ids = new Map(s.agents.map((a) => [a.wallet.toLowerCase(), String(a.agentId)]));
+  return (wallet: Address) => () => {
+    const agentId = ids.get(wallet.toLowerCase());
+    requireBoard(agentId, "The wallet is not one of the board's agents.");
+    return deskReserve(store, books, agentId);
+  };
+}
+
 /**
  * Pool agents taking report jobs on an outside board by themselves, under `SA_BOARD_AUTO`. Unset, nothing here runs.
  * Taking starts only after `ops board-auto start`, and stops at `ops board-auto stop` or while the desk is paused.
  */
-export function openBoardAuto({ config, enclave, pool, store, pause, log, messages }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger; messages?: MessagesApi }, chains: Chains) {
+export function openBoardAuto({ config, enclave, pool, store, books, pause, log, messages }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; books: Books; pause: Pause; log: Logger; messages?: MessagesApi }, chains: Chains) {
   const env = config.env ?? process.env;
   const raw = env.SA_BOARD_AUTO;
   if (raw === undefined) {
@@ -200,11 +211,11 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log, messag
   // Both drive board work from the same pool wallets, and no lock spans the two.
   requireBoard(env.SA_REPORT_BOARD === undefined, "Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
   const s = autoSettings(raw);
-  const floor = poolFloor(config);
+  const floor = agentFloors(s, store, books);
   const readers = witness(readersOf(chains.urls));
   // The bond only shapes an approval, which a claim or an appeal never sends.
   const stepChain = (wallet: Address) => {
-    const w = boardWallet(chains, wallet, floor);
+    const w = boardWallet(chains, wallet, floor(wallet));
     return { receipt: w.receipt, standing: w.standing, agreed: readers.job, send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (hash: Hash, nonce: number) => void) => w.send(agent, call, 0n, reserve, record) };
   };
   return boardAuto(s, {
@@ -212,7 +223,7 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log, messag
     gateway: boardGateway({ ...s, board }),
     witness: readers,
     identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
-    wallet: (address) => boardWallet(chains, address, floor),
+    wallet: (address) => boardWallet(chains, address, floor(address)),
     journals: poolJournals({ config, enclave, pool }, s, stepChain, Object.fromEntries(s.agents.map((a) => [String(a.agentId), a.name]))),
     api: messages ?? claudeMessages(config),
     own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],

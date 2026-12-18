@@ -9,6 +9,7 @@ import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { DAY, type Books } from "./ledger.ts";
 import { dayOfBonds } from "./policy.ts";
+import { termsOf as termsOfRow } from "./quote.ts";
 import { bondOf } from "./terms-shape.ts";
 import { plural } from "./plural.ts";
 import type { AgentKind, Store } from "./store.ts";
@@ -65,6 +66,22 @@ export function poolFloor(config: Config) {
   const withWork = bond + (cap?.perJob ?? 0n);
   const bondFloor = bond * bonds >= withWork ? bond * bonds : withWork;
   return { bondFloor, bonds, bond, cap };
+}
+
+/** The agent's desk jobs that their clients have funded and that wait for its bond, as its ledger records the bond. */
+export const fundedUnbonded = (store: Pick<Store, "tasks">, books: Books, agentId: string) =>
+  store.tasks.forAgent(agentId).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null
+    && !books(agentId).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status === "settled"));
+
+/**
+ * What a pool agent keeps back from board work: the bonds its funded desk jobs wait for, and a job's gas for each. A
+ * board bond then never takes a bond a client's funded hire is owed, and an agent without a hire's bond can still work
+ * the board: the desk quotes it a hire only once it holds that bond.
+ */
+export function deskReserve(store: Pick<Store, "tasks" | "quotes">, books: Books, agentId: string) {
+  const waiting = fundedUnbonded(store, books, agentId);
+  const bondFloor = waiting.reduce((sum, t) => sum + BigInt(termsOfRow(store.quotes.get(t.quote_id)!).review?.workerBond ?? 0), 0n);
+  return { bondFloor, bonds: BigInt(waiting.length) };
 }
 
 // On a one-bond desk without purchases, a live job can already hold the entire daily allowance.
