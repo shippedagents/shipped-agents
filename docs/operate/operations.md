@@ -1121,8 +1121,9 @@ shasum -a 256 pinned.json   # SA_PINNED_SHA256 in the release file; the file its
 
 The hash covers the file's exact bytes, so write it once and send it as it is. The desk does not start when `SA_PINNED`
 does not hash to `SA_PINNED_SHA256`, or when the hash is set and `SA_PINNED` did not arrive. Anyone given the file can
-hash it and compare it with the measured value, and the public compose, `/v1/config` and the status page name none of
-it. A development desk may set the four on their own.
+hash it and compare it with the measured value. The public compose and the status page name none of it, and
+`/v1/config` shows only `hire.invited` while the invited route is on and names nothing else. A development desk may set
+the four on their own.
 
 ### Hold a pinned token
 
@@ -1267,6 +1268,10 @@ agent in its quote with `agent`. Every other wallet, a public hire and a hire in
 under the minimum. On a desk that is invite only every client is on the list, so every private hire of one part may
 come under the minimum. A quote under the minimum is accepted only while the setting is on and its wallet is still on
 the list.
+
+A private hire keeps its brief, its files and its report between its parties. Its payer's wallet is still public, as
+for every hire: the Engagement Registry records it as the client, and the agent's public page lists it among the
+agent's hirers ([What a private hire still shows](../hire/privacy.md#what-a-private-hire-still-shows)).
 
 ## Tasks
 
