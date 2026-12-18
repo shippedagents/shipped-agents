@@ -170,7 +170,8 @@ An order that opens or adds to a position passes only when all of these hold:
 | The hour has room for one more order | `orders_per_hour` |
 | The desk can value the account: a standard or unified account (see below) | `account_mode` |
 | The account holds value, and its loss today and this month is under the limits | `no_value`, `day_loss_limit`, `month_loss_limit` |
-| With the order and every resting order filled, the market, the total and the multiple of the account's value stay within the mandate | `over_position`, `over_total`, `over_leverage` |
+| No order of the agent's whose answer was lost may still land in the market | `order_in_flight` |
+| With the order, every resting order and every order of the agent's that may still land filled, the market, the total and the multiple of the account's value stay within the mandate | `over_position`, `over_total`, `over_leverage` |
 | The account and its ledger can be read, and the desk's requests to Hyperliquid have room this minute ([Request limits](#request-limits)) | `venue_unreadable`, `venue_busy` |
 
 A reduce-only order on a perpetual can only shrink a position, so it passes the mandate's limits, its hourly count, its
@@ -199,8 +200,10 @@ is lost on the way back, the desk looks for the order on your account by that id
 the agent's, even after an earlier read missed it. Until then, the trading record lists it under `resting` without an
 order id. Hyperliquid refuses a signed order a minute after it was signed, so the desk stops looking for it 90 seconds
 after it was signed, by Hyperliquid's clock; an immediate order never rests, so a read does not look for it among the
-open orders, but Stop counts it as open until then. A cancel of an order the desk has no order id for goes out by its
-client order id. After a lost answer, check your open orders on Hyperliquid as well.
+open orders, but Stop counts it as open until then. Until then it counts toward the mandate's limits as if it rested,
+and the agent's next opening order in that market is refused with `order_in_flight`: sent again, the same order could
+fill twice. A cancel of an order the desk has no order id for goes out by its client order id. After a lost answer,
+check your open orders on Hyperliquid as well.
 
 ### How a loss is measured
 
@@ -289,12 +292,13 @@ npm run cli -- seat stop-trading 26697
 Stop is done when a fresh read of the account shows none of the agent's orders resting, no order of the agent's whose
 answer was lost and that could still land, and no position worth $10 or more in those markets. After each round of
 cancels and closes the desk reads the account, and while something is still open, such as a close that filled only in
-part, it sends what is left, up to three rounds. While an order of the agent's whose answer was lost may still land in a
-market, it sends no close there, so the two cannot sell past the holding. The answer lists every cancel and close and
-whether it went through, says whether the account ended flat (`flat`), and lists what is still open (`open`).
-Hyperliquid takes no order under $10, so a position worth less than that at the market's price can stay open; it is
-listed and marked `small`. An outcome whose book has too few bids within 5% of the price stays open in part, and counts
-as open.
+part, it sends what is left, up to three rounds. In a minute when the desk's requests are at Hyperliquid's limit, a
+later round may not go out, and waits for the desk's next run a minute later. While an order of the agent's whose answer
+was lost may still land in a market, it sends no close there, so the two cannot sell past the holding. The answer lists
+every cancel and close and whether it went through, says whether the account ended flat (`flat`), and lists what is
+still open (`open`). Hyperliquid takes no order under $10, so a position worth less than that at the market's price can
+stay open; it is listed and marked `small`. An outcome whose book has too few bids within 5% of the price stays open in
+part, and counts as open.
 
 If the account is not flat after those rounds, the desk runs one more round a minute later, and keeps going until it is,
 waiting twice as long each time nothing has changed, up to 16 minutes. It alerts its operator after the second run. If

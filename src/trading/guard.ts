@@ -456,7 +456,8 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
 
   /**
    * The worst case in each market the seat's key acts in: the larger of what the position could reach long or short if
-   * every resting opening order filled. Positions and orders in other markets are the client's own and not counted.
+   * every resting opening order filled, the agent's orders whose answer never came and that may still land counted as
+   * resting. Positions and orders in other markets are the client's own and not counted.
    */
   function exposure(seat: SeatMandate, state: Account, markets: Market[], extra?: { market: Market; buy: boolean; size: bigint; price: bigint }): { total: bigint; of: (name: string) => bigint } {
     const byName = new Map(markets.map((m) => [m.name, m]));
@@ -465,7 +466,11 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       const m = byName.get(name);
       return m !== undefined && allows(scope, m);
     };
-    const names = new Set([...state.positions.map((p) => p.market), ...state.orders.filter((o) => !o.reduceOnly).map((o) => o.market), ...(extra ? [extra.market.name] : [])].filter(counted));
+    const flying = inFlight(seat)
+      .filter((r) => r.reduce_only === 0)
+      .map((r) => ({ market: r.market, buy: r.buy === 1, size: r.size, price: r.price }));
+    const opening = [...state.orders.filter((o) => !o.reduceOnly), ...flying];
+    const names = new Set([...state.positions.map((p) => p.market), ...opening.map((o) => o.market), ...(extra ? [extra.market.name] : [])].filter(counted));
     const each = new Map<string, bigint>();
     for (const name of names) {
       const market = byName.get(name)!;
@@ -476,7 +481,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       // A sale of what the account holds lowers the holding before it opens anything.
       const held = market.kind === "outcome" ? long : 0n;
       let price = 0n;
-      for (const o of state.orders.filter((o) => o.market === name && !o.reduceOnly)) {
+      for (const o of opening.filter((o) => o.market === name)) {
         if (o.buy) long += fixed(o.size);
         else short += fixed(o.size);
         if (fixed(o.price) > price) price = fixed(o.price);
@@ -565,6 +570,8 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       if (agentSale) await losses(seat, venue, checked, early);
       // A spot sale spends what the account holds and opens nothing, so the value and exposure limits do not apply.
       else if (input.buy || market.kind !== "spot") {
+        const landing = inFlight(seat).find((r) => r.market === market.name);
+        if (landing) refuse(checked, "order_in_flight", `An order of yours in ${market.name} whose answer was lost may still land until ${new Date((landing.nonce ?? landing.at * 1000) + LOST_MS).toISOString().slice(11, 19)} UTC. Wait for it, then read the account: sending another now could fill twice. Nothing was signed.`);
         await holds(seat, venue, checked, market, markets, { buy: input.buy, size: fixed(size), price: fixed(price) }, early);
         if (market.kind === "perp" && market.maxLeverage > 1) await leverage(seat, venue, origin, market);
       }

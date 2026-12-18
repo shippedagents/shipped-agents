@@ -857,12 +857,13 @@ test("a desk clock more than 5 seconds off the venue's opens nothing, and the ma
 });
 
 /** A world whose venue takes `slow` milliseconds to answer the approval read, and whose next order can be lost. */
-async function stalled() {
+async function stalled(options: Options = {}) {
   let slow = 0;
   let lose: "answer" | "request" | null = null;
   let hide: string | null = null;
   let flip: string | null = null;
   const w: Awaited<ReturnType<typeof world>> = await world({
+    ...options,
     fetch: (inner) => async (url, init) => {
       const body = JSON.parse(String(init.body)) as { type?: string; action?: { type: string } };
       if (body.type === "userRole" && slow) w.tick(slow);
@@ -1118,4 +1119,38 @@ test("after the mandate's end, Stop sells what is left of an outcome holding bes
   assert.deepEqual(out.closed.map((c) => [c.market, c.size, c.ok]), [["#6734700", "40", true]]);
   const close = w.trades.actions("holding-1").filter((a) => a.kind === "order" && a.decision === "signed").at(-1)!;
   assert.deepEqual([close.size, close.counted], ["40", 0]);
+});
+
+test("an order whose answer was lost refuses a new opening order in its market until it can no longer land, and the trade skill says to wait", async () => {
+  const w = await stalled();
+  w.lose("request");
+  await assert.rejects(w.order("BTC", true, "0.03", "90000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  await w.refused(w.order("BTC", true, "0.03", "90000"), "order_in_flight");
+  assert.match(w.trades.actions("holding-1").at(-1)!.reason!, /may still land until \d\d:\d\d:\d\d UTC.*Wait for it/);
+  w.tick(91_000);
+  assert.equal((await w.order("BTC", true, "0.03", "90000")).status?.state, "resting", "once it can no longer land, the market is open again");
+  const skill = readFileSync(join(import.meta.dirname, "..", "skills", "trade", "SKILL.md"), "utf8");
+  assert.match(skill, /`order_in_flight`/);
+  assert.match(skill, /do not send it again/i);
+});
+
+test("an order that may still land counts toward every exposure limit and the agent's room as if it rested", async () => {
+  const w = await stalled();
+  w.lose("request");
+  // 0.05 BTC at the mark of 97,123.5: 4,856.18 USDC that may still land.
+  await assert.rejects(w.order("BTC", true, "0.05", "97000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  const view = await w.guard.view("7");
+  assert.equal(view.room!.exposure, "4,856.175");
+  // 1.2 ETH is 4,148.14: under the 5,000 a position, and over the 8,000 in total with the BTC that may land.
+  await w.refused(w.order("ETH", true, "1.2", "3456"), "over_total");
+  w.tick(91_000);
+  assert.equal((await w.order("ETH", true, "1.2", "3456")).status?.state, "resting");
+});
+
+test("a second outcome sale while the first may still land is refused, so the two cannot sell past the holding", async () => {
+  const w = await stalled({ mandate: { maxPosition: "40000000" } });
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  w.lose("request");
+  await assert.rejects(w.order("#6734700", false, "60", "0.6", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
+  await w.refused(w.order("#6734700", false, "60", "0.6", { tif: "Ioc" }), "order_in_flight");
 });

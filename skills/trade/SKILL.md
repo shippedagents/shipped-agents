@@ -22,12 +22,13 @@ The client signed a trading mandate with this seat. You trade the client's own a
 3. Size the order so the position stays within the mandate's largest position, the total stays within its largest total, and the total stays within its leverage of the account's value.
 4. Prefer limit orders. Use `ioc` to close or when the client asked for an immediate fill.
 5. The seat takes 3 orders and cancels a minute, refused ones included, and 4 reads of the account or a book beyond what is kept. The list of markets does not count. Space them out.
+6. After `outcome_unknown`, do not send the order again. It may still land for about 90 seconds, and until then it counts toward the mandate's limits as if it rested and a new opening order in its market is refused with `order_in_flight`. Wait, then read the account.
 
 ## Kinds of market
 
 - **Perps** (such as BTC, or a stock perp such as xyz:TSLA): long or short with margin. Close with `reduceOnly` orders. Some stock perps are isolated margin only.
 - **Spot** (such as PURR/USDC or @107): buy with USDC, sell what the account holds. A sale of a holding opens nothing, so it passes the value, loss and exposure limits; it counts toward the hour's orders and stops when the mandate ends. Spot balances are the client's own, and `trade_close_all` leaves them.
-- **Outcomes** (such as #6734700, Yes or No of an outcome market): fully collateralised, priced between 0 and 1, and settled by the venue. Sell what the account holds to close; a sale beyond the holding takes the other side and counts as a new position. A sale counts toward the hour's orders, stops when the mandate ends, and is held to the loss limits. Sales of yours already resting or still waiting for an answer count against the holding first.
+- **Outcomes** (such as #6734700, Yes or No of an outcome market): fully collateralised, priced between 0 and 1, and settled by the venue. Sell what the account holds to close; a sale beyond the holding takes the other side and counts as a new position, held to every exposure limit. A sale counts toward the hour's orders, stops when the mandate ends, and is held to the loss limits. Sales of yours already resting or still waiting for an answer count against the holding first.
 
 A market an earlier month's mandate named on the same account, and this one does not, is closed to new positions: you may only reduce a position there, with `reduceOnly` orders or an outcome sale up to the holding.
 
@@ -53,7 +54,8 @@ A refusal comes back with a code and a sentence. It is final for that order. Do 
 | `not_agent_order` | The order is not one you placed: the client's own orders are theirs to manage. |
 | `not_approved` | The client has not approved your key on the venue, or revoked it. Nothing can be signed until they approve it again. |
 | `venue_unreadable` | The venue did not answer. Read the account before you try again. |
-| `outcome_unknown` | The order was signed and sent, and its answer was lost. Read `trade_account` before anything else: if the order reached the venue, it is there, marked yours. |
+| `outcome_unknown` | The order was signed and sent, and its answer was lost. Read `trade_account` before anything else: if the order reached the venue, it is there, marked yours. If it is not there, do not send it again: it may still land for about 90 seconds. |
+| `order_in_flight` | An order of yours in that market had its answer lost and may still land. Wait until the time the refusal names, then read the account. Do not resend it in another form. |
 
 Until the client stops trading, cancels of your own orders and `reduceOnly` orders pass every limit while the key is approved.
 

@@ -134,6 +134,8 @@ export interface UnansweredRow {
   market: string;
   buy: number;
   size: string;
+  price: string;
+  reduce_only: number;
   account: string;
   network: string;
 }
@@ -268,7 +270,7 @@ export function tradeStore(db: DatabaseSync) {
      */
     unanswered: (holdingId: string) =>
       all<UnansweredRow>(
-        `select a.id, a.at, a.nonce, a.cloid, a.market, a.buy, a.size, a.account, a.network from trade_actions a
+        `select a.id, a.at, a.nonce, a.cloid, a.market, a.buy, a.size, a.price, a.reduce_only, a.account, a.network from trade_actions a
          where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed' and a.cloid is not null
            and (a.state is null or a.state = 'unknown')
            and not exists (select 1 from trade_gone g where g.holding_id = ?1 and g.action_id = a.id)
