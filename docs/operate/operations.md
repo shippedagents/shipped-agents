@@ -364,16 +364,19 @@ the bond on the largest one the desk quotes, less what it holds and the bonds st
 in full and accepted, no hire carries a bond, so its seed is the gas alone: the first hire paid brings the pool more than
 a bond. After bonds were lost it lists the missing amount.
 
-An accepted hire holds its bond for an hour while its client funds the job, and five minutes more for the desk to see
-the payment. After that the bond is free for other hires. A client that funds later is served if a bond is free at that
-moment; if not, the agent gives the job up at once and the registry credits the client its whole payment. A funded hire
-whose bond the pool cannot send for an hour is given up the same way.
+An accepted hire holds its bond for 15 minutes while its client funds the job (the client's library and page fund it
+as soon as it opens), and five minutes more for the desk to see the payment. After that the bond is free for other
+hires. A client that funds later is served if a bond is free at that moment; if not, the agent gives the job up at once
+and the registry credits the client its whole payment. A funded hire whose bond the pool cannot send for an hour is
+given up the same way.
 
-A quote or an accept that the pool cannot bond is refused before anything is signed or recorded:
+When the pool has no bond for a hire, because every bond it can post is promised or out, its rolling day of bonds is
+used, or it holds too little, the hire is quoted without a bond and its first notice says why: no client's hires keep
+another's out. An accept of a quote that named a bond the pool can no longer post is answered `409 bond_changed`, and a
+new quote says what the hire carries. A quote or an accept is refused before anything is signed or recorded only:
 
-- 503 `agent_unavailable` when every bond it can post is promised or out, its rolling day of bonds or of network fees is used up, its gas is short,
-  or its balance could not be read on two chain readers. The refusal names when a bond frees up where the pool knows,
-  and says so when the pool has none left to come back;
+- 503 `agent_unavailable` when its rolling day of network fees is used up, its gas is short, or its balance could not
+  be read on two chain readers;
 - 429 `too_many_open_hires` when a client wallet with no paid hire yet already has `SA_POOL_CLIENT_OPEN` hires in
   progress, from acceptance until each job ends, or when a first hire asked for from the same network (an IPv4 address,
   or an IPv6 /48) waits for its payment;

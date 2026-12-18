@@ -84,17 +84,19 @@ All notable changes to this project are recorded here. The format follows
   wallets waiting to register, and the board bonds and gas its pool agents keep. On Robinhood Chain it buys ETH with
   USDG through Uniswap's ETH and USDG pool when its own runs low, bounded by Chainlink's price. Balances, prices and
   quotes count only when two chain readers on different hosts agree on them.
-  - An accepted hire holds its bond for an hour while its client funds the job. Funded later, it starts if a bond is
+  - An accepted hire holds its bond for 15 minutes while its client funds the job. Funded later, it starts if a bond is
     free, and otherwise the agent gives it up at once and the client is credited its whole payment.
   - A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's
     hires in progress and this one, stay within what the client's hires paid in full and accepted earned their agents,
     after the registry's fee and anything paid back to the client. A first hire carries none, and a hire past the limit
     goes on without one; nobody is refused for it. The quote's first notice, its terms, `/v1/config` (`firstBond`), the
     hire page, the CLI and the MCP tools say which it is, and why, before anything is signed.
-  - Quotes and accepts the pool cannot bond are refused before anything is signed: 503 `agent_unavailable`, naming when
-    a bond frees up or the day's network fees clear where the pool knows, and 429 `too_many_open_hires` for a wallet with
-    no paid hire yet while it has as many hires in progress as `SA_POOL_CLIENT_OPEN` allows. A wallet with a paid hire
-    may have as many hires open as the pool can take.
+  - A hire the pool has no bond for, because its bonds are all promised or out, its day of bonds is used or it holds
+    too little, is quoted without a bond, and its first notice says why. An accept of a quote that named a bond the pool
+    can no longer post is answered 409 `bond_changed`. Refused before anything is signed: 503 `agent_unavailable` while
+    the day's network fees are used or the pool's gas is short, naming when they clear where the pool knows, and 429
+    `too_many_open_hires` for a wallet with no paid hire yet while it has as many hires in progress as
+    `SA_POOL_CLIENT_OPEN` allows.
   - First hires, from wallets with no paid hire, have their job opened at Shipped's gas before the client pays, since
     the registry takes a payment only into an open job. At most `SA_POOL_FIRST_WAITING` of them wait for their payment
     across the desk and one per network (an IPv4 address or an IPv6 /48), each for 15 minutes after its acceptance, and

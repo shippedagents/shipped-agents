@@ -53,8 +53,12 @@ export const FINISH_GAS = FINISH_RISE * FINISH_SENDS.reduce((sum, units) => sum 
 const FINISH_JOBS = 10;
 /** Gas units a swap budgets: its two approvals, the swap, and taking an approval back should it fail. */
 const SWAP_GAS = POOL_SEND_GAS * 5n;
-/** How long an accepted hire holds its bond before its client has funded the job. */
-export const PROMISE = 3_600;
+/**
+ * How long an accepted hire holds its bond before its client has funded the job: the agent opens the job within a
+ * minute or two, and the client's library or page funds it as soon as it is open. Funded later, the hire is bonded
+ * again if the pool can then (`claim`).
+ */
+export const PROMISE = 900;
 /** Past that, how long the desk may take to see a payment that landed in time. */
 const SEEN_WITHIN = 300;
 /** How old a snapshot may be for a quote or an accept to count on it: the pool is read every 15 seconds, and a read takes a few. */
@@ -147,6 +151,12 @@ export interface Bonding {
   bonds: boolean;
   earned: bigint;
   held: bigint;
+  /**
+   * Why the pool itself has no bond for the hire now, or null when it has: none to post for a hire of this size
+   * (`empty`), every bond committed to hires in progress (`busy`), its rolling day of bonds used (`day`), a bond over
+   * SA_POOL_BOND_MAX (`over_bond_max`), or a snapshot too old to count on (`stale`).
+   */
+  full: "empty" | "busy" | "day" | "over_bond_max" | "stale" | null;
 }
 
 /**
@@ -273,9 +283,9 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   const ownBond = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status !== "failed");
 
   /**
-   * Whether the pool still holds a bond for an accepted hire it has not sent one to: for an hour from its acceptance,
+   * Whether the pool still holds a bond for an accepted hire it has not sent one to: for PROMISE from its acceptance,
    * and past it only once its client has funded the job and the pool took it on again (`claim`). So an accept nobody
-   * funds gives its bond back to other hires within about an hour, whatever its deadline.
+   * funds gives its bond back to other hires within about 20 minutes, whatever its deadline.
    */
   const promised = (task: TaskRow) => claimed(task.id) || (task.funded_at === null && now() < task.created_at + PROMISE + SEEN_WITHIN);
 
@@ -362,13 +372,17 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   /**
    * Whether this client's next hire carries a bond of `bond`. The bonds that went to a client, for any cause, never come
    * to more than its hires paid in full and accepted brought in, net: so a bond is posted only while those already lost
-   * to it, those on its hires in progress and this one fit in that. Past it, its hires go on without a bond.
+   * to it, those on its hires in progress and this one fit in that, and only while the pool itself has the bond to
+   * promise. Otherwise the hire goes on without a bond, so no client's hires keep another's out.
    */
   function bonding(client: string, bond: bigint, except?: string): Bonding {
     const earned = gas?.earnedBy(client) ?? 0n;
     const lost = store.tasks.bondsLost({ client }).filter((l) => l.id !== except).reduce((sum, l) => sum + bondOf(store.tasks.get(l.id)!), 0n);
     const held = lost + ofClient(client, except).reduce((sum, t) => sum + bondOf(t), 0n);
-    return { bonds: held + bond <= earned, earned, held };
+    const v = view();
+    const why = v === null ? null : refusal(bond, v, settings);
+    const full = v === null ? "stale" : !why ? null : why.code === "short" ? (v.held + outOf(v) + owedBack() < bond ? "empty" : "busy") : why.code === "open_bonds" ? "busy" : why.code;
+    return { bonds: held + bond <= earned && full === null, earned, held, full };
   }
 
   /** When an unfunded first hire stops holding a place among those waiting for their payment. */
@@ -403,9 +417,11 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
       const near = caller === undefined ? [] : firstWaiting(caller, task);
       if (near.length >= FIRST_PER_NETWORK) return { code: "first_address", at: placeLapses(near[near.length - FIRST_PER_NETWORK]!) };
     }
-    if (client !== undefined && bond > 0n && !bonding(client, bond, task).bonds) return { code: "no_bond" };
     const v = view();
     if (v === null) return { code: "stale" };
+    // A client's hire that cannot be bonded goes on without a bond: its quote says so, and an accept of a quote that
+    // named one is answered with a new quote. Only the pool's own room is refused, where no client is named.
+    if (client !== undefined && bond > 0n && !bonding(client, bond, task).bonds) return { code: "no_bond" };
     // A hire without a bond takes only gas.
     const why = bond > 0n ? refusal(bond, v, settings) : null;
     if (why?.code === "day") return { ...why, at: dayFreesAt(bond, reservedOf(v)) };
@@ -880,7 +896,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     const list: { key: string; detail: string; since: number }[] = [];
     const lacks = missing();
     if (lacks !== null) empty = lacks > 0n ? empty ?? now() : null;
-    if (lacks && empty !== null) list.push({ key: "bond_pool:empty", detail: `The bond pool holds ${usdg(view()!.held)} and no bond is out to come back, so the desk takes no bonded hire of its largest size. First hires, which carry no bond, go on. Send ${usdg(lacks)} to ${address}. Bonds lost in the last 7 days: ${usdg(lost(7 * DAY))}.`, since: empty });
+    if (lacks && empty !== null) list.push({ key: "bond_pool:empty", detail: `The bond pool holds ${usdg(view()!.held)} and no bond is out to come back, so hires of its largest size go on without a bond until it has one. Send ${usdg(lacks)} to ${address}. Bonds lost in the last 7 days: ${usdg(lost(7 * DAY))}.`, since: empty });
     for (const [key, u] of unmet) if (now() - u.since > STUCK) list.push({ key: `bond_pool:floor:${key}`, detail: u.detail, since: u.since });
     for (const [wallet, d] of dry) if (now() - d.since > STUCK) list.push({ key: `bond_pool:agent_gas:${wallet.toLowerCase()}`, detail: d.detail, since: d.since });
     if (disagreeing && (snap === null || now() - disagreeing.since > STUCK)) list.push({ key: "bond_pool:readers", detail: `The bond pool has not had two agreeing chain readers since ${new Date(disagreeing.since * 1000).toISOString()}: ${disagreeing.error}`, since: disagreeing.since });

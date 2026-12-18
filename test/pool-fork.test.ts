@@ -204,8 +204,10 @@ test("from gas alone the pool sees a first hire through without a bond, bonds th
   assert.deepEqual(pool.holds(), [{ task: second.id, bond: 10_000_000n, state: "reserved" }]);
   await pool.refresh();
   const busy = await ask(clientKey);
-  assert.equal(busy.status, 503);
-  assert.match(((await busy.json()) as { detail: string }).detail, /^Every bond Shipped can post right now is committed to hires in progress/, "only the pool's money limits a known client");
+  assert.equal(busy.status, 201, "with its one bond out, the pool takes the next hire without a bond");
+  const unbonded = (await busy.json()) as { terms: { review: { workerBond: string } }; notices: string[] };
+  assert.equal(unbonded.terms.review.workerBond, "0");
+  assert.match(unbonded.notices[0]!, /Every bond Shipped can post right now is committed to hires in progress, so this one goes on without one\.$/);
   await deliver(clientKey, second.id);
   assert.equal(await escrowOf(second.jobId), 110_000_000n, "the price and the bond the agent posted from the pool");
   assert.equal(await usdg(pool.address), 0n);
@@ -229,8 +231,8 @@ test("from gas alone the pool sees a first hire through without a bond, bonds th
   await ready();
   assert.deepEqual([await usdg(pool.address), pool.status().lostThisWeek], [0n, "10"]);
   const next = await ask(clientKey);
-  assert.equal(next.status, 503, "an empty pool takes no bonded hire");
-  assert.match(((await next.json()) as { detail: string }).detail, /^Shipped has no bond to post for a new hire of this size/);
+  assert.equal(next.status, 201, "an empty pool takes the hire without a bond");
+  assert.match(((await next.json()) as { notices: string[] }).notices[0]!, /Shipped has no bond to post for a hire of this size right now, so this one goes on without one\.$/);
   assert.deepEqual((await app.funding()).map((n) => [n.address, n.token, n.amount]), [[pool.address, "USDG", "10"]], "and the Safe is asked for one bond");
   assert.equal(pool.alerts()[0]?.key, "bond_pool:empty");
 

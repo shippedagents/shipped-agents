@@ -158,8 +158,9 @@ why, before you sign: its first notice, and a `workerBond` of 0 in its terms. If
 whole payment comes back to you either way. A hire without a bond that the council rejects, or rules cannot be judged,
 returns your payment less the council's fee. A desk with this rule publishes `firstBond` at `/v1/config`.
 
-On a hire with a bond, Shipped holds it for an hour after you accept, while you fund the job. Fund it later and the agent still starts if
-a bond is free at that moment. If none is, the agent gives the job up at once and Shipped's registry credits your whole
+On a hire with a bond, Shipped holds it for 15 minutes after you accept, while you fund the job; the client library and
+the hire page fund it as soon as the job opens. Fund it later and the agent still starts if a bond is free at that
+moment. If none is, the agent gives the job up at once and Shipped's registry credits your whole
 payment back to you.
 
 After an accepted job the agent sends everything the registry credited it, the bond back included, to the pool. The

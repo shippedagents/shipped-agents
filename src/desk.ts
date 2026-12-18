@@ -558,14 +558,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const when = (at: number) => new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
     log.warn("desk: the bond pool refuses a hire", { why: room.code });
     switch (room.code) {
-      case "day":
-        throw new DeskError(503, "agent_unavailable", `Shipped has posted all the bonds it posts in a day. Nothing was ${nothing}. Ask again after ${when(room.at)}.`, Math.max(1, room.at - now()));
-      case "short":
-      case "open_bonds":
-        if (room.code === "short" && room.empty) throw new DeskError(503, "agent_unavailable", `Shipped has no bond to post for a new hire of this size, and takes none until it adds one. Nothing was ${nothing}.`);
-        throw new DeskError(503, "agent_unavailable", `Every bond Shipped can post right now is committed to hires in progress. ${room.at === null ? "One frees up when one of those hires settles." : `One frees up by ${when(room.at)} if a hire accepted earlier is not funded, or when one settles.`} Nothing was ${nothing}.`, room.at === null ? null : Math.max(1, room.at - now()));
-      case "over_bond_max":
-        throw new DeskError(503, "agent_unavailable", `This hire's ${usdg(room.bond)} bond is more than Shipped posts for one hire. Nothing was ${nothing}. Ask for a new quote.`);
       case "client_open":
         throw new DeskError(429, "too_many_open_hires", `This wallet has no hire that was paid in full and accepted yet, so Shipped takes on no more for it until the one in progress settles. Nothing was ${nothing}. The limit ends with its first such hire.`);
       case "first_open":
@@ -695,16 +687,28 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       bond > 0n
         ? `The agent's bond on this hire is ${usdg(bond)}: ${rate}.${bondPool ? " Shipped posts it from its bond pool." : ""} If your reviewer rejects the work, your whole payment comes back to you, and the bond with it${council ? `, less the council's ${usdg(fee)} fee` : ""}.`
         : `This hire carries no bond. ${council ? `If the council rejects the work or rules that it cannot be judged, your payment comes back to you, less its ${usdg(fee)} fee.` : "If your reviewer rejects the work, your whole payment comes back to you."} ${unbonded(client, price)}`,
-      ...(bondPool && bond > 0n ? ["Shipped holds the bond for an hour after you accept. Fund the job in that hour: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you."] : []),
+      ...(bondPool && bond > 0n ? ["Shipped holds the bond for 15 minutes after you accept. Fund the job in that time: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you."] : []),
       ...(bondPool ? [fees === null ? "The price includes the hire's network fees." : `The price includes the hire's network fees, at most ${usdg(fees)} at today's gas price.`] : []),
       ...(config.hire ? [`${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`] : []),
     ];
   }
 
-  /** Why a hire of `price` carries no bond, for its quote: its client has no paid hire yet, or its bonds would pass what those brought in. */
+  /**
+   * Why a hire of `price` carries no bond, for its quote: its client has no paid hire yet, its bonds would pass what
+   * those brought in, or Shipped has no bond free for it now.
+   */
   function unbonded(client: string, price: bigint): string {
     const bond = jobBond(price, config);
-    const { earned, held } = bondPool?.bonding(client, bond) ?? { earned: 0n, held: 0n };
+    const { earned, held, full } = bondPool?.bonding(client, bond) ?? { earned: 0n, held: 0n, full: null };
+    if (earned > 0n && held + bond <= earned && full !== null) {
+      return {
+        empty: "Shipped has no bond to post for a hire of this size right now, so this one goes on without one.",
+        busy: "Every bond Shipped can post right now is committed to hires in progress, so this one goes on without one.",
+        day: "Shipped has posted all the bonds it posts in a day, so this one goes on without one.",
+        over_bond_max: `This hire's ${usdg(bond)} bond is more than Shipped posts for one hire, so it goes on without one.`,
+        stale: "Shipped could not read its bond pool just now, so this hire goes on without a bond.",
+      }[full];
+    }
     if (earned > 0n) return `Your hires paid in full and accepted earned their agents ${usdg(earned)} after fees, and the bonds on your hires in progress and those paid to you come to ${usdg(held)}, so this hire's ${usdg(bond)} bond would go past it.`;
     return "From your first hire that was paid in full and accepted, your hires carry a bond while the bonds in progress and those paid to you stay within what your paid hires earned their agents.";
   }

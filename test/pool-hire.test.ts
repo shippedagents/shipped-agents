@@ -44,6 +44,8 @@ let pool: BondPool;
 let worker: Worker;
 let agentId: string;
 const delivers: Driver = scriptedDriver(() => [{ tool: "deliver", input: { summary: "The scan is done, with sources.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }]);
+/** What the worker logged. */
+const workerLog: string[] = [];
 /** How the agent's model works the next hire. */
 let model: Driver = delivers;
 const declines: Driver = { run: async () => ({ text: "", stop: "refusal", refusal: "cyber" }) };
@@ -140,7 +142,8 @@ async function knownClient(earned = U(99)) {
   const client = await newClient();
   const id = `earlier-${client.address}`;
   d.store.quotes.add({ id, product: "job", agent_id: agentId, client: client.address, caller: null, terms: "{}", terms_hash: `0x${client.address.slice(2).toLowerCase().padEnd(64, "0")}`, message: "{}", price: String((earned * 100n) / 99n), expires_at: 0 });
-  d.store.tasks.add({ id, product: "job", quote_id: id, engagement_id: null, agent_id: "0", client: client.address, job_id: "0", payment_key: null, signature: null, parent: null, brief: null, state: "paid" });
+  // Kept out of the worker's passes: no job on the registry stands behind it.
+  d.store.tasks.add({ id, product: "job", quote_id: id, engagement_id: null, agent_id: "0", client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "paid" });
   d.store.tasks.update(id, { outcome: "accepted", earned: 1 });
   gas.settled({ taskId: id, jobId: "0", price: (earned * 100n) / 99n, bond: 0n, credit: earned, revenue: earned, bondBack: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: 0n });
   return client;
@@ -203,7 +206,7 @@ before(async () => {
     needs: async () => [],
     desk: d.w.accounts.desk.address,
   });
-  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run: (r) => model.run(r) }, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool });
+  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run: (r) => model.run(r) }, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool, log: (line, level) => void workerLog.push(`${level ?? "info"} ${line}`) });
   await test_().setCode({ address: DEEDS, bytecode: WORK });
   await mint(poolAccount.address, U(10));
   await test_().setBalance({ address: poolAccount.address, value: parseEther("1") });
@@ -244,14 +247,14 @@ test("a client who funds after its bond was let go is credited whole at once whe
   const late = await accept();
   await d.travel(HOUR + 400);
   await worker.tick();
-  assert.match(late.task().notice!, /^Shipped held the bond for this hire for an hour after you accepted, and the hour has passed\./, "the client is told before it funds");
+  assert.match(late.task().notice!, /^Shipped held the bond for this hire for 15 minutes after you accepted, and that time has passed\./, "the client is told before it funds");
   const prompt = await accept();
   await prompt.fund();
   await late.fund();
   await worker.tick();
   assert.equal(prompt.task().state, "delivered", "the hire funded in time has its bond");
   assert.deepEqual([late.task().state, late.task().outcome], ["refunded", "conceded"], "and the late one is not left waiting");
-  assert.match(late.task().error!, /^You funded this job after the hour Shipped held its bond, and Shipped could not post a bond for it any more\. .* Your whole payment is credited back to you/);
+  assert.match(late.task().error!, /^You funded this job after the 15 minutes Shipped held its bond, and Shipped could not post a bond for it any more\. .* Your whole payment is credited back to you/);
   assert.equal(jobs.get(late.task().job_id!)!.posted, false);
 
   // Nobody rules on the prompt one, so its bond comes back, less the registry's fee, as a transfer and no revenue.
@@ -559,6 +562,48 @@ test("a wallet's room for bonds is its paid hires' pay as booked, after the regi
   assert.equal(await bondOf(await knownClient(U(10))), String(U(10)));
 });
 
+test("one wallet's bonded hires keep no other client out: with every bond committed, a hire goes on without one, and a signed bonded quote gets a new one", async () => {
+  await refill(U(60));
+  const holder = await knownClient();
+  const other = await knownClient();
+  for (const c of [holder, other]) await mint(c.address, U(300));
+  const quote = async (client: typeof other) => {
+    await pool.refresh();
+    await d.desk.refreshJobFunds();
+    return d.quote(requestOf(client.address));
+  };
+  const open = pool.settings.openBonds;
+  // One bond left before the pool's limit on bonds open at once.
+  pool.settings.openBonds = pool.holds().length + 1;
+  try {
+    const earlier = await quote(other);
+    assert.equal(reviewOf(earlier).workerBond, String(U(10)));
+    const first = await accept(holder);
+    assert.equal(reviewOf(first.quote).workerBond, String(U(10)), "the holder's hire takes the last bond");
+
+    const next = await quote(other);
+    assert.equal(reviewOf(next).workerBond, "0", "the other client's hire is quoted, without a bond");
+    assert.equal((next.notices as string[])[0], "This hire carries no bond. If your reviewer rejects the work, your whole payment comes back to you. Every bond Shipped can post right now is committed to hires in progress, so this one goes on without one.");
+    const taken = await d.post(`/v1/quotes/${next.quoteId}/accept`, { signature: await d.sign(other, next) });
+    assert.ok(taken.status < 300, await taken.clone().text());
+    const late = await d.post(`/v1/quotes/${earlier.quoteId}/accept`, { signature: await d.sign(other, earlier) });
+    assert.deepEqual([late.status, await errorOf(late)], [409, "bond_changed"], "a quote signed with a bond the pool can no longer post");
+    assert.equal(d.store.tasks.forQuote(earlier.quoteId), undefined);
+
+    // Not funded in 15 minutes, the holder's hire lets its bond go to the next client.
+    await d.travel(15 * 60 + 301);
+    assert.equal(reviewOf(await quote(other)).workerBond, String(U(10)));
+    // Funded after all, it is checked again, and the pool has a bond for it.
+    await first.fund();
+    await pool.refresh();
+    await worker.tick();
+    assert.equal(first.task().state, "delivered", first.task().error ?? "");
+    assert.ok(first.job().posted, "its bond posted from the pool");
+  } finally {
+    pool.settings.openBonds = open;
+  }
+});
+
 test("a pool with no bond to post still takes first hires, and the desk shows its agents free for them", async () => {
   await refill(0n);
   await move(poolAccount, fresh().address, await usdgOf(poolAccount.address));
@@ -569,5 +614,12 @@ test("a pool with no bond to post still takes first hires, and the desk shows it
   assert.equal(d.desk.agentReady(d.store.agents.get(agentId)!, "job"), true);
   assert.equal((await d.post("/v1/quotes", requestOf(client.address))).status, 201);
   const known = await asks((await knownClient()).address);
-  assert.deepEqual([known.status, await errorOf(known)], [503, "agent_unavailable"], "a client whose hires are bonded waits for one");
+  assert.equal(known.status, 201, "a client whose hires are bonded is taken too");
+  const q = (await known.json()) as Record<string, unknown>;
+  assert.equal(reviewOf(q).workerBond, "0");
+  assert.match((q.notices as string[])[0]!, /so this one goes on without one\.$/);
+});
+
+test("the worker's passes never reach for the paid hires the tests stand clients on", () => {
+  assert.deepEqual(workerLog.filter((l) => l.includes("earlier-")), []);
 });

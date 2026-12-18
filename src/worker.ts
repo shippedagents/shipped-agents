@@ -215,8 +215,8 @@ const ACCEPTED_BPS = 10_000;
  */
 const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
-/** An accepted job nobody funded in the hour the bond pool holds its bond. */
-const LAPSED = "Shipped held the bond for this hire for an hour after you accepted, and the hour has passed. You can still fund the job: the agent starts if a bond is free then, and otherwise gives the job up at once and your whole payment is credited back to you.";
+/** An accepted job nobody funded in the 15 minutes the bond pool holds its bond. */
+const LAPSED = "Shipped held the bond for this hire for 15 minutes after you accepted, and that time has passed. You can still fund the job: the agent starts if a bond is free then, and otherwise gives the job up at once and your whole payment is credited back to you.";
 /** How long a funded job waits for a bond the pool cannot send before the agent gives it up. */
 const BOND_WAIT = 3_600;
 const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
@@ -618,13 +618,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return;
     }
     if (bondPool && !bonded && escrow < price + bond) {
-      // Funded in the hour the pool holds the bond, the job keeps it. Funded later it is bonded again if the pool can,
+      // Funded while the pool holds the bond, the job keeps it. Funded later it is bonded again if the pool can,
       // and otherwise given up at once, so the client never waits on a bond that is not coming.
       const why = bondPool.claim(task);
       if (why && (why.code === "stale" || why.code === "gas") && !bondOverdue(task)) return;
       if (why) {
         log(`task ${task.id}: funded after its bond was let go, and the pool cannot hold another: ${why.code}`, "warn");
-        return giveUp(task, agent, "Shipped had no bond left for the job.", { outcome: "conceded", error: "You funded this job after the hour Shipped held its bond, and Shipped could not post a bond for it any more. The agent posted nothing and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
+        return giveUp(task, agent, "Shipped had no bond left for the job.", { outcome: "conceded", error: "You funded this job after the 15 minutes Shipped held its bond, and Shipped could not post a bond for it any more. The agent posted nothing and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
       }
     }
     if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now(), ...(task.notice === LAPSED ? { notice: null } : {}) });

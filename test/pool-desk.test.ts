@@ -16,7 +16,7 @@ const hires: Hire[] = [];
 let d: DeskWorld;
 let agentId: string;
 before(async () => {
-  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, bonding: () => ({ bonds: true, earned: 100_000_000n, held: 0n }) } });
+  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, bonding: () => ({ bonds: true, earned: 100_000_000n, held: 0n, full: null }) } });
   agentId = await d.addAgent("pool");
 });
 after(() => d.stop());
@@ -48,12 +48,6 @@ test("with the bond pool on, an agent without USDG takes a hire, and the pool's 
   };
   const at = Math.floor(Date.now() / 1000) + 7_200;
   const iso = new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  const busy = { code: "short", free: 0n, bond: 1_000_000n, empty: false } as const;
-  await refused({ ...busy, at: null }, "none", /^Every bond Shipped can post right now is committed to hires in progress\. One frees up when one of those hires settles\. Nothing was signed\.$/);
-  await refused({ ...busy, at }, null, new RegExp(`^Every bond Shipped can post right now is committed to hires in progress\\. One frees up by ${iso} if a hire accepted earlier is not funded, or when one settles\\. Nothing was signed\\.$`));
-  await refused({ code: "open_bonds", open: 10, most: 10, at: null }, "none", /committed to hires in progress/);
-  await refused({ ...busy, at: null, empty: true }, "none", /^Shipped has no bond to post for a new hire of this size, and takes none until it adds one\. Nothing was signed\.$/);
-  await refused({ code: "day", left: 0n, bond: 1_000_000n, at }, null, new RegExp(`^Shipped has posted all the bonds it posts in a day\\. Nothing was signed\\. Ask again after ${iso}\\.$`));
   await refused({ code: "stale" }, "300", /^Shipped cannot post a bond for this hire right now\. Nothing was signed\. Ask again in a few minutes\.$/);
   await refused({ code: "gas" }, "none", /^Shipped cannot cover the network fees of a new hire right now\. Nothing was signed\.$/);
   await refused({ code: "gas_day", at }, null, new RegExp(`^Shipped has paid all the network fees it pays for hires in a day\\. Nothing was signed\\. Ask again after ${iso}\\.$`));
@@ -63,9 +57,9 @@ test("with the bond pool on, an agent without USDG takes a hire, and the pool's 
   await refused({ code: "no_bond" }, null, /^This hire no longer carries the bond its quote names\. Nothing was signed\. Ask for a new quote, which says what it carries\.$/, 409, "bond_changed");
 
   // The pool can be spoken for between the quote and its accept: the accept reads it again and records nothing.
-  room = { ...busy, at: null };
+  room = { code: "no_bond" };
   const late = await d.post(`/v1/quotes/${first.quoteId}/accept`, { signature: await d.sign(client, first) });
-  assert.equal(late.status, 503);
+  assert.equal(late.status, 409);
   assert.match(((await late.json()) as Problem).detail, /Nothing was recorded\./);
   assert.equal(d.store.tasks.forQuote(first.quoteId), undefined);
 
@@ -85,7 +79,7 @@ test("a hire quote says the bond comes from Shipped's bond pool and that network
   fee = 260_000n;
   const notices = (await ask()).notices as string[];
   assert.equal(notices[0], "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. Shipped posts it from its bond pool. If your reviewer rejects the work, your whole payment comes back to you, and the bond with it.");
-  assert.equal(notices[1], "Shipped holds the bond for an hour after you accept. Fund the job in that hour: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you.");
+  assert.equal(notices[1], "Shipped holds the bond for 15 minutes after you accept. Fund the job in that time: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you.");
   assert.equal(notices[2], "The price includes the hire's network fees, at most 0.26 USDG at today's gas price.");
   for (const line of notices) assert.doesNotMatch(line, /—|payment funds|from your payment/);
 });
