@@ -246,12 +246,14 @@ test("five workers buy in turn through the real pool, each on its own quote afte
     ...DEV_PRICES,
     SA_DATA_DIR: dir,
     SA_CHAIN_ID: "4663",
-    SA_PINNED_HOLDINGS: JSON.stringify(accounts.map((a, i) => ({ ...holding, agentId: String(20 + i), wallet: a.address, chainId: 4663, holdUntil }))),
+    // Nine tenths of the floor: the earlier test's buy already moved this fork's pool.
+    SA_PINNED_HOLDINGS: JSON.stringify(accounts.map((a, i) => ({ ...holding, minHold: String((BigInt(holding.minHold) * 9n) / 10n), agentId: String(20 + i), wallet: a.address, chainId: 4663, holdUntil }))),
     SA_PINNED_HOLDINGS_CAP: String(cap),
   });
   const store = openStore(dir);
   accounts.forEach((a, i) => store.agents.add({ agent_id: String(20 + i), wallet: a.address, key_name: `agent-${20 + i}`, kind: "pool", status: "idle" }));
-  const pinned = openPinnedHoldings({ config, store, chains, log: silent, now: () => Math.floor(Date.now() / 1000) });
+  // The desk's clock as the fork's: an earlier test moved the fork's on.
+  const pinned = openPinnedHoldings({ config, store, chains, log: silent, now });
   const keep = poolGasFloor(config, (await reads.estimateFeesPerGas()).maxFeePerGas);
   let last = 0n;
   let total = 0n;
@@ -265,7 +267,7 @@ test("five workers buy in turn through the real pool, each on its own quote afte
     const receipt = await reads.getTransactionReceipt({ hash: bought.tx as Hex });
     last = receipt.blockNumber;
     total += parseEther(dry.amountIn as string) + receipt.gasUsed * receipt.effectiveGasPrice;
-    assert.ok(BigInt(bought.bought as string) >= BigInt(holding.minHold));
+    assert.ok(BigInt(bought.bought as string) >= (BigInt(holding.minHold) * 9n) / 10n);
     assert.equal(await reads.readContract({ address: holding.token, abi: erc20Abi, functionName: "balanceOf", args: [account.address] }), BigInt(bought.bought as string));
   }
   assert.ok(total <= cap, `${formatEther(total)} ETH within ${formatEther(cap)}`);
