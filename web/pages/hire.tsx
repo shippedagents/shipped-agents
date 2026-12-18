@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import type { Address } from "viem";
-import { keptRequest, type Hire, type QuoteInput } from "../../src/client.ts";
+import { keptRequest, ShippedError, type Hire, type QuoteInput } from "../../src/client.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, jobPrice, usdg } from "../format.ts";
@@ -133,7 +133,7 @@ export function StartPage() {
  * the page moves to the quote.
  */
 export function useQuote(onQuoted?: (hire: Hire) => void) {
-  const { session, anon, connect, saved, navigate } = useApp();
+  const { session, anon, connect, sessionNow, saved, navigate } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [field, setField] = useState<{ name: string; message: string } | null>(null);
@@ -147,9 +147,12 @@ export function useQuote(onQuoted?: (hire: Hire) => void) {
     if (!request) return;
     setBusy(true);
     try {
-      // A renewal goes with the holder's read proof, so the quote keeps the seat's own caps and its own model key.
+      // A renewal goes with the holder's read proof, so the quote keeps the seat's own caps and its own model key. A
+      // wallet connected by this click has its session only now, so the session is read after connecting, never before.
       const renewal = request.product === "seat" && request.agentId !== undefined;
-      const quote = await (renewal && session ? session.reader : anon).quote(request);
+      const signer = sessionNow();
+      if (renewal && !signer) throw new ShippedError("no_wallet", "Connect the wallet that holds this seat to renew it.");
+      const quote = await (renewal ? signer!.reader : anon).quote(request);
       // The key went to the desk with the request; the browser keeps only that one was sent.
       const hire: Hire = { product: request.product, ...keptRequest(request), quote, signature: null, taskId: null, jobId: null, funded: null };
       saved.keep(hire);

@@ -6,7 +6,7 @@ import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, openBuild, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -98,7 +98,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const [phase, setPhase] = useState<Phase>("terms");
   // The client's own Anthropic API key, held by this page alone: never in the build, a draft or a saved hire.
   const [modelKey, setModelKey] = useState("");
-  const ownKey = config.modelKeys === true && modelKey.trim() !== "";
+  const ownKey = config.modelKeys === true && modelKey.trim() !== "" && !openBuild(build);
   const quote = useQuote((kept) => {
     // A skill updated between the last read of the catalog and the quote is read before anything is signed for it.
     if (pinnedElsewhere(build, kept.quote.terms.catalog ?? []).length) {
@@ -1356,7 +1356,7 @@ function ReviewStep({
         </div>
       )}
       {twin}
-      {config.modelKeys === true && build.product !== null && <ModelKeyField product={build.product} renew={Boolean(build.renew)} value={modelKey} onInput={onModelKey} />}
+      {config.modelKeys === true && build.product !== null && <ModelKeyField product={build.product} renew={Boolean(build.renew)} open={openBuild(build) ? privateChoice(build) : null} value={modelKey} onInput={onModelKey} />}
       {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
       <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
         {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
@@ -1370,7 +1370,17 @@ function ReviewStep({
  * The client's own Anthropic API key, for a hire that runs on it. Sent with the quote request alone; the desk checks it
  * with Anthropic before it quotes, and a refusal shows above the button.
  */
-function ModelKeyField({ product, renew, value, onInput }: { product: Product; renew: boolean; value: string; onInput: (key: string) => void }) {
+/** The choice under "Who can read" that keeps a job or a run to its parties, as the form names it. */
+const privateChoice = (build: Build) => (build.product === "run" ? "Only you" : build.job.reviewer === "council" ? "You and the council" : "You and your reviewer");
+
+function ModelKeyField({ product, renew, open, value, onInput }: { product: Product; renew: boolean; open: string | null; value: string; onInput: (key: string) => void }) {
+  // Anyone with the link reads a public hire's terms, which would show it runs on a key of the client's.
+  if (open !== null)
+    return (
+      <p class="field-hint" id="c-model-key-public">
+        A hire anyone with its link can read runs on the desk's model. To use your own Anthropic API key, choose <strong>{open}</strong> under who can read it.
+      </p>
+    );
   const billing = product === "seat" ? "Anthropic bills them to your account, and your renewals bill no model use. The seat's model cap still applies." : "Anthropic bills them to your account. The price is the same.";
   return (
     <Field id="c-model-key" label="Your Anthropic API key (optional)" hint={`With a key from the Claude Console, the agent's model calls go to Anthropic on your key. ${billing} The desk checks the key with Anthropic before it quotes, keeps it sealed, and deletes it once the hire ends. API keys only: a Claude subscription's sign-in is refused.${renew ? " Leave it empty to keep the seat as it is." : ""}`}>

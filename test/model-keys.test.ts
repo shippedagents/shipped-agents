@@ -9,7 +9,7 @@ import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/mess
 import { hashJson } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import type { Agent } from "../src/agents.ts";
-import { OWN_KEY_SEAT, OWN_KEY_TASK, RENEWAL_PROOF } from "../src/desk.ts";
+import { KEY_OUTDATED, OWN_KEY_SEAT, OWN_KEY_TASK, PUBLIC_DESK_MODEL, RENEWAL_PROOF } from "../src/desk.ts";
 import { keyedMessages, loopDriver, type MessagesApi } from "../src/model.ts";
 import { anthropicKeyCheck, ClientKeyError, keyFailure, keyProblem, limitedOnClientKey, modelKeys, type KeyCheck, type KeyVerdict } from "../src/modelkeys.ts";
 import { sealer } from "../src/seal.ts";
@@ -229,7 +229,7 @@ const keysUsed = new Set<string>();
 let busy = 0;
 before(async () => {
   const roomy = { burst: 1_000, perMinute: 60 };
-  d = await deskWorld({ env: { SA_CLIENT_MODEL_KEYS: "1", SA_SEAT_RELEASE_EVERY: "3600", SA_LIMITS: JSON.stringify({ keyIp: roomy, keyClient: roomy }) }, keyCheck });
+  d = await deskWorld({ env: { SA_CLIENT_MODEL_KEYS: "1", SA_SEAT_RELEASE_EVERY: "3600", SA_LIMITS: JSON.stringify({ keyIp: roomy, keyClient: roomy, ip: roomy, quoteIp: { burst: 100, perMinute: 60 } }) }, keyCheck });
 });
 after(() => d.stop());
 
@@ -306,10 +306,12 @@ const taskAct = async (signer: PrivateKeyAccount, taskId: string, action: Record
   return { at, signature: await signer.signMessage({ message: taskMessage(taskId, d.config.publicUrl, at, hashJson(action)) }) };
 };
 /** A seat renewal's quote asked with the holder's read proof. */
-const asHolder = async (client: PrivateKeyAccount, agentId: string, body: Record<string, unknown>) => {
+const asHolder = async (client: PrivateKeyAccount, agentId: string, body: Record<string, unknown>, { current = true } = {}) => {
   const at = now();
   const signature = await client.signMessage({ message: seatReadMessage(agentId, d.config.publicUrl, at) });
-  return d.request("/v1/quotes", { method: "POST", headers: { "content-type": "application/json", "x-wallet": client.address, "x-wallet-at": String(at), "x-wallet-signature": signature }, body: JSON.stringify(body) });
+  // The current client says it reads team terms; version 0.1.0 sends no such header.
+  const team = current ? { "x-team-terms": "shipped-agents/team-terms/v1" } : {};
+  return d.request("/v1/quotes", { method: "POST", headers: { "content-type": "application/json", "x-wallet": client.address, "x-wallet-at": String(at), "x-wallet-signature": signature, ...team }, body: JSON.stringify(body) });
 };
 const payFor = async (client: PrivateKeyAccount, q: Awaited<ReturnType<DeskWorld["quote"]>>) =>
   d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
@@ -536,6 +538,18 @@ test("a renewal keeps the seat's key for the seat's holder alone: every unsigned
   let res = await d.post("/v1/quotes", { ...renew, agentId: plain, modelKey: null });
   assert.equal(res.status, 201, await res.clone().text());
 
+  // A holder on version 0.1.0, which cannot check a renewal that keeps the key, hears to update, each time it asks.
+  for (let i = 0; i < 2; i++) {
+    res = await asHolder(client, id, renew, { current: false });
+    const outdated = await errorOf(res);
+    assert.deepEqual([res.status, outdated.error, outdated.detail], [409, "client_outdated", KEY_OUTDATED]);
+  }
+  assert.equal(checked.length, asked, "and the key is not checked for it");
+  res = await asHolder(client, plain, { ...renew, agentId: plain }, { current: false });
+  assert.equal(res.status, 201, "a seat on the desk's key renews as before");
+  res = await asHolder(client, id, { ...renew, modelKey: null }, { current: false });
+  assert.equal(res.status, 201, "and so does one moved to the desk's key");
+
   // The holder's proof reads it, and Anthropic's reason comes back in full.
   res = await asHolder(client, id, renew);
   assert.deepEqual([res.status, (await errorOf(res)).detail], [400, "Anthropic did not accept this key. Nothing was quoted."]);
@@ -658,6 +672,28 @@ test("after a restore a hire waits for a new key, and only its client reads why 
   writeFileSync(join(d.dataDir, "model-keys", "quote", `${quoteId}.missing`), String(now() - 86_401));
   assert.deepEqual((await read(client)).body.modelKey, { storedAt: null, checkedAt: null, removed: false, waitsUntil: null, stopped: null });
   await d.desk.fail(taskId, "Not needed for this test.");
+});
+
+test("a public hire runs on the desk's model: a key sent with one is refused before it is checked, and nothing is quoted", async () => {
+  await agent("pool");
+  for (let i = 0; i < 2; i++) await agent("seat");
+  const client = fresh();
+  const asked = checked.length;
+  const held = d.modelKeys.keys.held("quote").length;
+  const deadline = now() + 7 * 86_400;
+  const job = { product: "job", client: client.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline, reviewer: "council" };
+  const asks = [{ ...runBody, client: client.address }, job, { product: "seat", client: client.address, brief }];
+  for (const ask of asks) {
+    const res = await d.post("/v1/quotes", { ...ask, visibility: "public", modelKey: own(apiKey()) });
+    const refusal = await errorOf(res);
+    assert.deepEqual([res.status, refusal.error, refusal.detail], [400, "model_key_public", PUBLIC_DESK_MODEL], ask.product);
+  }
+  const bundle = await d.post("/v1/bundles", { seats: 2, request: { product: "seat", client: client.address, brief, visibility: "public", modelKey: own(apiKey()) } });
+  assert.deepEqual([bundle.status, (await errorOf(bundle)).error], [400, "model_key_public"]);
+  assert.deepEqual([checked.length, d.modelKeys.keys.held("quote").length], [asked, held], "no key was checked or kept");
+  // Private to its parties, as without visibility, the same hire runs on the key.
+  const q = await d.quote({ ...runBody, client: client.address, visibility: "parties", modelKey: own(apiKey()) });
+  assert.deepEqual(q.notices, [OWN_KEY_TASK]);
 });
 
 test("key checks are limited by address for requests nobody signed and by wallet for signed ones, so naming a wallet never uses up its checks", async () => {

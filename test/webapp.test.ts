@@ -68,7 +68,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  * is idle, the workroom's parts do once a page shows one, the skill checker does once a page checks a skill, and the run
  * check does once a page reads a run's findings report (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_187_840, brotli: 287_744 };
+const FIRST_LOAD = { raw: 1_189_888, brotli: 287_744 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and leaves the figure and its footage for later", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;

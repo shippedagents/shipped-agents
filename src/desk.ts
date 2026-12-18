@@ -19,7 +19,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -45,10 +45,14 @@ export { DeskError };
  * keys. Every seat gets it, so it says nothing of which seats run on a key of their own.
  */
 export const RENEWAL_PROOF = "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers. Ask again with the proof, or send modelKey: a key to renew on it, or null to renew on the desk's key. Nothing was quoted.";
+/** Why a public hire takes no model key of its client's: its terms, which anyone reads, would say it runs on one. */
+export const PUBLIC_DESK_MODEL = "A public hire runs on the desk's model. To use your own Anthropic API key, ask again with visibility parties, or leave visibility out: the brief and the report are then for the hire's parties alone. Nothing was quoted.";
 /** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
 
 /** Why a team seat's renewal is not quoted to a client that cannot check it: `outdated` says which those are. */
+/** Why a renewal that keeps the seat's own key is not quoted to a client that cannot check it: the 0.1.0 packages. */
+export const KEY_OUTDATED = "This seat runs on your own model key, and version 0.1.0 of the Shipped Agents packages on npm cannot check a renewal that keeps it. Update yours and ask again, or renew on the desk's key with modelKey set to null. Nothing was signed.";
 export const CLIENT_OUTDATED = "This seat was hired in a team, and version 0.1.0 of the Shipped Agents packages on npm cannot check its renewal. Update yours and ask again, or set the seat's caps yourself, with both caps.model and caps.spend in the request. Nothing was signed.";
 
 /** Whether x402 reports a settlement whose transaction was sent and has no receipt yet: it can still land. */
@@ -331,7 +335,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
-    return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true));
+    return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
   }
 
   function parseQuote(input: unknown): QuoteRequest {
@@ -365,10 +369,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * holder's read proof, and without it is quoted on the desk's, as for any seat. A key a request brings is checked
    * within the key-check limits, and an unsigned request hears only that it was not taken.
    */
-  async function clientModel(request: QuoteRequest, caller: string, holder: boolean): Promise<{ model: ClientModel; key: string | null } | null> {
+  async function clientModel(request: QuoteRequest, caller: string, holder: boolean, current = true): Promise<{ model: ClientModel; key: string | null } | null> {
     const renewal = request.product === "seat" && request.agentId ? request.agentId : null;
     const keeps = holder && renewal !== null && request.modelKey === undefined && latestTerms(renewal)?.model !== undefined;
     if (typeof request.modelKey !== "string" && !keeps) return null;
+    // Anyone reads a public hire's terms, so they would show that it runs on its client's key: it runs on the desk's.
+    if (visibilityOf(request) === "public") throw new DeskError(400, "model_key_public", PUBLIC_DESK_MODEL);
+    // A client that sends no X-Team-Terms is 0.1.0, which cannot check a quote that keeps the seat's key: it says so.
+    if (keeps && !current) throw new DeskError(409, "client_outdated", KEY_OUTDATED);
     if (renewal !== null) renewable(renewal, request.client);
     if (!config.clientKeys || !modelKeys) throw new DeskError(400, "model_keys_off", keeps ? `Seat ${renewal} runs on your own model key, and this desk no longer takes clients' keys. Renew with modelKey set to null to run the next month on the desk's key.` : "This desk does not take clients' own model keys now. Ask again without modelKey, or for a seat renewal with modelKey set to null: the hire runs on the desk's key.");
     const model: ClientModel = { provider: MODEL_PROVIDER, key: "client", name: config.model.name };

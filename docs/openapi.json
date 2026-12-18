@@ -2647,7 +2647,7 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off).",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2687,7 +2687,7 @@
             }
           },
           "409": {
-            "description": "The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.",
+            "description": "The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof and no X-Team-Terms header is told to update (client_outdated) when it renews a seat hired in a team and names no caps, or a seat whose renewal keeps its own model key. See detail.",
             "content": {
               "application/json": {
                 "schema": {

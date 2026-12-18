@@ -131,11 +131,11 @@ With `product` "seat":
 Answers:
 
 - `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`, `notices`.
-- `400` A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off).
+- `400` A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public).
 - `401` A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat).
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
-- `409` The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.
+- `409` The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof and no X-Team-Terms header is told to update (client_outdated) when it renews a seat hired in a team and names no caps, or a seat whose renewal keeps its own model key. See detail.
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

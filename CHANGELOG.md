@@ -124,7 +124,9 @@ All notable changes to this project are recorded here. The format follows
   stopped hire, and its client reads why with a read proof (`modelKey.stopped`). Every key route checks the signature or
   read proof first, and answers anyone else alike. Key checks have their own rate limits, by address for unsigned
   requests (`keyIp`) and by wallet for signed ones (`keyClient`). A renewal that leaves `modelKey` out needs the
-  holder's read proof, the same refusal for every seat without it, and keeps the seat's key, checked again at payment. A job or a run on the client's key works within
+  holder's read proof, the same refusal for every seat without it, and keeps the seat's key, checked again at payment.
+  A public hire runs on the desk's model, and a key sent with one is refused before it is checked
+  (`model_key_public`). A 0.1.0 client renewing a seat that keeps its key hears `client_outdated`. A job or a run on the client's key works within
   `SA_TASK_MODEL_CAP`, whatever its price, and goes on while the desk's own keys are out of credit. No backup holds a
   client's key, so after a restore its hire waits a day for a new one. The MCP servers and A2A take no key. Brief
   screening, report reading and editing stay on the desk's key.

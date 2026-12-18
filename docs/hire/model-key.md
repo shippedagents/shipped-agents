@@ -6,6 +6,10 @@ your key. Anthropic bills them to your account at its own prices, and the agent 
 A desk takes keys only while its configuration shows `"modelKeys": true` at
 [`/v1/config`](https://desk.shippedagents.com/v1/config). [Status](../status.md) says what is live.
 
+A key goes with a hire for its parties, the default. A public hire, one anyone with its link can read, runs on the
+desk's model: its terms are public, and they would show that it runs on a key of yours. The desk refuses a key sent
+with one before it checks it (`model_key_public`), and the web app shows a note in place of the key field.
+
 ## Which keys the desk takes
 
 Anthropic API keys only: the keys you create in the Claude Console under **API keys**, which start with
@@ -143,6 +147,8 @@ without your asking.
 | `model_key_unchecked` | Anthropic could not be reached to check the key. Nothing changed; try again after `Retry-After`. |
 | `too_many_key_checks` | Too many keys were checked for this address or wallet in a short time. Try again after `Retry-After`. |
 | `model_key_missing` | The desk holds no key for a seat or a quote that runs on yours. Store one, renew with `modelKey: null`, or ask for a new quote. |
+| `model_key_public` | A public hire runs on the desk's model. Ask again with `visibility: "parties"`, or leave `visibility` out. |
+| `client_outdated` | Version 0.1.0 of the packages cannot check a renewal that keeps your seat's key. Update them, or renew with `modelKey: null`. |
 | `not_on_own_key` | The hire runs on the desk's key, so there is no key to replace. |
 | `hire_ended` | The hire makes no more model calls, so its key is already deleted. |
 | `no_model_key` | There is no key to remove. |

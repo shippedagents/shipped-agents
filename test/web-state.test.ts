@@ -139,6 +139,16 @@ test("run and seat forms: an https docs address, payees that are addresses, and 
   const settling = problemOf(new DeskRefusal(402, "settlement_pending", "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow https://desk.example/v1/quotes/q until it shows the outcome."));
   assert.deepEqual([settling.title, /\/v1\/|https?:/.test(settling.detail), /do not pay again/.test(settling.detail)], ["Your payment is still settling", false, true]);
   assert.doesNotMatch(problemOf(new DeskRefusal(402, "payment_not_settled", "x")).detail, /nothing was charged/i, "a payment already sent may still land, and then goes back");
+  // The desk's words for these name request headers and fields, which the page never shows.
+  const apiWords = /X-Wallet|X-Team-Terms|modelKey|visibility|caps\.|headers?\b/i;
+  for (const [status, code, words] of [
+    [401, "signature_required", "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers."],
+    [409, "client_outdated", "This seat runs on your own model key, and version 0.1.0 cannot check a renewal that keeps it. Renew with modelKey set to null."],
+    [400, "model_key_public", "A public hire runs on the desk's model. Ask again with visibility parties, or leave visibility out."],
+  ] as const) {
+    const shown = problemOf(new DeskRefusal(status, code, words));
+    assert.doesNotMatch(`${shown.title} ${shown.detail}`, apiWords, code);
+  }
 });
 
 function memory(): Store {

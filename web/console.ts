@@ -359,6 +359,10 @@ function roomProblems(build: Build, config: Pick<DeskConfig, "workroom">): Error
 /** True when the build asks for a workroom: a job or a run with the workroom turned on. */
 export const roomy = (build: Pick<Build, "product" | "workroom">) => build.workroom && (build.product === "job" || build.product === "run");
 
+/** A job or run anyone with its link reads: it runs on the desk's model, since its terms would show a key of the client's. */
+export const openBuild = (build: Pick<Build, "product" | "workroom" | "job" | "run">) =>
+  !roomy(build) && (build.product === "job" ? build.job.visibility : build.product === "run" ? build.run.visibility : null) === "public";
+
 /**
  * What a workroom adds to the request: the workroom itself, the files and a job's checks, and the visibility the desk
  * requires of it, which is the parties only.
