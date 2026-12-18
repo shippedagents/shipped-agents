@@ -493,16 +493,16 @@ test("Stop is checked again just before signing: an order whose reads were under
   assert.equal(w.hl.resting(w.client.address).length, 0);
 });
 
-test("a close whose answer was lost is not sent again while it may land; the desk's next round closes once it has expired, and Stop gives up after its rounds with the reason", async () => {
+test("a perp close whose answer was lost is sent again reduce-only, Stop ends flat once the lost one can no longer land, and it gives up after its rounds with the reason", async () => {
   let failing = 1;
   const w = await world({ fetch: (inner) => async (url, init) => (url.endsWith("/exchange") && JSON.parse(String(init.body)).action.type === "order" && failing-- > 0 ? Promise.reject(new TypeError("socket hang up")) : inner(url, init)) });
   w.hl.setPosition(w.client.address, "BTC", "0.03", "97000");
   const out = await w.guard.stop("7");
-  assert.deepEqual([out.rounds, out.flat, out.closed.map((c) => [c.market, c.ok]), out.open.map((o) => o.kind)], [3, false, [["BTC", false]], ["unanswered", "position"]]);
+  assert.deepEqual([out.rounds, out.flat, out.closed.map((c) => [c.market, c.ok]), out.open.map((o) => o.kind)], [3, false, [["BTC", false], ["BTC", true]], ["unanswered"]]);
+  assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
   assert.deepEqual(w.paused, [2_000, 2_000]);
   w.tick(91_000);
   assert.equal((await w.guard.retryStop("7"))!.flat, true);
-  assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
 
   const down = await world();
   down.hl.setPosition(down.client.address, "BTC", "0.03", "97000");
@@ -1153,4 +1153,37 @@ test("a second outcome sale while the first may still land is refused, so the tw
   w.lose("request");
   await assert.rejects(w.order("#6734700", false, "60", "0.6", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
   await w.refused(w.order("#6734700", false, "60", "0.6", { tif: "Ioc" }), "order_in_flight");
+});
+
+test("Stop closes a perp while an order there may still land, since a reduce-only close cannot sell past the position", async () => {
+  const w = await stalled();
+  w.hl.setPosition(w.client.address, "BTC", "0.03", "97000");
+  w.lose("request");
+  await assert.rejects(w.order("BTC", true, "0.01", "99000", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
+  const out = await w.guard.stop("7");
+  assert.deepEqual(out.closed.map((c) => [c.market, c.ok]), [["BTC", true]]);
+  assert.equal(w.hl.position(w.client.address, "BTC"), 0n);
+  assert.deepEqual([out.flat, out.open.map((o) => o.kind)], [false, ["unanswered"]], "the lost order still counts until it can no longer land");
+});
+
+test("Stop sizes an outcome close from the same read its reduce check uses, so a holding that changes between reads still sells", async () => {
+  let armed = false;
+  let w: Awaited<ReturnType<typeof world>> | null = null;
+  w = await world({
+    fetch: (inner) => async (url, init) => {
+      const answer = await inner(url, init);
+      if (armed && (JSON.parse(String(init.body)) as { type?: string }).type === "spotClearinghouseState") {
+        armed = false;
+        // The client sells 10 of the 60 in Hyperliquid's app just after Stop's first read.
+        w!.hl.setSpot(w!.client.address, "+6734700", "50");
+      }
+      return answer;
+    },
+  });
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  w.hl.clientOrder(w.client.address, "#6734700", false, "20", "0.9");
+  w.tick(8 * 86_400_000);
+  armed = true;
+  const out = await w.guard.stop("7");
+  assert.deepEqual(out.closed.map((c) => [c.market, c.size, c.ok]), [["#6734700", "30", true]]);
 });

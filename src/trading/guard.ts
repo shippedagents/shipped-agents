@@ -521,7 +521,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     return serial(seat.holdingId, () => lane(seat, origin.source === "agent" ? "agent" : "stop", () => placeNow(seat, input, origin, true)));
   }
 
-  async function placeNow(seat: SeatMandate, input: OrderInput, origin: Origin, pace = false): Promise<{ id: number; status: Status | null; error: string | null }> {
+  async function placeNow(seat: SeatMandate, input: OrderInput, origin: Origin, pace = false, known: Account | null = null): Promise<{ id: number; status: Status | null; error: string | null }> {
     const row: Base = { ...base(seat, origin), kind: "order", market: input.market, buy: input.buy ? 1 : 0, size: input.size, price: input.price, tif: input.tif, reduce_only: input.reduceOnly ? 1 : 0 };
     const venue = venueFor(seat, row);
     if (pace) paced(seat, row);
@@ -544,7 +544,8 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     // An outcome sale is checked against its holding, and the agent's outcome orders against their book as well, less the
     // account's own orders. The agent's are held to the value limits either way, so their read is the checked snapshot.
     const early = market.kind === "outcome" && origin.source === "agent" ? await snapshot(seat, venue).catch((e: Error) => unread(row, e, "The account or its ledger")) : null;
-    const state = early?.state ?? (market.kind === "outcome" ? await read(venue, seat).catch((e: Error) => unread(row, e, "The account")) : null);
+    // Stop's close brings the read it was sized from, so its reduce check sees the same holding.
+    const state = early?.state ?? (market.kind === "outcome" ? (known ?? (await read(venue, seat).catch((e: Error) => unread(row, e, "The account")))) : null);
     band(row, market, await markOf(venue, market).catch(() => null), input.buy, fixed(price));
     if (early) band(row, market, await outcomePrice(row, venue, market, fixed(size), early.state), input.buy, fixed(price));
     // A sale resting or still in flight has spoken for that much of the holding already.
@@ -726,26 +727,30 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
   }
 
   /**
-   * One round of closing, against the account as read: the agent's resting orders cancelled, then each position closed,
-   * but none in a market where an order whose answer never came may still land: a second close there could sell past
-   * the holding once the first lands.
+   * One round of closing, against the account as read: the agent's resting orders cancelled, then each position closed.
+   * A perp closes reduce-only, which cannot sell past the position, so it closes even while an order there may still
+   * land. An outcome closes by a sale, so none goes out in a market where an order whose answer never came may still
+   * land, and each is sized from one read taken after the cancels, the same read its reduce check uses.
    */
   async function closeRound(seat: SeatMandate, venue: Venue, origin: Origin, state: Account, markets: Market[]) {
     const cancelled = await cancelMine(seat, state, origin);
     const closed: Done<{ market: string; size: string }>[] = [];
     const flying = new Set(inFlight(seat).map((r) => r.market));
-    const gone = new Set(cancelled.filter((c) => c.ok).map((c) => c.oid));
-    for (const p of stillOpen(seat, state, markets).filter((o) => o.kind === "position" && !flying.has(o.market))) {
+    const kind = (name: string) => markets.find((m) => m.name === name)?.kind;
+    const positions = stillOpen(seat, state, markets).filter((o) => o.kind === "position" && !(kind(o.market) === "outcome" && flying.has(o.market)));
+    const now = positions.some((p) => kind(p.market) === "outcome") ? await read(venue, seat) : state;
+    for (const p of positions) {
       const market = markets.find((m) => m.name === p.market)!;
       // An outcome sale already resting, such as the client's own, has that part of the holding: sell the rest.
-      const offered = market.kind === "outcome" ? state.orders.filter((o) => o.market === p.market && !o.buy && !gone.has(o.oid)).reduce((sum, o) => sum + fixed(o.size), 0n) : 0n;
-      const size = fixed(p.size!) - offered;
+      const held = market.kind === "outcome" ? fixed(now.positions.find((q) => q.market === p.market)?.size ?? "0") : fixed(p.size!);
+      const offered = market.kind === "outcome" ? now.orders.filter((o) => o.market === p.market && !o.buy).reduce((sum, o) => sum + fixed(o.size), 0n) : 0n;
+      const size = held - offered;
       if (market.kind === "outcome" && size <= 0n) continue;
       const buy = size < 0n;
       try {
         const mark = (await markOf(venue, market).catch(() => null)) ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
         // An outcome holding closes by selling it; only a perp takes the reduce-only flag.
-        const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
+        const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin, false, market.kind === "outcome" ? now : null);
         closed.push({ market: p.market, size: text(size), ...outcome(out) });
       } catch (error) {
         closed.push({ market: p.market, size: text(size), ok: false, error: (error as Error).message });

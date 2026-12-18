@@ -294,11 +294,12 @@ answer was lost and that could still land, and no position worth $10 or more in 
 cancels and closes the desk reads the account, and while something is still open, such as a close that filled only in
 part, it sends what is left, up to three rounds. In a minute when the desk's requests are at Hyperliquid's limit, a
 later round may not go out, and waits for the desk's next run a minute later. While an order of the agent's whose answer
-was lost may still land in a market, it sends no close there, so the two cannot sell past the holding. The answer lists
-every cancel and close and whether it went through, says whether the account ended flat (`flat`), and lists what is
-still open (`open`). Hyperliquid takes no order under $10, so a position worth less than that at the market's price can
-stay open; it is listed and marked `small`. An outcome whose book has too few bids within 5% of the price stays open in
-part, and counts as open.
+was lost may still land in an outcome market, it sends no sale there, so the two cannot sell past the holding; a
+perpetual closes reduce-only, which cannot go past the position, so it closes regardless. The answer lists every cancel
+and close and whether it went through, says whether the account ended flat (`flat`), and lists what is still open
+(`open`). Hyperliquid takes no order under $10, so a position worth less than that at the market's price can stay open;
+it is listed and marked `small`. An outcome whose book has too few bids within 5% of the price stays open in part, and
+counts as open.
 
 If the account is not flat after those rounds, the desk runs one more round a minute later, and keeps going until it is,
 waiting twice as long each time nothing has changed, up to 16 minutes. It alerts its operator after the second run. If
