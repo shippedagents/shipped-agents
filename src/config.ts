@@ -11,7 +11,7 @@ import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
-import { holdingPins, pinnedInput, signingPins, type HoldingPin, type SigningPin } from "./pinned/settings.ts";
+import { holdingPins, holdingsCap, pinnedInput, signingPins, type HoldingPin, type SigningPin } from "./pinned/settings.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -120,6 +120,13 @@ export interface Config {
   trading: TradingSettings;
   /** Tokens named agents buy once and hold (SA_PINNED_HOLDINGS, src/pinned). Empty: none. */
   pinnedHoldings: HoldingPin[];
+  /** The most every pinned buy may spend together, in wei, gas and failed buys included (SA_PINNED_HOLDINGS_CAP). */
+  pinnedHoldingsCap: bigint | null;
+  /**
+   * Whether an invited wallet may hire a private job of one part at any job price, the hire minimum aside
+   * (SA_INVITED_SINGLE_JOBS). Off: every job hire meets SA_HIRE_MIN.
+   */
+  invitedSingleJobs: boolean;
   /** The one message each named agent may sign in its payers' private jobs (SA_PINNED_SIGNING, src/pinned). Empty: none. */
   pinnedSigning: SigningPin[];
   /**
@@ -683,8 +690,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     trading: tradingOf(env),
     pinnedHoldings: holdingPins(env.SA_PINNED_HOLDINGS),
+    pinnedHoldingsCap: null,
+    invitedSingleJobs: invitedSingle(env),
     pinnedSigning: signingPins(env.SA_PINNED_SIGNING),
   };
+  config.pinnedHoldingsCap = holdingsCap(env.SA_PINNED_HOLDINGS_CAP, config.pinnedHoldings);
   checkHoldings(config, env);
   // A pinned domain listed for sign_typed_data too would let another job sign its message outside the pin's rules.
   const shared = config.pinnedSigning.find((pin) => pin.domain.chainId === undefined && pin.domain.verifyingContract === undefined && pin.domain.salt !== undefined && config.signDomains.some((d) => sameDomain(d, pin.domain)));
@@ -720,6 +730,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
   }
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
+}
+
+/** SA_INVITED_SINGLE_JOBS (0): 1 lets an invited wallet hire a private job of one part below SA_HIRE_MIN. */
+function invitedSingle(env: NodeJS.ProcessEnv): boolean {
+  const on = env.SA_INVITED_SINGLE_JOBS ?? "0";
+  if (on !== "0" && on !== "1") throw new Error("SA_INVITED_SINGLE_JOBS is 1 (an invited wallet may hire a private job of one part at any job price) or 0.");
+  if (on === "1" && !env.SA_HIRE_MIN) throw new Error("SA_INVITED_SINGLE_JOBS goes with SA_HIRE_MIN: it lets invited wallets hire below that minimum.");
+  return on === "1";
 }
 
 /**

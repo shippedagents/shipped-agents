@@ -2539,6 +2539,38 @@
                               ],
                               "additionalProperties": false
                             },
+                            "signs": {
+                              "description": "The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire.",
+                              "type": "object",
+                              "properties": {
+                                "signer": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                                },
+                                "domain": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$",
+                                  "description": "The EIP-712 domain separator the message is signed under."
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$",
+                                  "description": "keccak256 of the message's EIP-712 type string."
+                                },
+                                "perWeek": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 7
+                                }
+                              },
+                              "required": [
+                                "signer",
+                                "domain",
+                                "type",
+                                "perWeek"
+                              ],
+                              "additionalProperties": false
+                            },
                             "model": {
                               "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
                               "type": "object",
@@ -4741,6 +4773,38 @@
                                   ],
                                   "additionalProperties": false
                                 },
+                                "signs": {
+                                  "description": "The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire.",
+                                  "type": "object",
+                                  "properties": {
+                                    "signer": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    "domain": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{64}$",
+                                      "description": "The EIP-712 domain separator the message is signed under."
+                                    },
+                                    "type": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{64}$",
+                                      "description": "keccak256 of the message's EIP-712 type string."
+                                    },
+                                    "perWeek": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 7
+                                    }
+                                  },
+                                  "required": [
+                                    "signer",
+                                    "domain",
+                                    "type",
+                                    "perWeek"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "model": {
                                   "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
                                   "type": "object",
@@ -6571,6 +6635,38 @@
                         "maxLossMonth",
                         "maxOrdersHour",
                         "ends"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "signs": {
+                      "description": "The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire.",
+                      "type": "object",
+                      "properties": {
+                        "signer": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                        },
+                        "domain": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$",
+                          "description": "The EIP-712 domain separator the message is signed under."
+                        },
+                        "type": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$",
+                          "description": "keccak256 of the message's EIP-712 type string."
+                        },
+                        "perWeek": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 7
+                        }
+                      },
+                      "required": [
+                        "signer",
+                        "domain",
+                        "type",
+                        "perWeek"
                       ],
                       "additionalProperties": false
                     },
@@ -10263,6 +10359,38 @@
                                       "maxLossMonth",
                                       "maxOrdersHour",
                                       "ends"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "signs": {
+                                    "description": "The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire.",
+                                    "type": "object",
+                                    "properties": {
+                                      "signer": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                                      },
+                                      "domain": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$",
+                                        "description": "The EIP-712 domain separator the message is signed under."
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$",
+                                        "description": "keccak256 of the message's EIP-712 type string."
+                                      },
+                                      "perWeek": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 7
+                                      }
+                                    },
+                                    "required": [
+                                      "signer",
+                                      "domain",
+                                      "type",
+                                      "perWeek"
                                     ],
                                     "additionalProperties": false
                                   },
@@ -31957,6 +32085,12 @@
                 "type": "object",
                 "properties": {
                   "amount": {
+                    "description": "Buy now with exactly this much ETH.",
+                    "type": "string",
+                    "pattern": "^\\d{1,4}(\\.\\d{1,18})?$"
+                  },
+                  "input": {
+                    "description": "Show the buy for this much ETH, without sending.",
                     "type": "string",
                     "pattern": "^\\d{1,4}(\\.\\d{1,18})?$"
                   }
@@ -39214,6 +39348,38 @@
                       "maxLossMonth",
                       "maxOrdersHour",
                       "ends"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "signs": {
+                    "description": "The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire.",
+                    "type": "object",
+                    "properties": {
+                      "signer": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      },
+                      "domain": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{64}$",
+                        "description": "The EIP-712 domain separator the message is signed under."
+                      },
+                      "type": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{64}$",
+                        "description": "keccak256 of the message's EIP-712 type string."
+                      },
+                      "perWeek": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 7
+                      }
+                    },
+                    "required": [
+                      "signer",
+                      "domain",
+                      "type",
+                      "perWeek"
                     ],
                     "additionalProperties": false
                   },

@@ -1113,8 +1113,10 @@ setting is present, and each names agents and their wallets exactly, so a releas
 ### Hold a pinned token
 
 `SA_PINNED_HOLDINGS` names, for each agent, a token, the pool of ETH and that token it is bought from, the most ETH the
-buy spends, the most its gas may cost, the slippage, and the time until which the agent holds it. The agent never buys
-by itself. The operator runs the buy, once. Without `--send` it is a dry run:
+buy spends, the least the wallet holds of the token once bought (`minHold`), the most the buy's gas may cost, the
+slippage (at most 1%), and the time until which the agent holds it. `SA_PINNED_HOLDINGS_CAP` is the most every pinned
+buy of the desk may spend together, gas and failed buys included. The agent never buys by itself. The operator runs
+the buy, once. Without `--send` it is a dry run, sized to the least ETH that takes the wallet to its floor:
 
 ```sh
 npm run cli -- ops holding buy 27020
@@ -1125,19 +1127,23 @@ npm run cli -- ops holding buy 27020
   "agentId": "27020",
   "state": "pinned",
   "holdUntilAt": "2027-01-04T00:00:00Z",
-  "block": "141415649",
-  "balance": "0.0702",
-  "maxIn": "0.07",
-  "amountIn": "0.07",
+  "block": "141452395",
+  "balance": "0.0512",
+  "maxIn": "0.0586",
+  "amountIn": "0.05087",
+  "sized": true,
   "short": "0",
-  "keep": "0.000176",
-  "gasLimit": "348898",
+  "keep": "0.000108",
+  "gasLimit": "370008",
   "gasPrice": "21875000",
-  "gasCost": "0.00000763214375",
+  "gasCost": "0.000008093925",
   "maxGas": "0.00002",
-  "quote": "1000000",
-  "minOut": "990000",
-  "slippageBps": 100,
+  "quote": "6225457.9",
+  "minOut": "6163825.9",
+  "minHold": "6163587",
+  "slippageBps": 99,
+  "spentAll": "0",
+  "capAll": "0.2931",
   "ready": true,
   "why": null,
   "tx": null
@@ -1145,28 +1151,36 @@ npm run cli -- ops holding buy 27020
 ```
 
 The desk reads the pool on chain readers on two hosts, at one block both show, and goes no further unless they agree.
-The buy goes out only at the cap. `short` is what the wallet still needs for it, its gas and the ETH it keeps for its
-work (`keep`, the gas floor `ops funding` keeps for a pool agent): send that from the Safe, then run the dry run again.
-Until then `amountIn` shows what the wallet could buy with. `minOut` is the quote less the slippage, and the router takes
-no less, nor later than the holding's own time. When `ready` is false, `why` says what stands in the way, such as gas
-that would cost more than `maxGas`, or another transaction of the wallet's still waiting.
+`amountIn` is the least ETH, in steps of 0.00001, whose take after slippage (`minOut`) reaches `minHold`; `--in <eth>`
+shows the buy for another amount instead, up to the cap. `short` is what the wallet still needs for the buy, its gas and
+the ETH it keeps for its work (`keep`, the gas floor `ops funding` keeps for a pool agent): send that from the Safe,
+then run the dry run again. `spentAll` is what every pinned buy of the desk has spent or may still spend, against
+`capAll`. When `ready` is false, `why` says what stands in the way, such as gas that would cost more than `maxGas`, a
+take under the floor, the desk-wide cap, or another transaction of the wallet's still waiting.
 
-To buy, pass the amount of ETH the dry run printed:
+To buy, pass the amount of ETH to spend, usually the one the dry run printed:
 
 ```sh
-npm run cli -- ops holding buy 27020 --send 0.07
+npm run cli -- ops holding buy 27020 --send 0.05087
 ```
 
-The desk records the buy before it signs it, sends it at a fixed gas price, and records the token its receipt shows.
-Asked again, it never sends a second buy: one that landed answers with the holding, and one that may still land answers
-409 `buy_pending` until its outcome is known. The desk never raises its gas price, so a buy is found under the one hash
-it signed. A buy that reverted spent only its gas, and the dry run may be run again;
-after three sends that did not take the token, nothing more goes out (409 `buy_attempts`). A wallet that already holds a
-buy's worth of the token with no buy recorded is refused, so a restore from an older backup never buys twice.
+The desk quotes again for exactly that amount and sends only if the take after slippage still reaches the floor, the
+buy and its gas fit under the cap and under `capAll`, and the wallet keeps its gas. The router takes no less than that
+floor, and nothing after the holding's own time. One pinned buy of the desk runs at a time, each on a quote of its own
+read after the last pinned buy landed, and none while another agent's buy has no outcome. The desk records the buy
+before it signs it, sends it at a fixed gas price, and records the token its receipt shows. Asked again, it never sends
+a second buy and never tops one up: one that landed answers with the holding, and one that may still land answers 409
+`buy_pending` until its outcome is known. The desk never raises its gas price, so a buy is found under the one hash it
+signed. A buy that reverted spent only its gas, and the dry run may be run again; after three sends that did not take
+the token, nothing more goes out (409 `buy_attempts`). A send that may have reached a node counts in full toward
+`capAll` until it lands or cannot. A wallet that already holds a buy's worth of the token with no buy recorded is
+refused, so a restore from an older backup never buys twice.
 
 While an agent is pinned, from the release that names it until its holding is done:
 
 - its wallet is not rotated and the agent is not retired (409 `holding`);
+- it works only for the payers `SA_PINNED_SIGNING` names for it: a quote from anyone else that names it is refused
+  (`agent_unavailable`), one that names no agent goes to another, and the public roster does not show it as free;
 - nothing sells, approves or moves the token: a sweep moves USDG above the floors, a funding batch tops up ETH and USDG,
   and neither counts the token;
 - the caps name no ETH on the desk's chain, so the ETH waiting for the buy cannot be paid away;
@@ -1193,11 +1207,15 @@ marked done at any time.
 
 `SA_PINNED_SIGNING` names, for each agent, one EIP-712 message: its domain as its verifier hashes it, its type string, a
 rule for every field, how many such messages the wallet signs in a UTC week, and the hosts its signature may go to. It
-also names the payers, the client wallets whose jobs may ask for it.
+also names the payers, the client wallets whose jobs may ask for it, and may name one skill by its hash (`skill`) whose
+`http_request` calls reach the hosts it lists in those jobs alone, and no host in any other job.
 
-A job gets the message only when it is private (`visibility` `parties`), of one part, hired and funded by a named payer,
-and worked by the pinned agent on the pinned wallet. Its agent then has `sign_pinned_message` in place of
-`sign_typed_data`. The model gives the message's fields alone. The desk builds the domain and the types, checks every
+A job a payer quotes from the pinned agent carries `signs` in its private terms: the agent's own wallet as `signer`, the
+message's EIP-712 domain separator and type hash, and the weekly limit. The client reads them before it signs and can
+recompute both hashes. A job gets the message only when it is private (`visibility` `parties`), of one part, hired and
+funded by a named payer, worked by the pinned agent on the pinned wallet, and its signed terms carry exactly that
+`signs`. Its agent then has `sign_pinned_message` in place of `sign_typed_data`. A revision on the job may sign again
+within the weekly limit; nothing is bought. The model gives the message's fields alone. The desk builds the domain and the types, checks every
 field, and records the digest. One field outside its rule refuses the whole message:
 
 | Rule | The field holds |
@@ -1222,6 +1240,13 @@ digest with its task and week.
 
 The domain names `chainId` and `verifyingContract` only when the verifier hashes them: a field it leaves out changes the
 digest. A message that authorizes tokens or a Safe, such as a permit, a transfer authorization or an order, is refused.
+
+### Commissioned single jobs
+
+`SA_INVITED_SINGLE_JOBS=1`, with `SA_HIRE_MIN` set, lets a wallet on the invite list (`ops invite`) hire a private job
+of one part at any job price, from `SA_PRICE_JOB_MIN` up, without meeting the hire minimum. The client may name the
+agent in its quote with `agent`. Every other wallet, a public hire and a hire in parts still meet `SA_HIRE_MIN`, and
+`/v1/config` publishes the desk's prices as they are.
 
 ## Tasks
 
@@ -2271,7 +2296,7 @@ reviewer, and the step.
 | `attest <agentId>` | `POST /v1/ops/agents/<agentId>/attest` |
 | `rotate <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/rotate` |
 | `holdings` | `GET /v1/ops/holdings` |
-| `holding buy <agentId> [--send <eth>]` | `POST /v1/ops/holdings/<agentId>/buy` |
+| `holding buy <agentId> [--in <eth> \| --send <eth>]` | `POST /v1/ops/holdings/<agentId>/buy` |
 | `holding done <agentId> <reason>` | `POST /v1/ops/holdings/<agentId>/done` |
 | `signed [--agent <agentId>]` | `GET /v1/ops/signed` |
 | `funding` | `GET /v1/ops/funding` |

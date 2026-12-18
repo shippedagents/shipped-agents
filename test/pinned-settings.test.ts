@@ -18,7 +18,7 @@ test("unset, both settings pin nothing, and the desk's config is as it was", () 
 
 test("a pinned holding takes exactly its fields, a pool of ETH and the token whose id matches, and caps that hold", () => {
   const [pin] = holdings(holding());
-  assert.deepEqual([pin!.agentId, pin!.wallet, pin!.token, pin!.maxIn, pin!.maxGas, pin!.slippageBps, pin!.holdUntil], ["7", WALLET, getAddress(TOKEN), 70_000_000_000_000_000n, 20_000_000_000_000n, 100, 1_800_000_000]);
+  assert.deepEqual([pin!.agentId, pin!.wallet, pin!.token, pin!.maxIn, pin!.minHold, pin!.maxGas, pin!.slippageBps, pin!.holdUntil], ["7", WALLET, getAddress(TOKEN), 70_000_000_000_000_000n, 6n * 10n ** 18n, 20_000_000_000_000n, 99, 1_800_000_000]);
   assert.equal(pin!.route.poolId, poolIdOf(POOL));
   const refused: [Record<string, unknown>, RegExp][] = [
     [{ extra: 1 }, /has no field "extra"/],
@@ -26,8 +26,11 @@ test("a pinned holding takes exactly its fields, a pool of ETH and the token who
     [{ maxIn: 70_000_000_000_000_000 }, /maxIn is a whole number of wei as a string/],
     [{ maxIn: "0" }, /maxIn/],
     [{ maxGas: "1000000000000001" }, /maxGas/],
-    [{ slippageBps: 0 }, /slippageBps is a whole number from 1 to 500/],
-    [{ slippageBps: 501 }, /slippageBps/],
+    [{ slippageBps: 0 }, /slippageBps is a whole number from 1 to 100/],
+    [{ slippageBps: 101 }, /slippageBps/],
+    [{ minHold: "0" }, /minHold is a whole number of the token's base units/],
+    [{ minHold: 6 }, /minHold/],
+    [{ minHold: undefined }, /has no minHold/],
     [{ holdUntil: "soon" }, /holdUntil/],
     [{ agentId: 7 }, /agentId is the agent's id as a string/],
     [{ token: zeroAddress }, /token is the zero address/],
@@ -45,8 +48,11 @@ test("a pinned holding takes exactly its fields, a pool of ETH and the token who
 });
 
 test("the desk refuses a pinned token agents pay in, ETH in the caps, or a holding on another chain", () => {
-  const base = { ...DEV_PRICES, SA_CHAIN_ID: "4663" };
-  assert.equal(loadConfig({ ...base, SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }).pinnedHoldings.length, 1);
+  const base = { ...DEV_PRICES, SA_CHAIN_ID: "4663", SA_PINNED_HOLDINGS_CAP: "70020000000000000" };
+  assert.equal(loadConfig({ ...base, SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }).pinnedHoldingsCap, 70_020_000_000_000_000n);
+  assert.throws(() => loadConfig({ ...base, SA_PINNED_HOLDINGS_CAP: undefined, SA_PINNED_HOLDINGS: JSON.stringify([holding()]) } as never), /SA_PINNED_HOLDINGS_CAP is not/);
+  assert.throws(() => loadConfig({ ...base, SA_PINNED_HOLDINGS_CAP: "70020000000000001", SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }), /from 1 to 70020000000000000/);
+  assert.throws(() => loadConfig({ ...base }), /SA_PINNED_HOLDINGS_CAP goes with SA_PINNED_HOLDINGS/);
   assert.throws(() => loadConfig({ ...base, SA_PINNED_HOLDINGS: JSON.stringify([holding({ token: USDG, route: { router: ROUTER, quoter: QUOTER, pool: { ...POOL, currency1: USDG }, poolId: poolIdOf({ ...POOL, currency1: USDG }) } })]) }), /is one agents pay in/);
   const caps = (asset: Address) => JSON.stringify([{ chainId: 4663, asset, symbol: "X", decimals: 18, perPayment: "1", perJob: "1", perDay: "1" }]);
   assert.throws(() => loadConfig({ ...base, SA_CAPS: caps(TOKEN), SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }), /is one agents pay in/);
@@ -93,11 +99,28 @@ test("a pinned message names its domain exactly, its type string, a rule for eve
     [{ fields: { ...FIELDS, time: { is: "now", within: 7_200 } } }, /within, in seconds/],
     [{ payers: [] }, /payers lists 1 to 10/],
     [{ payers: [WALLET] }, /own wallet is not a payer/],
-    [{ hosts: ["https://api.example.test"] }, /hosts lists 1 to 5 host names/],
+    [{ hosts: ["https://api.example.test"] }, /lists 1 to 5 host names/],
+    [{ skill: { hash: "0x12", hosts: ["api.example.test"] } }, /skill: hash is the skill's hash/],
+    [{ skill: { hash: `0x${"ab".repeat(32)}` } }, /skill has no hosts/],
+    [{ skill: { hash: `0x${"ab".repeat(32)}`, hosts: [], extra: 1 } }, /has no field "extra"/],
     [{ perWeek: 0 }, /perWeek/],
   ];
   for (const [change, message] of refused) assert.throws(() => signings(signing(change)), message, JSON.stringify(change));
   assert.throws(() => signings(signing(), signing({ wallet: PAYER, payers: [WALLET] })), /names an agent twice/);
+});
+
+test("a pinned message may name the one skill whose calls reach its hosts in the payers' jobs", () => {
+  const [pin] = signings(signing({ skill: { hash: `0x${"AB".repeat(32)}`, hosts: ["api.example.test", "data.example.test"] } }));
+  assert.deepEqual(pin!.skill, { hash: `0x${"ab".repeat(32)}`, hosts: ["api.example.test", "data.example.test"] });
+  assert.equal(signings(signing())[0]!.skill, undefined);
+});
+
+test("an invited wallet's single private job below the hire minimum is off until set, and goes with the minimum", () => {
+  assert.equal(loadConfig({ ...DEV_PRICES }).invitedSingleJobs, false);
+  const hires = { ...DEV_PRICES, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100" };
+  assert.equal(loadConfig({ ...hires, SA_INVITED_SINGLE_JOBS: "1" }).invitedSingleJobs, true);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_INVITED_SINGLE_JOBS: "1" }), /goes with SA_HIRE_MIN/);
+  assert.throws(() => loadConfig({ ...hires, SA_INVITED_SINGLE_JOBS: "yes" }), /SA_INVITED_SINGLE_JOBS is 1/);
 });
 
 test("a pinned domain may not also be one sign_typed_data signs under", () => {
@@ -110,5 +133,5 @@ test("a pinned domain may not also be one sign_typed_data signs under", () => {
 
 test("a release writes both settings, which the desk reads back as they were", async () => {
   const { SETTINGS } = await import("../ops/release-compose.ts");
-  assert.ok(SETTINGS.has("SA_PINNED_HOLDINGS") && SETTINGS.has("SA_PINNED_SIGNING"));
+  for (const name of ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS"]) assert.ok(SETTINGS.has(name), name);
 });

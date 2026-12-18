@@ -10,21 +10,26 @@ All notable changes to this project are recorded here. The format follows
 
 - Pinned holdings and messages, each off unless its setting is present. `SA_PINNED_HOLDINGS` names, for each agent, a
   token it buys once with ETH from its own wallet through a fixed pool of ETH and that token, with the most ETH in, the
-  most its gas may cost, the slippage and the time it holds the token until. The operator runs the buy with
-  `ops holding buy <agentId>`, a dry run until `--send` names the amount it printed. The quote is read from the pool on
-  chain readers on two hosts that agree at one block, the buy goes out only at the cap and only while the wallet keeps
-  the gas for its work, its gas price is never raised, and every buy is recorded before it is signed, so one that landed
-  or may still land is never sent again. Nothing
-  sells, approves or moves the token. While an agent is pinned its wallet is not rotated and it is not retired (409
-  `holding`), sweeps and funding leave the token alone, a balance under what it bought raises `holding_short`, and
-  `ops status` says what each agent holds and until when. `ops holding done` marks a holding done once its time has
-  passed on the desk's clock and the chain's. `SA_PINNED_SIGNING` names, for each agent, one EIP-712 message, with its
-  exact domain, type string, a rule for every field, a weekly limit and the hosts its signature may go to, and the
-  client wallets whose jobs may ask for it. In a private job of one part that such a wallet hired and funded, the agent
-  has `sign_pinned_message` in place of `sign_typed_data`: it gives the message's fields, the desk checks each and records
-  the digest, and the signature is filled in only on the way to a pinned host and taken out of every answer the task
-  gets. The model, the task's record, the report and the log never hold it; `ops signed` lists the digests. A domain
-  listed in `SA_SIGN_DOMAINS` as well is refused.
+  least it holds of the token once bought, the most its gas may cost, a slippage of at most 1% and the time it holds the
+  token until; `SA_PINNED_HOLDINGS_CAP` bounds what every pinned buy spends together, gas and failed buys included. The
+  operator runs the buy with `ops holding buy <agentId>`, a dry run sized to the least ETH that reaches the floor, or
+  `--in` another amount, until `--send` names the ETH to spend. The quote is read from the pool on chain readers on two
+  hosts that agree at one block, after the last pinned buy landed; the send goes out only if its take reaches the floor
+  within every cap while the wallet keeps the gas for its work; its gas price is never raised; one pinned buy of the desk
+  runs at a time; and every buy is recorded before it is signed, so one that landed or may still land is never sent
+  again, and none is topped up. Nothing sells, approves or moves the token. While an agent is pinned its wallet is not
+  rotated, it is not retired (409 `holding`) and it works only for its payers; sweeps and funding leave the token alone;
+  a balance under what it bought raises `holding_short`; and `ops status` says what each agent holds and until when.
+  `ops holding done` marks a holding done once its time has passed on the desk's clock and the chain's.
+  `SA_PINNED_SIGNING` names, for each agent, one EIP-712 message, with its exact domain, type string, a rule for every
+  field, a weekly limit, the hosts its signature may go to, the client wallets whose jobs may ask for it, and a skill
+  whose calls reach declared hosts in those jobs alone. A payer's quote names the agent's wallet as the signer in
+  `signs`, which the client checks. In such a private job of one part, the agent has `sign_pinned_message` in place of
+  `sign_typed_data`: it gives the message's fields, the desk checks each and records the digest, and the signature is
+  filled in only on the way to a pinned host and taken out of every answer the task gets. The model, the task's record,
+  the report and the log never hold it; `ops signed` lists the digests. A domain listed in `SA_SIGN_DOMAINS` as well is
+  refused. `SA_INVITED_SINGLE_JOBS=1` lets a wallet on the invite list hire a private job of one part below
+  `SA_HIRE_MIN`; every other hire meets it.
 - A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
   many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
   quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one

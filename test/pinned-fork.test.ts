@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, encodeAbiParameters, erc20Abi, hashTypedData, http, parseEther, parseSignature, parseUnits, type Address, type Hex, type PublicClient, type TypedDataDefinition } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, encodeAbiParameters, erc20Abi, formatEther, hashTypedData, http, parseEther, parseSignature, parseUnits, type Address, type Hex, type PublicClient, type TypedDataDefinition } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { agentPool, type Agent } from "../src/agents.ts";
@@ -32,7 +32,7 @@ const enabled = process.env.SA_FORK_TEST === "1" && Boolean(file);
 const skip = !enabled && "set SA_FORK_TEST=1 and PINNED_FORK_FILE to a pinned holding and message on Robinhood Chain";
 
 interface Fixture {
-  holding: { token: Address; route: unknown; maxIn: string; maxGas: string; slippageBps: number };
+  holding: { token: Address; route: unknown; maxIn: string; minHold: string; maxGas: string; slippageBps: number };
   signing: Record<string, unknown> & { payers: Address[]; hosts: string[] };
   vector: { typedData: { domain: Record<string, unknown>; types: Record<string, { name: string; type: string }[]>; primaryType: string; message: Record<string, unknown> }; digest: Hex; invalidZeroSaltDigest: Hex };
 }
@@ -91,6 +91,7 @@ test("an agent buys its pinned token once through the real pool, holds it, keeps
     SA_ENGAGEMENT_REGISTRY: privateKeyToAccount(generatePrivateKey()).address,
     SA_TREASURY: safe,
     SA_PINNED_HOLDINGS: JSON.stringify([{ ...holding, agentId: "7", wallet, chainId: 4663, holdUntil }]),
+    SA_PINNED_HOLDINGS_CAP: String(BigInt(holding.maxIn) + BigInt(holding.maxGas)),
     SA_PINNED_SIGNING: JSON.stringify([{ ...signing, agentId: "7", wallet }]),
   });
   const store = openStore(dir);
@@ -105,28 +106,33 @@ test("an agent buys its pinned token once through the real pool, holds it, keeps
   await anvilTest.setBalance({ address: wallet, value: pin.maxIn / 2n });
   const half = await pinned.buy(agent, "7") as Record<string, unknown>;
   assert.deepEqual([half.sent, half.ready], [false, false]);
-  assert.ok(parseEther(half.amountIn as string) < pin.maxIn);
+  assert.ok(parseEther(half.amountIn as string) <= pin.maxIn);
   assert.ok(parseEther(half.short as string) > 0n);
+  const sized = parseEther(half.amountIn as string);
   const funded = pin.maxIn + pin.maxGas + keep * 2n;
   await anvilTest.setBalance({ address: wallet, value: funded });
   const dry = await pinned.buy(agent, "7") as Record<string, unknown>;
   assert.equal(dry.ready, true, String(dry.why));
-  assert.equal(dry.amountIn, "0.07");
+  // Sized to the least ETH, in whole steps, whose take after slippage reaches the floor, and within the cap.
+  assert.equal(parseEther(dry.amountIn as string), sized);
+  assert.ok(sized <= pin.maxIn && parseUnits(dry.minOut as string, 18) >= pin.minHold);
+  const under = await pinned.buy(agent, "7", { input: formatEther(sized - 10_000_000_000_000n) }) as Record<string, unknown>;
+  assert.ok(parseUnits(under.minOut as string, 18) < pin.minHold, "one step less does not reach the floor");
   assert.equal(dry.short, "0");
   assert.ok(parseEther(dry.gasCost as string) <= pin.maxGas, `gas ${dry.gasCost as string}`);
   assert.equal(await reads.getTransactionCount({ address: wallet }), 0);
 
-  const bought = await pinned.buy(agent, "7", dry.amountIn as string) as Record<string, unknown>;
+  const bought = await pinned.buy(agent, "7", { send: dry.amountIn as string }) as Record<string, unknown>;
   assert.equal(bought.state, "held");
   assert.equal(bought.sent, true);
   const receipt = await reads.getTransactionReceipt({ hash: bought.tx as Hex });
   assert.equal(receipt.status, "success");
   const tx = await reads.getTransaction({ hash: receipt.transactionHash });
   assert.equal(tx.to?.toLowerCase(), pin.route.router.toLowerCase());
-  assert.equal(tx.value, pin.maxIn);
+  assert.equal(tx.value, sized);
   // The ETH that left is the cap and the gas, and the gas never passed its own cap.
   const spent = funded - (await reads.getBalance({ address: wallet }));
-  assert.equal(spent, pin.maxIn + receipt.gasUsed * receipt.effectiveGasPrice);
+  assert.equal(spent, sized + receipt.gasUsed * receipt.effectiveGasPrice);
   assert.ok(tx.gas * tx.gasPrice! <= pin.maxGas);
   assert.ok((await reads.getBalance({ address: wallet })) >= keep);
   const held = await balanceOf(pin.token);
@@ -139,7 +145,7 @@ test("an agent buys its pinned token once through the real pool, holds it, keeps
   assert.equal(parseUnits(dry.minOut as string, decimals), minOut);
 
   // Asked again, nothing is sent.
-  const again = await pinned.buy(agent, "7", dry.amountIn as string) as Record<string, unknown>;
+  const again = await pinned.buy(agent, "7", { send: dry.amountIn as string }) as Record<string, unknown>;
   assert.equal(again.sent, false);
   assert.equal(await reads.getTransactionCount({ address: wallet }), 1);
   assert.deepEqual(await pinned.alerts(), []);
@@ -222,5 +228,46 @@ test("the pinned message the agent signs recovers to its wallet through the chai
   const recovered = await reads.call({ to: "0x0000000000000000000000000000000000000001", data: encodeAbiParameters([{ type: "bytes32" }, { type: "uint8" }, { type: "bytes32" }, { type: "bytes32" }], [signed.digest, 27 + yParity!, r, s]) });
   assert.equal(`0x${recovered.data!.slice(26)}`, account.address.toLowerCase());
   assert.equal(await reads.verifyTypedData({ ...definition, address: account.address, signature } as never), true);
+  store.close();
+});
+
+test("five workers buy in turn through the real pool, each on its own quote after the last receipt, all within the desk-wide cap", { skip }, async () => {
+  const { holding } = fixture();
+  const dir = mkdtempSync(join(tmpdir(), "sa-pinned-fork-"));
+  dirs.push(dir);
+  const chain = chainOf(4663, [url]);
+  const reads = createPublicClient({ chain, transport: http(url), pollingInterval: 100, cacheTime: 0 }) as PublicClient;
+  const anvilTest = createTestClient({ mode: "anvil", chain, transport: http(url) });
+  const chains: Chains = { chain, urls: [url, url.replace("127.0.0.1", "localhost")], reads, writer: (a) => createWalletClient({ account: a, chain, transport: http(url) }) };
+  const accounts = Array.from({ length: 5 }, () => queued(privateKeyToAccount(generatePrivateKey())));
+  const holdUntil = Number((await reads.getBlock()).timestamp) + 86_400;
+  const cap = 5n * (BigInt(holding.maxIn) + BigInt(holding.maxGas));
+  const config = loadConfig({
+    ...DEV_PRICES,
+    SA_DATA_DIR: dir,
+    SA_CHAIN_ID: "4663",
+    SA_PINNED_HOLDINGS: JSON.stringify(accounts.map((a, i) => ({ ...holding, agentId: String(20 + i), wallet: a.address, chainId: 4663, holdUntil }))),
+    SA_PINNED_HOLDINGS_CAP: String(cap),
+  });
+  const store = openStore(dir);
+  accounts.forEach((a, i) => store.agents.add({ agent_id: String(20 + i), wallet: a.address, key_name: `agent-${20 + i}`, kind: "pool", status: "idle" }));
+  const pinned = openPinnedHoldings({ config, store, chains, log: silent, now: () => Math.floor(Date.now() / 1000) });
+  const keep = poolGasFloor(config, (await reads.estimateFeesPerGas()).maxFeePerGas);
+  let last = 0n;
+  let total = 0n;
+  for (const [i, account] of accounts.entries()) {
+    await anvilTest.setBalance({ address: account.address, value: BigInt(holding.maxIn) + BigInt(holding.maxGas) + keep * 2n });
+    const agent: Agent = { id: BigInt(20 + i), row: store.agents.get(String(20 + i))!, account, shipped: {} as never };
+    const dry = await pinned.buy(agent, String(20 + i)) as Record<string, unknown>;
+    assert.equal(dry.ready, true, String(dry.why));
+    assert.ok(BigInt(dry.block as string) >= last, "each quote is read after the last buy landed");
+    const bought = await pinned.buy(agent, String(20 + i), { send: dry.amountIn as string }) as Record<string, unknown>;
+    const receipt = await reads.getTransactionReceipt({ hash: bought.tx as Hex });
+    last = receipt.blockNumber;
+    total += parseEther(dry.amountIn as string) + receipt.gasUsed * receipt.effectiveGasPrice;
+    assert.ok(BigInt(bought.bought as string) >= BigInt(holding.minHold));
+    assert.equal(await reads.readContract({ address: holding.token, abi: erc20Abi, functionName: "balanceOf", args: [account.address] }), BigInt(bought.bought as string));
+  }
+  assert.ok(total <= cap, `${formatEther(total)} ETH within ${formatEther(cap)}`);
   store.close();
 });

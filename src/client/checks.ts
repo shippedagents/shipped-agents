@@ -111,6 +111,8 @@ export interface Words {
   subagents?: true;
   /** The hire runs on the client's own model key, with this model; undefined when it runs on the desk's. */
   model?: { provider: "anthropic"; key: "client"; name: string };
+  /** The one message the agent's own wallet signs for the client in this job; undefined for every other hire. */
+  signs?: { signer: string; domain: string; type: string; perWeek: number };
 }
 
 /**
@@ -125,7 +127,9 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}) };
+  // The wallet that signs the job's one message is the agent's own, the wallet the terms name.
+  if (parsed.data!.signs && parsed.data!.signs.signer.toLowerCase() !== terms.agentWallet.toLowerCase()) fail("terms", `The quote's private part names ${parsed.data!.signs.signer} as the signer of the job's message, not the agent's own wallet, ${terms.agentWallet}. Nothing was signed; ask for a new quote.`);
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}) };
 }
 
 /**

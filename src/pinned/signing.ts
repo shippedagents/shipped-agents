@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getAddress, hashTypedData, hexToBytes, isAddress, isAddressEqual, parseSignature, recoverAddress, signatureToCompactSignature, type Address, type Hex, type PrivateKeyAccount, type TypedDataDefinition } from "viem";
+import { domainSeparator, getAddress, hashTypedData, hexToBytes, keccak256, stringToBytes, isAddress, isAddressEqual, parseSignature, recoverAddress, signatureToCompactSignature, type Address, type Hex, type PrivateKeyAccount, type TypedDataDefinition } from "viem";
 import { z } from "zod";
 import type { Note } from "../log.ts";
 import { PolicyError } from "../policy.ts";
@@ -45,14 +45,32 @@ export function utcWeek(seconds: number): string {
   return day.toISOString().slice(0, 10);
 }
 
-/** The pinned message for this run's task, or null: a private job, not a part, hired and funded by a named payer, worked by the pinned wallet. */
+/**
+ * The pinned message for this run's task, or null: a private job, not a part, hired and funded by a named payer, worked
+ * by the pinned wallet, whose signed terms name that wallet as the signer of exactly this message.
+ */
 export function pinnedFor(pins: readonly SigningPin[], { task, terms, agentId, wallet, part }: { task: Pick<TaskRow, "product" | "client" | "funded_at" | "agent_id">; terms: Terms; agentId: string; wallet: Address; part: boolean }): SigningPin | null {
   const pin = pins.find((p) => p.agentId === agentId);
   if (!pin || part || !isAddressEqual(pin.wallet, wallet)) return null;
   if (task.product !== "job" || terms.product !== "job" || !privateHire(terms) || terms.parts?.length || terms.subagents || task.funded_at === null) return null;
   if (task.agent_id !== agentId || terms.agentId !== agentId || !isAddressEqual(terms.agentWallet, wallet)) return null;
   if (!isAddressEqual(task.client as Address, terms.client)) return null;
+  // The client signed for exactly this: the terms name the wallet, the domain, the type and the weekly limit.
+  const signs = terms.signs;
+  if (!signs || !isAddressEqual(signs.signer, wallet) || signs.perWeek !== pin.perWeek || signs.domain.toLowerCase() !== domainSeparator({ domain: pin.domain }).toLowerCase() || signs.type.toLowerCase() !== keccak256(stringToBytes(pin.encodeType)).toLowerCase()) return null;
   return pin.payers.some((p) => isAddressEqual(p, terms.client)) ? pin : null;
+}
+
+/**
+ * The hosts each skill may reach in this task. A skill a pinned message names by its hash reaches the hosts the setting
+ * declares for it in a job that carries that message, and none anywhere else.
+ */
+export function pinnedHosts<S extends { hash?: string; hosts: readonly string[] }>(skills: readonly S[], pins: readonly SigningPin[], pinned: SigningPin | null): S[] {
+  return skills.map((skill) => {
+    const owned = pins.some((p) => p.skill && skill.hash?.toLowerCase() === p.skill.hash);
+    if (!owned) return skill;
+    return { ...skill, hosts: pinned?.skill && skill.hash?.toLowerCase() === pinned.skill.hash ? pinned.skill.hosts : [] };
+  });
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);

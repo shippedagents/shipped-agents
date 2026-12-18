@@ -634,10 +634,12 @@ Commands:
   funding [--batch <file>]
   holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
                                now, and until when it holds it, with every buy it sent.
-  holding buy <agentId> [--send <eth>]
+  holding buy <agentId> [--in <eth> | --send <eth>]
                                What the agent's one pinned buy would spend and take now, read from the pinned pool on
-                               two chain readers. With --send and the ETH amount printed, it buys once for exactly
-                               that. A buy that landed or may still land is read again, never sent twice.
+                               two chain readers: sized to the least ETH that takes the wallet to its floor, or for
+                               --in ETH. With --send it buys once with exactly that ETH, if the fresh quote still
+                               reaches the floor within every cap. A buy that landed or may still land is read again,
+                               never sent twice.
   holding done <agentId> <reason>
                                Mark a holding done once its time has passed. Nothing is sold or moved; the agent's
                                wallet can be rotated and the agent retired again.

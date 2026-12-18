@@ -20,7 +20,7 @@ import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEA
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { pinnedInput, type SigningPin } from "./pinned/settings.ts";
-import { pinnedFor, pinnedSigner } from "./pinned/signing.ts";
+import { pinnedFor, pinnedHosts, pinnedSigner } from "./pinned/signing.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
@@ -1498,7 +1498,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         policy: runPolicy,
         book,
         products: products(),
-        skills: set.active,
+        skills: config.pinnedSigning.length ? pinnedHosts(set.active, config.pinnedSigning, pinnedSign) : set.active,
         signingPins: pool.dedicated ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
         ...(pinnedSign ? { pinned: pinnedSigner({ pin: pinnedSign, db: store.db, tx: store.tx, account: agent.account, taskId: task.id, log, now }) } : {}),
         // A run's docs are the client's own site; no other product names one.

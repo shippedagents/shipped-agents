@@ -1,9 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { hashTypedData, hexToBytes, parseSignature, recoverTypedDataAddress, signatureToCompactSignature, type Address, type Hex, type TypedDataDefinition } from "viem";
+import { domainSeparator, hashTypedData, hexToBytes, keccak256, stringToBytes, parseSignature, recoverTypedDataAddress, signatureToCompactSignature, type Address, type Hex, type TypedDataDefinition } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { checkMessage, digestOf, pinnedFor, pinnedSigner, placeholder, utcWeek } from "../src/pinned/signing.ts";
+import { checkMessage, digestOf, pinnedFor, pinnedHosts, pinnedSigner, placeholder, utcWeek } from "../src/pinned/signing.ts";
 import { signingPins } from "../src/pinned/settings.ts";
 import { TERMS_V2, type Terms } from "../src/quote.ts";
 import { openStore } from "../src/store.ts";
@@ -156,7 +156,9 @@ test("the signature fills its placeholder only on the way to a pinned host, for 
   for (const form of [...forms, r.toUpperCase()]) assert.ok(!scrubbed.includes(form.startsWith("0x") ? form.slice(2) : form), form);
 });
 
-const terms = (changes: Partial<Terms> = {}): Terms => ({ format: TERMS_V2, visibility: "parties", product: "job", agentId: "7", agentWallet: account.address, client: PAYER, ...changes }) as Terms;
+/** What the job's signed terms say the agent signs: this wallet, the pin's domain separator and type hash, and its weekly limit. */
+const signsOf = (pin: ReturnType<typeof pinFor>) => ({ signer: account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek });
+const terms = (changes: Partial<Terms> = {}): Terms => ({ format: TERMS_V2, visibility: "parties", product: "job", agentId: "7", agentWallet: account.address, client: PAYER, signs: signsOf(pinFor()), ...changes }) as Terms;
 const task = { product: "job" as const, client: PAYER, funded_at: AT, agent_id: "7" };
 
 test("only a private, funded job of one part, hired by a payer the setting names and worked by the pinned wallet, gets the pinned message", () => {
@@ -176,6 +178,22 @@ test("only a private, funded job of one part, hired by a payer the setting names
   assert.equal(of({}, {}, false, PAYER), null);
   assert.equal(of({}, {}, false, account.address, "8"), null);
   assert.equal(of({ agentWallet: PAYER }), null);
+  // Only a job whose signed terms name exactly this signer, domain, type and limit.
+  const signs = signsOf(pins[0]!);
+  assert.equal(of({ signs: undefined }), null);
+  assert.equal(of({ signs: { ...signs, signer: PAYER } }), null);
+  assert.equal(of({ signs: { ...signs, domain: `0x${"11".repeat(32)}` } }), null);
+  assert.equal(of({ signs: { ...signs, type: `0x${"22".repeat(32)}` } }), null);
+  assert.equal(of({ signs: { ...signs, perWeek: 2 } }), null);
+});
+
+test("a skill a pinned message names reaches the declared hosts in that message's jobs alone, and no host anywhere else", () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const pin = pinFor({ skill: { hash, hosts: ["api.lines.test"] } });
+  const skills = [{ name: "weekly", hash, hosts: ["api.other.test"] }, { name: "plain", hash: `0x${"ef".repeat(32)}`, hosts: ["api.plain.test"] }];
+  assert.deepEqual(pinnedHosts(skills, [pin], pin).map((s) => s.hosts), [["api.lines.test"], ["api.plain.test"]]);
+  assert.deepEqual(pinnedHosts(skills, [pin], null).map((s) => s.hosts), [[], ["api.plain.test"]]);
+  assert.deepEqual(pinnedHosts(skills, [pinFor()], null).map((s) => s.hosts), [["api.other.test"], ["api.plain.test"]]);
 });
 
 test("a task with a pinned message is offered it in place of sign_typed_data, and its signature reaches the pinned host alone, never the record", async () => {

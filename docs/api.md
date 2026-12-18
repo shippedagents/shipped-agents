@@ -297,7 +297,7 @@ Use **wallet**.
 
 Answers:
 
-- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `model`.
+- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `signs`, `model`.
 - `400` The read proof is malformed.
 - `401` Sign the read request for the task.
 - `403` Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it.
@@ -2595,7 +2595,8 @@ Body:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `amount` | string | no | Matches `^\d{1,4}(\.\d{1,18})?$`. |
+| `amount` | string | no | Buy now with exactly this much ETH. |
+| `input` | string | no | Show the buy for this much ETH, without sending. |
 
 Answers:
 

@@ -240,7 +240,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `busy` | Another restore check is in progress. (and 8 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
 | `buy_attempts` | … buys went out and none holds the token. Nothing more is sent. Read the attempts in ops holdings. | `/v1/ops/holdings` |
 | `buy_pending` | The buy sent in … may still land, so no other is sent. Run ops holding buy … again to read where it stands. (and 1 more) | `/v1/ops/holdings` |
-| `changed` | The stored bundle does not match its hash. (and 3 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |
+| `changed` | The stored bundle does not match its hash. (and 2 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |
 | `client_outdated` | This seat runs on your own model key, and version 0.1.0 of the Shipped Agents packages on npm cannot check a renewal that keeps it. Update yours and ask again, or renew on the desk's key with modelKey set to null. Nothing was signed. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

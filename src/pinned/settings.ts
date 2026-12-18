@@ -12,8 +12,8 @@ import { structsOfType, type Structs } from "../typed-data.ts";
 export const MAX_IN = 10n ** 18n;
 /** The most gas one pinned buy may cost: 0.001 ETH. */
 export const MAX_GAS = 10n ** 15n;
-/** The widest slippage a pinned buy may take: 5%. */
-export const MAX_SLIPPAGE_BPS = 500;
+/** The widest slippage a pinned buy may take: 1%. */
+export const MAX_SLIPPAGE_BPS = 100;
 /** Agents a desk may pin, in each setting. */
 const MAX_PINS = 10;
 
@@ -35,6 +35,8 @@ export interface HoldingPin {
   route: { router: Address; quoter: Address; pool: PoolKey; poolId: Hex };
   /** The most ETH in, in wei. */
   maxIn: bigint;
+  /** The least the wallet holds of the token once bought, in its base units: the buy goes out only if it takes it there. */
+  minHold: bigint;
   /** The most the buy's gas may cost, in wei: its gas limit times its gas price. */
   maxGas: bigint;
   slippageBps: number;
@@ -77,6 +79,11 @@ export interface SigningPin {
   perWeek: number;
   /** The hosts its signature may be sent to. */
   hosts: string[];
+  /**
+   * A skill, by its hash, whose http_request calls in these jobs may reach `hosts`: granted only in the payers' jobs
+   * that carry this message, and taken from the skill everywhere else.
+   */
+  skill?: { hash: Hex; hosts: string[] };
 }
 
 /** Messages that move or authorize tokens, or run a Safe, by the primary type their standards give them. */
@@ -116,6 +123,11 @@ function wei(value: unknown, where: string, most: bigint): bigint {
   return BigInt(value);
 }
 
+function units(value: unknown, where: string): bigint {
+  if (typeof value !== "string" || !/^[1-9][0-9]{0,77}$/.test(value)) throw new Error(`${where} is a whole number of the token's base units as a string, more than 0.`);
+  return BigInt(value);
+}
+
 function listOf(raw: string, key: string, shape: string): Record<string, unknown>[] {
   let parsed: unknown;
   try {
@@ -139,7 +151,7 @@ function distinctAgents<T extends { agentId: string; wallet: Address }>(pins: T[
 export const poolIdOf = (key: PoolKey): Hex =>
   keccak256(encodeAbiParameters(parseAbiParameters("address, address, uint24, int24, address"), [key.currency0, key.currency1, key.fee, key.tickSpacing, key.hooks]));
 
-const HOLDING_FIELDS = ["agentId", "wallet", "chainId", "token", "route", "maxIn", "maxGas", "slippageBps", "holdUntil"] as const;
+const HOLDING_FIELDS = ["agentId", "wallet", "chainId", "token", "route", "maxIn", "minHold", "maxGas", "slippageBps", "holdUntil"] as const;
 const HOLDING_SHAPE = `a JSON array of pinned holdings, each with exactly ${HOLDING_FIELDS.join(", ")}`;
 
 /** SA_PINNED_HOLDINGS. Unset or empty: no agent buys or holds anything this way. */
@@ -178,11 +190,28 @@ export function holdingPins(raw: string | undefined): HoldingPin[] {
       token,
       route: { router, quoter, pool: key, poolId },
       maxIn: wei(entry.maxIn, `${at}: maxIn`, MAX_IN),
+      minHold: units(entry.minHold, `${at}: minHold`),
       maxGas: wei(entry.maxGas, `${at}: maxGas`, MAX_GAS),
       slippageBps: whole(entry.slippageBps, `${at}: slippageBps`, 1, MAX_SLIPPAGE_BPS),
       holdUntil: whole(entry.holdUntil, `${at}: holdUntil, in unix seconds,`, 1_700_000_000, 4_294_967_295),
     };
   }), setting);
+}
+
+/**
+ * SA_PINNED_HOLDINGS_CAP: the most every pinned buy of the desk may spend together, in wei, over all time: the ETH in
+ * and the gas of every buy that went out, those that failed and those that may still land included. Required with
+ * SA_PINNED_HOLDINGS, and at most what its entries' caps and gas allow together.
+ */
+export function holdingsCap(raw: string | undefined, pins: readonly HoldingPin[]): bigint | null {
+  if (!pins.length) {
+    if (raw) throw new Error("SA_PINNED_HOLDINGS_CAP goes with SA_PINNED_HOLDINGS.");
+    return null;
+  }
+  if (!raw) throw new Error("SA_PINNED_HOLDINGS is set and SA_PINNED_HOLDINGS_CAP is not. Set the most every pinned buy may spend together, in wei, gas and failed buys included.");
+  const most = pins.reduce((sum, p) => sum + p.maxIn + p.maxGas, 0n);
+  if (!WEI.test(raw) || BigInt(raw) > most) throw new Error(`SA_PINNED_HOLDINGS_CAP is a whole number of wei, from 1 to ${most}, what the pinned buys' own caps and gas allow together.`);
+  return BigInt(raw);
 }
 
 const SIGNING_FIELDS = ["agentId", "wallet", "payers", "domain", "type", "fields", "perWeek", "hosts"] as const;
@@ -217,6 +246,18 @@ function shapeOf(structs: Structs, primary: string, at: string) {
     if (f.type !== "address" && f.type !== "bool" && f.type !== "string" && !INTEGER.test(f.type)) throw new Error(`${at}: ${f.path} is ${f.type}. A pinned message holds addresses, booleans, text and whole numbers, in structs and lists: no bytes.`);
   }
   return out;
+}
+
+const hostsOf = (value: unknown, where: string) => {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 5 || !value.every((h) => typeof h === "string" && HOST.test(h))) throw new Error(`${where} lists 1 to 5 host names in lower case, such as "api.example.com".`);
+  return [...new Set(value as string[])];
+};
+
+function skillOf(raw: unknown, where: string) {
+  if (!isObject(raw)) throw new Error(`${where} is the skill whose calls may reach hosts in these jobs: {"hash":"0x…","hosts":["api.example.com"]}.`);
+  needs(raw, ["hash", "hosts"], [], where);
+  if (typeof raw.hash !== "string" || !BYTES32.test(raw.hash)) throw new Error(`${where}: hash is the skill's hash, 32 bytes in hex.`);
+  return { hash: raw.hash.toLowerCase() as Hex, hosts: hostsOf(raw.hosts, `${where}: hosts`) };
 }
 
 export function integerBounds(type: string): [bigint, bigint] {
@@ -289,9 +330,10 @@ export function signingPins(raw: string | undefined): SigningPin[] {
   const key = "SA_PINNED_SIGNING";
   return distinctAgents(listOf(raw, key, SIGNING_SHAPE).map((entry, i) => {
     const at = `${key} entry ${i + 1}`;
-    needs(entry, SIGNING_FIELDS, [], at);
+    needs(entry, SIGNING_FIELDS, ["skill"], at);
     if (typeof entry.agentId !== "string" || !AGENT_ID.test(entry.agentId)) throw new Error(`${at}: agentId is the agent's id as a string, such as "27020".`);
     const wallet = addressOf(entry.wallet, `${at}: wallet`);
+    const skill = entry.skill === undefined ? undefined : skillOf(entry.skill, `${at}: skill`);
     if (!Array.isArray(entry.payers) || entry.payers.length < 1 || entry.payers.length > 10) throw new Error(`${at}: payers lists 1 to 10 client wallets.`);
     const payers = [...new Set(entry.payers.map((p, n) => addressOf(p, `${at}: payers ${n + 1}`)))];
     if (payers.includes(wallet)) throw new Error(`${at}: the agent's own wallet is not a payer.`);
@@ -321,7 +363,7 @@ export function signingPins(raw: string | undefined): SigningPin[] {
     const missing = shape.filter((f) => !Object.hasOwn(rules, f.path)).map((f) => f.path);
     if (missing.length) throw new Error(`${at}: fields has no rule for ${missing.join(", ")}. Every field of a pinned message has one.`);
     const fields = shape.map((f) => ({ ...f, rule: ruleOf(f, rules[f.path], at) }));
-    if (!Array.isArray(entry.hosts) || entry.hosts.length < 1 || entry.hosts.length > 5 || !entry.hosts.every((h) => typeof h === "string" && HOST.test(h))) throw new Error(`${at}: hosts lists 1 to 5 host names in lower case, such as "api.example.com", where the signature may be sent.`);
+    hostsOf(entry.hosts, `${at}: hosts, where the signature may be sent,`);
     return {
       agentId: entry.agentId,
       wallet,
@@ -333,6 +375,7 @@ export function signingPins(raw: string | undefined): SigningPin[] {
       fields,
       perWeek: whole(entry.perWeek, `${at}: perWeek`, 1, 7),
       hosts: [...new Set(entry.hosts as string[])],
+      ...(skill ? { skill } : {}),
     };
   }), key);
 }

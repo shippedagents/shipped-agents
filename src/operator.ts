@@ -42,7 +42,10 @@ import { LIVE, TASK_STATES, type Product, type Store, type TaskRow } from "./sto
 import type { SeatUsage } from "./usage.ts";
 
 export const sweepBody = z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "Give the amount the dry run printed, in USDG.").optional() });
-export const holdingBuyBody = z.strictObject({ amount: z.string().regex(/^\d{1,4}(\.\d{1,18})?$/, "Give the amount of ETH the dry run printed.").optional() });
+const eth = z.string().regex(/^\d{1,4}(\.\d{1,18})?$/, "Give an amount of ETH, such as 0.05.");
+export const holdingBuyBody = z
+  .strictObject({ amount: eth.optional().describe("Buy now with exactly this much ETH."), input: eth.optional().describe("Show the buy for this much ETH, without sending.") })
+  .refine((b) => b.amount === undefined || b.input === undefined, "Give amount to buy or input to look, not both.");
 export const reasonBody = z.strictObject({ reason: z.string().trim().min(3, "Give a reason of 3 to 300 characters.").max(300, "Give a reason of 3 to 300 characters.") });
 export const taskQuery = z.strictObject({
   state: z.enum(TASK_STATES).optional(),
@@ -351,10 +354,10 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     return c.json({ holdings: p.list().map((h) => ({ ...h, attempts: p.attempts(h.agentId) })) });
   });
   app.post("/holdings/:id/buy", async (c) => {
-    const { amount } = bodyOf(holdingBuyBody, await body(c));
+    const { amount, input } = bodyOf(holdingBuyBody, await body(c));
     const id = c.req.param("id");
     if (!/^\d+$/.test(id)) throw new DeskError(404, "not_found", "No agent has that id.");
-    return c.json(await holding().buy(pool.get(id), id, amount));
+    return c.json(await holding().buy(pool.get(id), id, { send: amount, input }));
   });
   app.post("/holdings/:id/done", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
@@ -637,10 +640,12 @@ Commands:
   funding [--batch <file>]
   holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
                                now, and until when it holds it, with every buy it sent.
-  holding buy <agentId> [--send <eth>]
+  holding buy <agentId> [--in <eth> | --send <eth>]
                                What the agent's one pinned buy would spend and take now, read from the pinned pool on
-                               two chain readers. With --send and the ETH amount printed, it buys once for exactly
-                               that. A buy that landed or may still land is read again, never sent twice.
+                               two chain readers: sized to the least ETH that takes the wallet to its floor, or for
+                               --in ETH. With --send it buys once with exactly that ETH, if the fresh quote still
+                               reaches the floor within every cap. A buy that landed or may still land is read again,
+                               never sent twice.
   holding done <agentId> <reason>
                                Mark a holding done once its time has passed. Nothing is sold or moved; the agent's
                                wallet can be rotated and the agent retired again.
@@ -765,7 +770,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     holding: () => {
       const [action, agentId] = args;
       if (!agentId || !/^\d+$/.test(agentId)) return null;
-      if (action === "buy") return args.length === 2 && rest.length === (flags.has("send") ? 4 : 2) ? ["POST", `/v1/ops/holdings/${agentId}/buy`, flags.has("send") ? { amount: flags.get("send") } : {}] : null;
+      if (action === "buy") return args.length === 2 && !(flags.has("send") && flags.has("in")) && rest.length === (flags.has("send") || flags.has("in") ? 4 : 2) ? ["POST", `/v1/ops/holdings/${agentId}/buy`, flags.has("send") ? { amount: flags.get("send") } : flags.has("in") ? { input: flags.get("in") } : {}] : null;
       if (action === "done") return args.length > 2 ? ["POST", `/v1/ops/holdings/${agentId}/done`, { reason: args.slice(2).join(" ") }] : null;
       return null;
     },

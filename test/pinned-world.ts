@@ -17,8 +17,9 @@ export const holding = (changes: Record<string, unknown> = {}) => ({
   token: TOKEN,
   route: { router: ROUTER, quoter: QUOTER, pool: POOL, poolId: poolIdOf(POOL) },
   maxIn: "70000000000000000",
+  minHold: "6000000000000000000",
   maxGas: "20000000000000",
-  slippageBps: 100,
+  slippageBps: 99,
   holdUntil: 1_800_000_000,
   ...changes,
 });
