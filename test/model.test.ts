@@ -1013,6 +1013,18 @@ test("the scripted driver plays its steps through the same loop", async () => {
   assert.deepEqual(t.ran, ["notes_write:a", "deliver"]);
 });
 
+test("the scripted driver answers as the desk's model, so a run held to a model budget is priced and delivers", async () => {
+  const room = allowance(5_000_000_000);
+  for (const model of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
+    const tx = transcript(join(temp(), `${model}.jsonl`));
+    const t = tools();
+    const asked: string[] = [];
+    const driver = scriptedDriver([{ tool: "deliver", input: { summary: "ok" } }], { model });
+    const outcome = await driver.run({ system: "", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, delivered: t.delivered, limits: limits({ budget: room.budget, outputTokens: 8_192 }), now: () => 2_000, onTurn: (_turn, message) => void asked.push(message.model) });
+    assert.deepEqual([outcome.stop, asked], ["delivered", [model]], model);
+  }
+});
+
 const connector = (skill: string, name: string, over: Partial<Connector> = {}): Connector => ({ skill, name, server: `${skill}_${name}`, url: `https://${name}.mcp.test/mcp`, secret: null, tools: null, ready: true, ...over });
 const TOKEN = "tok_live_123456";
 const crm = () => connector("crm", "main", { secret: "CRM_TOKEN" });

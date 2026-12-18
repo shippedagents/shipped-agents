@@ -1005,14 +1005,16 @@ export function createClient(options: ClientOptions = {}) {
 
   /** The parts' own work logs, read and recounted. One that cannot be read in full leaves them not checked, whatever went wrong. */
   async function logChecks(deliverable: Report["deliverable"], proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
-    let logs: Record<string, Line[]>;
+    const unread = (why: string) => ({ checks: [], notChecked: [{ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${why}` }] });
+    let logs: unknown;
     try {
-      logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text) as Record<string, Line[]>;
+      logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text);
     } catch (error) {
-      const why = error instanceof ShippedError ? error.message : "the answer was cut short or is not JSON.";
-      return { checks: [], notChecked: [{ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${why}` }] };
+      return unread(error instanceof ShippedError ? error.message : "the answer was cut short or is not JSON.");
     }
-    const wrong = await checkLogs(deliverable.subagents!, logs);
+    const lines = (value: unknown) => Array.isArray(value) && value.every((l) => typeof l === "object" && l !== null && !Array.isArray(l));
+    if (typeof logs !== "object" || logs === null || Array.isArray(logs) || !Object.values(logs).every(lines)) return unread("the answer is not a work log for each part.");
+    const wrong = await checkLogs(deliverable.subagents!, logs as Record<string, Line[]>);
     return { checks: [{ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." }], notChecked: [] };
   }
 

@@ -42,6 +42,7 @@ export const GROUPS: readonly (readonly string[])[] = [
   ["silence-splits", "job-conceded"],
   ["seat-race", "seat-topup", "seat-renewed"],
   ["seat-renewal-cancelled", "seat-lapsed"],
+  ["hire-in-parts"],
   ["private-words", "rotation-while-hired"],
 ];
 

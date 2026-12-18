@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import type { Config } from "./config.ts";
+import { DEFAULT_MODEL, type Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
@@ -971,9 +971,11 @@ export interface Step {
 
 /**
  * Plays a fixed list of tool calls as the model, one call a turn, through the same loop the model runs in: the same
- * gate, checkpoints, budgets and resume. Used in tests and rehearsals.
+ * gate, checkpoints, budgets and resume. It answers as `model`, the desk's, so a desk with model budgets prices and
+ * holds its requests as it would the model's; a request reads and writes nothing, so it costs nothing. Used in tests and
+ * rehearsals.
  */
-export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), final = "Done."): Driver {
+export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), { model = DEFAULT_MODEL, final = "Done." }: { model?: string; final?: string } = {}): Driver {
   const api: MessagesApi = {
     stream(params) {
       const first = params.messages[0];
@@ -982,9 +984,9 @@ export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), fi
       const turn = params.messages.filter((m) => m.role === "assistant").length;
       const step = steps[turn];
       const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}_${randomUUID().slice(0, 8)}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
-      const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: "scripted", content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
+      const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: params.model, content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
       return { finalMessage: async () => message };
     },
   };
-  return { run: loopDriver(api, { model: "scripted", effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
+  return { run: loopDriver(api, { model, effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
 }

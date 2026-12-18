@@ -161,7 +161,7 @@ test("a report's manifest proves each part, and any change to a part, a key, the
   assert.ok((await checkManifest({ ...good, ...twice })).some((p) => /Part 2 names the subagent of another part/.test(p)));
 });
 
-test("a part's text is made plain before its subagent signs it: one kind of line break and space, closed fences, HTML as text, no link definition", () => {
+test("a part's text is made plain before its subagent signs it: one kind of line break and space, tabs before text as spaces, closed fences, HTML as text, no link definition", () => {
   const held: [string, string][] = [
     ["# One\n\n## Two", "# One\n\n## Two"],
     ["text\r# Part 9", "text\n# Part 9"],
@@ -169,17 +169,23 @@ test("a part's text is made plain before its subagent signs it: one kind of line
     ["#\u00a0Part\u20022:\u3000Seller 2", "# Part 2: Seller 2"],
     ["```sh\n# a comment\n```", "```sh\n# a comment\n```"],
     ["```\nleft open", "```\nleft open\n```"],
+    ["\t# x\n-\tItem\n>\t```", "    # x\n-   Item\n>   ```"],
+    ["   ```\n    ````\n<b>", "```\n    ````\n<b>\n```"],
     ["```\u2028# Part 2", "```\n# Part 2\n```"],
     ["- item\n  ```\n# Out of the list", "- item\n```\n# Out of the list\n```"],
     ["~~~\n```\n# still code", "~~~\n```\n# still code\n~~~"],
     ["<h1>Part 4</h1>\n<!-- gone", "\\<h1>Part 4\\</h1>\n\\<!-- gone"],
-    ["Use `<div>` here", "Use `<div>` here"],
+    ["Use `<div>` here", "Use `\\<div>` here"],
     ["a ` b\nc ` <h1> ` d", "a ` b\nc ` \\<h1> ` d"],
-    ["See <https://example.com/a>, a < b", "See <https://example.com/a>, a < b"],
+    ["See <https://example.com/a>, a < b, \\<i>", "See <https://example.com/a>, a \\< b, \\<i>"],
+    ["`<https://e.example/`> <a href=\"https://evil.example/\"> ``", "`\\<https://e.example/`> \\<a href=\"https://evil.example/\"> ``"],
+    ["<font style=\"display:none\">Part 2</font><s>", "\\<font style=\"display:none\">Part 2\\</font>\\<s>"],
     ["[source]: https://elsewhere.example", "\\[source]: https://elsewhere.example"],
     ["[sou\nrce]: https://elsewhere.example", "\\[sou\nrce]: https://elsewhere.example"],
     ["- [a]: https://x.example\n>  [b]: https://y.example\n   [c]: https://z.example", "- \\[a]: https://x.example\n>  \\[b]: https://y.example\n   \\[c]: https://z.example"],
     ["See [the source](https://example.com) and [it].", "See [the source](https://example.com) and [it]."],
+    ["- [Acme pricing](https://acme.example/pricing)\n[Acme] costs: 5 USDG.\n[a [b]] is fine", "- [Acme pricing](https://acme.example/pricing)\n[Acme] costs: 5 USDG.\n[a [b]] is fine"],
+    ["[a [b]]: /evil\n[a\\]b]: /evil", "\\[a [b]]: /evil\n\\[a\\]b]: /evil"],
   ];
   for (const [from, to] of held) {
     assert.equal(contain(from), to, JSON.stringify(from));

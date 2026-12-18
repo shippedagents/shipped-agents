@@ -113,7 +113,7 @@ export function deskLog(write: (line: string) => void = (line) => void process.s
   });
 }
 
-/** `openDesk`'s `scripted` option: the canned work, paying `shop`, and the rules-only review. */
-export function scriptedWork(shop: Address): NonNullable<DeskOptions["scripted"]> {
-  return { driver: scriptedDriver((prompt) => cannedSteps(prompt, shop)), screen: ({ policy, config }) => rulesOnly(policy, config.env) };
+/** `openDesk`'s `scripted` option: the canned work, paying `shop`, as the desk's `model`, and the rules-only review. */
+export function scriptedWork(shop: Address, model: string): NonNullable<DeskOptions["scripted"]> {
+  return { driver: scriptedDriver((prompt) => cannedSteps(prompt, shop), { model }), screen: ({ policy, config }) => rulesOnly(policy, config.env) };
 }

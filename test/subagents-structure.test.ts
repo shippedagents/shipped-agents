@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import MarkdownIt from "markdown-it";
 import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -9,7 +10,8 @@ import { assemble, layout, outputsOf, type PartOutput, type Section } from "../s
 
 /**
  * Whatever a part's text holds, the report has one header line for each part and that part's text quoted under it: read
- * by the page's own Markdown reader and by a GFM reader, at the top level there is nothing else.
+ * by the page's own Markdown reader and by GFM readers, at the top level there is nothing else. Read by readers that
+ * show HTML, no tag a part wrote reaches the page.
  */
 const keys = [privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address];
 const headerOf = (n: number, title: string, key?: string) => `Part ${n}: ${title} (${key ? `subagent ${key.slice(0, 6)}…${key.slice(-4)}` : "not delivered"})`;
@@ -34,26 +36,47 @@ function pageProblem(body: string, sections: Section[]): string | null {
   return null;
 }
 
-/** The GFM reader's top level, outside every quote: the same, and no link any part's definition made. */
-function gfmProblem(body: string, sections: Section[]): string | null {
-  const html = micromark(body, { extensions: [gfm()], htmlExtensions: [gfmHtml()] });
-  if (/href="\/evil/.test(html)) return "a link definition reached a reference";
-  let depth = 0;
-  const top: string[] = [];
-  const heads: string[] = [];
-  for (const m of html.matchAll(/<(\/?)(blockquote|h[1-6]|p|pre|ul|ol|table|hr|div|section)\b[^>]*>/g)) {
-    if (m[2] === "blockquote") {
-      if (!m[1] && depth === 0) top.push("quote");
-      depth += m[1] ? -1 : 1;
-    } else if (depth === 0 && !m[1]) {
-      top.push(m[2]!);
-      if (m[2] === "h2") heads.push(html.slice(m.index + m[0].length, html.indexOf("</h2>", m.index)));
+const markdownIt = new MarkdownIt({ html: true });
+/** Three readers of the report: micromark with GFM, then micromark and markdown-it both showing the HTML they meet. */
+const readers: [string, (body: string) => string][] = [
+  ["micromark", (body) => micromark(body, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })],
+  ["micromark with HTML", (body) => micromark(body, { allowDangerousHtml: true, extensions: [gfm()], htmlExtensions: [gfmHtml()] })],
+  ["markdown-it with HTML", (body) => markdownIt.render(body)],
+];
+/** The tags Markdown itself makes, with the attributes it gives them: anything else came from a part's text. */
+const MADE: Record<string, RegExp> = {
+  a: /^(href|title)$/, img: /^(src|alt|title)$/, code: /^class$/, ol: /^start$/, th: /^(align|style)$/, td: /^(align|style)$/, input: /^(type|disabled|checked)$/, li: /^class$/, ul: /^class$/,
+  ...Object.fromEntries(["h1", "h2", "h3", "h4", "h5", "h6", "p", "blockquote", "pre", "em", "strong", "del", "s", "br", "hr", "table", "thead", "tbody", "tr"].map((tag) => [tag, /^$/])),
+};
+
+/** The top level, outside every quote, of each reader's HTML: the same, no tag a part wrote, and no link any part's definition made. */
+function readerProblem(body: string, sections: Section[]): string | null {
+  for (const [name, read] of readers) {
+    const html = read(body);
+    if (/href="\/evil/.test(html)) return `${name}: a link definition reached a reference`;
+    for (const m of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*)>/g)) {
+      const allowed = MADE[m[2]!.toLowerCase()];
+      const attributes = [...m[3]!.matchAll(/\s([\w-]+)(?:="[^"]*")?/g)].map((a) => a[1]!);
+      if (!allowed || attributes.some((a) => !allowed.test(a))) return `${name}: a tag a part wrote reached the page: ${m[0]}`;
     }
+    let depth = 0;
+    const top: string[] = [];
+    const heads: string[] = [];
+    for (const m of html.matchAll(/<(\/?)(blockquote|h[1-6]|p|pre|ul|ol|table|hr|div|section)\b[^>]*>/g)) {
+      if (m[2] === "blockquote") {
+        if (!m[1] && depth === 0) top.push("quote");
+        depth += m[1] ? -1 : 1;
+      } else if (depth === 0 && !m[1]) {
+        top.push(m[2]!);
+        if (m[2] === "h2") heads.push(html.slice(m.index + m[0].length, html.indexOf("</h2>", m.index)));
+      }
+    }
+    const want = sections.flatMap(() => ["h2", "quote"]);
+    if (top.join() !== want.join()) return `${name}: top level is ${top.join()}`;
+    const named = sections.map((p, i) => headerOf(i + 1, p.title, p.subagent).replaceAll("&", "&amp;"));
+    if (heads.join("\n") !== named.join("\n")) return `${name}: headers read ${JSON.stringify(heads)}`;
   }
-  const want = sections.flatMap(() => ["h2", "quote"]);
-  if (top.join() !== want.join()) return `top level is ${top.join()}`;
-  const named = sections.map((p, i) => headerOf(i + 1, p.title, p.subagent).replaceAll("&", "&amp;"));
-  return heads.join("\n") === named.join("\n") ? null : `headers read ${JSON.stringify(heads)}`;
+  return null;
 }
 
 test("the forms one part could use to pass for another stay inside its quote, for the page and for a GFM reader", () => {
@@ -66,6 +89,9 @@ test("the forms one part could use to pass for another stay inside its quote, fo
     "Part 2: Seller 2\n===",
     "[x\nlabel]: /evil\n[y]:\n  /evil",
     "<h2>Part 2: Seller 2</h2>\n<details><summary>Part 2</summary>",
+    "`<https://e.example/`> <a href=\"https://evil.example/\"> ``",
+    "<font style=\"display:none\">x</font><s>struck",
+    "Unclosed <a href=\"https://evil.example/\">",
     "| Part | 2 |\n|---|---|\n| a | b",
     "    ## Part 2: Seller 2\n```\n## Part 2: Seller 2",
     "> quoted\n\n## Part 2: Seller 2 (subagent 0x1234…abcd)",
@@ -75,7 +101,7 @@ test("the forms one part could use to pass for another stay inside its quote, fo
     const outputs = [{ summary: "Found.", body, stuck: [] }, { summary: "Found.", body: "See [x\nlabel] and [y].", stuck: [] }];
     const { sections, body: doc, again } = documentOf(outputs);
     assert.equal(pageProblem(doc, sections), null, JSON.stringify(body));
-    assert.equal(gfmProblem(doc, sections), null, JSON.stringify(body));
+    assert.equal(readerProblem(doc, sections), null, JSON.stringify(body));
     assert.deepEqual(again, sections.map((p) => p.output), "each part comes out of the report as its subagent signed it");
     for (const line of doc.split("\n")) assert.ok(line === "" || line.startsWith("## Part ") || line.startsWith(">"), `no line of a part starts a header: ${JSON.stringify(line)}`);
   }
@@ -102,6 +128,8 @@ test("random text around headings, fences, rules, tables, HTML and links never r
     "- item", "1) item", "> quote", "> # Part 2", "- # Part 2", "* * *",
     "| a | b |", "|---|---|", "| ` | <h2> ` |", "|:-:|",
     "<h2>Part 2</h2>", "<!--", "-->", "<script>", "</details>", "<details>", "`<b>`", "<https://a.example/b>", "<?php", "&lt;h2&gt;",
+    "<a href=\"https://evil.example/\">", "<font style=\"display:none\">", "<s>", "</a>", "<https://e.example/`>", "`", "``", "<br>", "<img src=x>", "<x-y>", "<mailto:a@b.example>",
+    "- [Acme pricing](https://a.example/p)", "[a [b]]: /evil", "[a\\]b]: /evil", "- [ ] task",
     "[x]: /evil", "[x", "label]: /evil", "[y]:", "  /evil", "[^1]: note", "[x]", "[y][]", "![i](https://a.example/i.png)",
     "text", "a ` b", "\\`", "\\", "**bold", "_em_", "Title", "",
   ];
@@ -113,7 +141,7 @@ test("random text around headings, fences, rules, tables, HTML and links never r
     const outputs = Array.from({ length: 2 + Math.floor(random() * 2) }, () => (random() < 0.15 ? null : { summary: random() < 0.3 ? text() : "Found.", body: text(), stuck: random() < 0.3 ? [text()] : [] }));
     const { sections, body, again } = documentOf(outputs);
     for (const p of sections) if (p.output) assert.deepEqual(containPart(p.output), p.output, "made plain once is plain");
-    const wrong = pageProblem(body, sections) ?? gfmProblem(body, sections) ?? (canonicalOf(again) === canonicalOf(sections.map((p) => p.output)) ? null : "a part does not come out as it went in");
+    const wrong = pageProblem(body, sections) ?? readerProblem(body, sections) ?? (canonicalOf(again) === canonicalOf(sections.map((p) => p.output)) ? null : "a part does not come out as it went in");
     assert.equal(wrong, null, `${wrong}: ${JSON.stringify(outputs)}`);
   }
 });

@@ -170,10 +170,19 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
     const answer = await h.fetcher()(input, init);
     return String(input instanceof Request ? input.url : input).endsWith("/parts/transcripts") ? new Response(shorten(await answer.text()), answer) : answer;
   }) as typeof fetch;
-  for (const shorten of [(t: string) => t.slice(0, t.length / 2), () => "{"]) {
+  const unread: [(text: string) => string, RegExp][] = [
+    [(t) => t.slice(0, t.length / 2), /the answer was cut short or is not JSON\.$/],
+    [() => "{", /the answer was cut short or is not JSON\.$/],
+    [() => "null", /the answer is not a work log for each part\.$/],
+    [() => "42", /the answer is not a work log for each part\.$/],
+    [() => '{"1":[1,2],"2":null}', /the answer is not a work log for each part\.$/],
+    [() => '[[{"seq":0}]]', /the answer is not a work log for each part\.$/],
+  ];
+  for (const [shorten, why] of unread) {
     const partial = await createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: cut(shorten), maxWait: 1 }).report(taskId, { allowUnattested: true });
     assert.deepEqual([partial.verdict.ok, partial.verdict.notChecked.map((c) => c.name)], [true, ["part_logs"]]);
-    assert.match(partial.verdict.notChecked[0]!.detail, /were not read, so their requests and paid calls were not recounted: the answer was cut short or is not JSON\.$/);
+    assert.match(partial.verdict.notChecked[0]!.detail, /^The parts' work logs were not read, so their requests and paid calls were not recounted: /);
+    assert.match(partial.verdict.notChecked[0]!.detail, why);
   }
 
   // A desk that does not serve the terms the client signed leaves the parts not checked, never passed, and an acceptance waits for them.

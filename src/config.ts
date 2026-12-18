@@ -261,7 +261,7 @@ function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: numb
  * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
  */
 export const PARTS_PER_AGENT = 10;
-const DEFAULT_MODEL = "claude-opus-5-5";
+export const DEFAULT_MODEL = "claude-opus-5-5";
 /** The most parts a hire has when each is worked by a subagent of its own, and the most subagents at once on one desk. */
 export const MAX_SUBAGENTS = 100;
 
