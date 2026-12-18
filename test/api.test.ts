@@ -11,6 +11,7 @@ import { OPENING_HOLD } from "../src/desk.ts";
 import { messageFromJson } from "../src/quote.ts";
 import { loops, run } from "../src/server.ts";
 import type { TaskRow } from "../src/store.ts";
+import { NOTICES_OFF } from "../src/notices.ts";
 import { deskWorld, until, type DeskWorld, type Jobs } from "./desk-world.ts";
 
 const SCRAPER = "scrape-token-0123456789abcdef";
@@ -38,6 +39,13 @@ before(async () => {
 after(() => d.stop());
 
 const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer });
+
+test("a desk that sends no email updates says so in its config, and refuses a quote that asks for them", async () => {
+  // Refused before any agent is picked for it.
+  const res = await d.post("/v1/quotes", { product: "run", client: (await d.client()).address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs.", notifyEmail: "ana@example.com" });
+  assert.deepEqual([res.status, ((await res.json()) as { detail: string }).detail], [400, NOTICES_OFF]);
+  assert.equal(((await (await d.request("/v1/config")).json()) as { notices?: boolean }).notices, false);
+});
 
 test("every route the app serves is in the OpenAPI document, and nothing else is", () => {
   const served = new Set(

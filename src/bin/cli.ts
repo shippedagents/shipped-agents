@@ -295,6 +295,7 @@ const HIRE_FLAGS = {
   wait: { type: "boolean" },
   "model-key-env": { type: "string" },
   "model-key-file": { type: "string" },
+  "notify-email": { type: "string" },
 } as const satisfies ParseArgsConfig["options"];
 
 /**
@@ -408,7 +409,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const prior = resumed(io, values.resume);
   const modelKey = keyFrom(io, values["model-key-env"], values["model-key-file"]);
   if (values["desk-key"] && (product !== "seat" || !values.renew || modelKey !== undefined)) throw new Usage("--desk-key goes with hire seat --renew, without a model key: the next month runs on the desk's key.");
-  const keyed: { modelKey?: string } = modelKey !== undefined ? { modelKey } : {};
+  if (product === "seat" && values["notify-email"] !== undefined) throw new Usage("--notify-email goes with hire job or hire run. A seat's results come back as its messages.");
+  const keyed: { modelKey?: string; notifyEmail?: string } = { ...(modelKey !== undefined ? { modelKey } : {}), ...(values["notify-email"] !== undefined ? { notifyEmail: values["notify-email"] } : {}) };
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
   if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
@@ -1150,6 +1152,9 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         modelKeys: true. Anthropic API keys only: a Claude subscription's sign-in is refused.
   --model-key-file <path>
                         The same, with the key read from a file that holds it alone.
+  --notify-email <address>
+                        Get one email at this address when the hire is done, after you confirm it with the link
+                        sent there once the hire is paid. Only where the desk's config shows notices: true.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.
@@ -1187,6 +1192,9 @@ fails. Missing flags are asked for in a terminal.
                         modelKeys: true. Anthropic API keys only: a Claude subscription's sign-in is refused.
   --model-key-file <path>
                         The same, with the key read from a file that holds it alone.
+  --notify-email <address>
+                        Get one email at this address when the run is done, after you confirm it with the link
+                        sent there once the run is paid. Only where the desk's config shows notices: true.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
                         hire brings.

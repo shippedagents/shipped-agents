@@ -924,6 +924,41 @@ it("a renewal asked for in the web app carries the holder's read proof, so its q
   }
 });
 
+it("the hire page takes an address for email updates on a job or a run, checks its form, and sends it with the quote alone", async () => {
+  world.config.notices = true;
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  try {
+    const bodies: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) bodies.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+    });
+    await fillRun(page);
+    await openStep(page, "review");
+    const field = page.getByLabel(/Email me when it is done/);
+    await field.fill("not an address");
+    await page.getByText("Give one email address, such as you@example.com.").waitFor();
+    const ask = page.getByRole("button", { name: /^(Get a quote|Connect a wallet and get a quote)$/ });
+    const connecting = (await ask.textContent())?.includes("Connect");
+    await ask.click();
+    if (connecting) await pickWallet(page);
+    await page.waitForTimeout(500);
+    assert.equal(bodies.length, 0, "nothing is asked with an address that is not one");
+    await field.fill("ana@example.com");
+    await ask.click();
+    await until(() => bodies.length > 0, "the quote request", 20_000);
+    assert.equal(bodies[0]!.notifyEmail, "ana@example.com");
+    // This desk sends none, and says so in the page's own words.
+    await page.getByText("Email updates are off on this desk").waitFor({ timeout: 20_000 });
+    // The problem's code is shown for support, as on every problem; its words never name a request field.
+    assert.doesNotMatch((await page.locator("main").textContent()) ?? "", /notifyEmail/);
+    assert.equal(JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("ana@example.com"), false, "the browser keeps no copy");
+  } finally {
+    world.config.notices = false;
+    await context.close();
+  }
+});
+
 it("a public job or run runs on the desk's model: the hire page says so in place of the key field and sends no key", async () => {
   world.config.clientKeys = true;
   const client = await world.wallet({ usdgUnits: 10_000_000n });

@@ -69,6 +69,7 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
 
 const RECORD = "The public record, listed in docs/verify/public-record.md.";
 const NUMBERS = "The public numbers, explained in docs/verify/numbers.md.";
+const NOTICES = "The pages a link in a client's email update opens, described in docs/hire/email-updates.md.";
 /** Routes the desk serves that docs/api.md leaves out, each with where it is described instead. */
 const OUTSIDE_THE_API: Record<string, string> = {
   "GET /agents": RECORD,
@@ -90,6 +91,10 @@ const OUTSIDE_THE_API: Record<string, string> = {
   "GET /numbers": NUMBERS,
   "GET /numbers.json": NUMBERS,
   "GET /numbers/hires.json": NUMBERS,
+  "GET /notices/confirm/:token": NOTICES,
+  "POST /notices/confirm/:token": NOTICES,
+  "GET /notices/stop/:token": NOTICES,
+  "POST /notices/stop/:token": NOTICES,
   "GET /seats/:agentId/usage": "The usage statement as a page for the browser; docs/api.md has it as JSON at /v1/seats/{agentId}/usage.",
   "GET /llms.txt": "Text for language models, described in docs/reference/llms-txt.md.",
   "GET /skill.md": "Text for language models, described in docs/reference/llms-txt.md.",

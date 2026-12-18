@@ -99,6 +99,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   // The client's own Anthropic API key, held by this page alone: never in the build, a draft or a saved hire.
   const [modelKey, setModelKey] = useState("");
   const ownKey = config.modelKeys === true && modelKey.trim() !== "" && !openBuild(build);
+  // An address for email updates on a job or a run: held by this page alone, like the key, never in a draft or a saved hire.
+  const [notifyEmail, setNotifyEmail] = useState("");
+  const notify = config.notices === true && (build.product === "job" || build.product === "run") && notifyEmail.trim() !== "";
   const quote = useQuote((kept) => {
     // A skill updated between the last read of the catalog and the quote is read before anything is signed for it.
     if (pinnedElsewhere(build, kept.quote.terms.catalog ?? []).length) {
@@ -299,7 +302,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
         setTwin(same);
         return null;
       }
-      return ownKey ? { ...request, modelKey: modelKey.trim() } : request;
+      if (notify && !EMAIL.test(notifyEmail.trim())) return null;
+      return { ...request, ...(ownKey ? { modelKey: modelKey.trim() } : {}), ...(notify ? { notifyEmail: notifyEmail.trim() } : {}) };
     }, () => undefined);
   };
 
@@ -487,7 +491,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
               build.seat ? (
                 <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire && shown(hire.quote.terms as Terms, hire.quote.private).uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
               ) : (
-                <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} modelKey={modelKey} onModelKey={setModelKey} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
+                <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} modelKey={modelKey} onModelKey={setModelKey} notifyEmail={notifyEmail} onNotifyEmail={setNotifyEmail} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
                     saved.forget(h.quote.quoteId);
                     setHire(null);
                     setPhase("terms");
@@ -1304,6 +1308,8 @@ function ReviewStep({
   quoting,
   modelKey,
   onModelKey,
+  notifyEmail,
+  onNotifyEmail,
   checking,
   twin,
   onLater,
@@ -1321,6 +1327,8 @@ function ReviewStep({
   quoting: ReturnType<typeof useQuote>;
   modelKey: string;
   onModelKey: (key: string) => void;
+  notifyEmail: string;
+  onNotifyEmail: (address: string) => void;
   checking: boolean;
   twin: ComponentChildren;
   onLater: (hire: Hire, deadline: number) => void;
@@ -1370,6 +1378,7 @@ function ReviewStep({
       )}
       {twin}
       {config.modelKeys === true && build.product !== null && <ModelKeyField product={build.product} renew={Boolean(build.renew)} open={openBuild(build) ? privateChoice(build) : null} value={modelKey} onInput={onModelKey} />}
+      {config.notices === true && (build.product === "job" || build.product === "run") && <NoticeField product={build.product} value={notifyEmail} onInput={onNotifyEmail} refused={quoting.field?.name === "notifyEmail"} />}
       {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
       <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
         {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
@@ -1385,6 +1394,19 @@ function ReviewStep({
  */
 /** The choice under "Who can read" that keeps a job or a run to its parties, as the form names it. */
 const privateChoice = (build: Build) => (build.product === "run" ? "Only you" : build.job.reviewer === "council" ? "You and the council" : "You and your reviewer");
+
+/** An email address as the hire page takes it: the desk checks it again, and says no more about it than this. */
+const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+function NoticeField({ product, value, onInput, refused }: { product: "job" | "run"; value: string; onInput: (address: string) => void; refused: boolean }) {
+  const typed = value.trim();
+  const error = (typed !== "" && !EMAIL.test(typed)) || refused ? "Give one email address, such as you@example.com." : null;
+  return (
+    <Field id="c-notify" label="Email me when it is done (optional)" error={error} hint={`One email when the ${product === "run" ? "report is ready" : "job is delivered"}, or if the hire stops before that and your payment comes back. A link to confirm the address arrives first, once you pay. This browser does not keep the address.`}>
+      <input type="email" {...described("c-notify", { hint: true, error })} value={value} onInput={(e) => onInput(e.currentTarget.value)} autoComplete="email" spellcheck={false} maxLength={254} placeholder="you@example.com" />
+    </Field>
+  );
+}
 
 function ModelKeyField({ product, renew, open, value, onInput }: { product: Product; renew: boolean; open: string | null; value: string; onInput: (key: string) => void }) {
   // Anyone with the link reads a public hire's terms, which would show it runs on a key of the client's.

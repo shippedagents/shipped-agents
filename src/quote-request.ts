@@ -83,6 +83,16 @@ const parts = z
 const KEY_DESCRIPTION = "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.";
 /** The client's own Anthropic API key. Never stored with the quote or echoed: sealed apart, by the quote's id. */
 const modelKey = z.string().max(512, "Paste the API key alone.").optional().describe(KEY_DESCRIPTION);
+/**
+ * Where to send email updates on a job or a run. Never in the terms or any answer: sealed apart, by the quote's id, and
+ * deleted soon after the hire ends (src/notices.ts).
+ */
+const notifyEmail = z
+  .string()
+  .max(254, "Give one email address.")
+  .regex(/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/, "Give one email address, such as you@example.com.")
+  .optional()
+  .describe("An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.");
 
 export const seatQuoteRequest = z.strictObject({
   product: z.literal("seat"),
@@ -132,6 +142,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     inputs,
     checks,
     parts,
+    notifyEmail,
     subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
     modelKey,
   }),
@@ -150,6 +161,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     // Named here only to be refused with the reason: a run has no reviewer to weigh them.
     checks,
     modelKey,
+    notifyEmail,
   }),
   seatQuoteRequest,
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });

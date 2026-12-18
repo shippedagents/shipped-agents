@@ -251,6 +251,7 @@ dollars.
 | `SA_EMAIL_WAKES_PER_DAY` | Desk, measured | `12` | Runs incoming mail may start for one seat in a day. | `src/email.ts` |
 | `SA_EMAIL_WAKES_PER_HOUR` | Desk, measured | `4` | Runs incoming mail may start for one seat in an hour. | `src/email.ts` |
 | `SA_EMAIL_RETENTION_DAYS` | Desk, measured | `90` | How long a seat's mail is kept, in days. | `src/email.ts` |
+| `SA_CLIENT_NOTICES` | Desk, measured | `0` | 1 lets a client ask for one email when a job or a run is done, sent through the mail settings above once the client confirms the address. 0 refuses a quote that asks. Needs SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET and SA_EMAIL_DOMAIN. | `src/config.ts` |
 
 ### Prepaid cards for the buy skill
 

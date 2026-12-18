@@ -176,6 +176,11 @@ const nameOf = (address: string) => {
   return m?.[1]?.trim() || null;
 };
 const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+/** An address as the desk mails it, lower case and bare, or null when it is not one the desk would send to. */
+export const mailable = (address: string): string | null => {
+  const a = bare(address);
+  return a.length <= 254 && EMAIL.test(a) ? a : null;
+};
 const ids = (value: string | null | undefined) => (value ?? "").match(/<[^<>\s]{1,250}>/g) ?? [];
 const headerOf = (headers: Record<string, unknown> | undefined, name: string): string | null => {
   const value = headers?.[name] ?? headers?.[name.toLowerCase()];
@@ -1019,6 +1024,25 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
   const api = {
     enabled: provider !== null,
     address: addressOf,
+
+    /**
+     * For other mail the desk sends from its domain, such as clients' email updates (src/notices.ts): addresses known
+     * by the same keyed hash, the same list of people never to mail, and the same daily limit for the whole domain.
+     */
+    senders: {
+      domain,
+      domainPerDay: settings.domainPerDay,
+      /** The keyed hash an address is known by: equal addresses match, and none can be read back. */
+      hash: (address: string) => peer(address),
+      /** Whether an address is never mailed under `scope`: a hard bounce or a complaint anywhere, or a stop under it. */
+      blocked: (hash: string, scope: string) => one<{ reason: string }>("select reason from mail_suppressed where peer_hash = ? and scope in ('*', ?) limit 1", hash, scope) !== undefined,
+      /** Never mail the address under `scope` again. */
+      block: (hash: string, scope: string, reason: string) => void run("insert into mail_suppressed (scope, peer_hash, reason, at) values (?, ?, ?, ?) on conflict do nothing", scope, hash, reason, now()),
+      /** Messages the whole domain sent since `since`, every seat's and every other sender's. */
+      sentSince: (since: number) => count("select count(*) as n from mail_send_peers where at >= ?", since),
+      /** A message sent under `scope`, counted toward the domain's daily limit. */
+      sent: (scope: string, hash: string) => void run("insert into mail_send_peers (seat, peer_hash, at) values (?, ?, ?)", scope, hash, now()),
+    },
 
     /**
      * The inbound webhook. Throws `MailError` with the status to answer; mail to an address nobody holds is dropped
