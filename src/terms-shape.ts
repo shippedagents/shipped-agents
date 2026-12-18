@@ -58,7 +58,7 @@ const termsFields = {
     silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
     fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
   })),
-  stepOne: z.enum(["shipped-agents/delivery/v2", "shipped-agents/delivery/v3"]).optional().describe("A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1."),
+  stepOne: z.enum(["shipped-agents/delivery/v2", "shipped-agents/delivery/v3"]).optional().describe("Reviewer preview. Absent means v1. V2 shows section sizes and up to 12 top headings (8 words or 80 characters, 24 without spaces), plus 10 stuck points (25 words or 250 characters, 75 without spaces). Addresses are removed and extra points counted. V3 replaces the outline with delivery status and size per subagent part."),
   visibility: z.enum(["public", "parties"]),
   ownPayees: z.array(wallet),
   bill: nullable(billSchema).optional(),
@@ -160,7 +160,7 @@ export const privateTermsSchema = z
       .min(2)
       .optional()
       .describe("A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part."),
-    subagents: z.literal(true).optional().describe("With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn."),
+    subagents: z.literal(true).optional().describe("One subagent per part works in parallel. The lead signs a manifest of subagents, certificates and part hashes. Absent for serial work."),
     caps: z
       .strictObject({
         model: units.describe("The most the month's model use may come to, at cost plus the handling fee."),
@@ -180,7 +180,7 @@ export const privateTermsSchema = z
       .optional()
       .describe("The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key."),
   })
-  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private.");
+  .describe("Private hire details, including any invitation and signing policy. Public terms bind the canonical JSON by its keccak256 hash.");
 
 /**
  * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills, caps and a trading
