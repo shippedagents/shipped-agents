@@ -50,13 +50,14 @@ export interface DeskOptions {
   /** Starts workrooms for hires that ask for one, on a development desk with SA_SHELL=1. */
   launcher?: BootOptions["launcher"];
   dstackSocket?: BootOptions["dstackSocket"];
+  modelFetch?: BootOptions["modelFetch"];
 }
 
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
  */
-export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted, net, payer, launcher, dstackSocket }: DeskOptions = {}) {
+export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted, net, payer, launcher, dstackSocket, modelFetch }: DeskOptions = {}) {
   let index: ReturnType<typeof indexer> | null = null;
   let site: ReturnType<typeof pages> | null = null;
   let record: PublicRecord | null = null;
@@ -70,6 +71,7 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
     ...(payer ? { payer } : {}),
     ...(launcher ? { launcher } : {}),
     ...(dstackSocket ? { dstackSocket } : {}),
+    ...(modelFetch ? { modelFetch } : {}),
     ...(scripted ? { ...scripted, scripted: true } : {}),
     views: ({ config, chains, store, books, desk, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });

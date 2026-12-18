@@ -147,6 +147,7 @@ shipped_agents_seat_releases_stuck 0
 | `shipped_agents_rate_limited_total{rule}` | counter | Requests refused by a rate limit: `ip`, `ops` (signed operator routes, counted apart) or `quote-ip` |
 | `shipped_agents_loop_errors_total{loop}` | counter | Failed passes of the `desk`, `seats`, `pool`, `gas`, `till` and `alerts` loops |
 | `shipped_agents_tasks{product,state}` | gauge | Tasks by product and state |
+| `shipped_agents_parts{state}` | gauge | Parts of hires worked by subagents, `working` and `queued`; only with `SA_SUBAGENTS` |
 | `shipped_agents_quotes_open` | gauge | Quotes open now |
 | `shipped_agents_till_payments{state}` | gauge | The till's payments by state |
 | `shipped_agents_till_usdg_units{state}` | gauge | USDG base units of the till's payments by state |
@@ -154,6 +155,7 @@ shipped_agents_seat_releases_stuck 0
 | `shipped_agents_seats{state}` | gauge | Seats active, in grace and being released |
 | `shipped_agents_seat_releases_stuck` | gauge | Seat releases that failed three times or more: a person has to look |
 | `shipped_agents_draining` | gauge | 1 while the desk shuts down |
+| `shipped_agents_resident_memory_bytes` | gauge | Memory the process holds |
 | `shipped_agents_uptime_seconds` | gauge | Seconds since the process started |
 
 ## Alerts
@@ -164,11 +166,16 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | Kind | Raised when | Key |
 | --- | --- | --- |
 | `paused` | An operator paused the desk, or it started with `SA_PAUSED=1`; the detail holds the reason. Cleared by `ops resume` ([Pause new work](#pause-new-work)) | `paused` |
+| `model_key_moved` | Anthropic refused the desk's earlier model keys, and its model calls go out on a later one. Raised again at each move, and cleared once the earliest key works again ([The desk's model keys](#the-desks-model-keys)) | `model-key:<position>` |
+| `model_key_last` | One of the desk's model keys is left that can be used | `model-key-last:<position>` |
+| `model_key_refused` | A key the desk would move to cannot be used, or Anthropic refused the one in use and has not confirmed it | `model-key-refused:<position>` or `model-key-unsure` |
+| `model_keys_out` | None of the desk's model keys can be used: the desk paused itself, and model work waits. Cleared once one works again | `model-keys` |
 | `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
-| `funding` | `ops funding` lists a need, one alert per need | `funding:<chain>:<token>:<address>` |
+| `funding` | `ops funding` lists a need of the desk's wallet or the card wallet, one alert per need | `funding:<chain>:<token>:<address>` |
+| `funding` | `ops funding` lists agents' wallets short of one token on one chain: one alert for all the seat agents and one for all the pool agents. `wallets` counts them and the detail gives their total | `funding:<chain>:<token>:<seats or pool>` |
 | `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
@@ -188,7 +195,8 @@ While one is open it checks on every pass, and a met need clears within about 15
 top-up that settles make the desk read the needs again and run a pass at once, so their `funding` alert does not wait
 for the next check.
 
-Each condition is raised once and cleared once. The desk logs `alert: <kind>` at warn when it starts, with `key`,
+Each condition is raised once and cleared once. An alert for several wallets is raised again when more of them fall
+short, at most every 10 minutes. The desk logs `alert: <kind>` at warn when it starts, with `key`,
 `detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
 `ops alerts` lists them with their details, here on a development desk whose agents were not funded yet:
 
@@ -253,8 +261,9 @@ The desk follows no redirect and waits 10 seconds for an answer; anything but a 
 not delivered is sent again on the next pass, oldest first, with a fresh `t`. Waiting events are kept in the desk's
 store, so a restart sends them at its first pass; a restored backup's are dropped. The desk also keeps which alerts
 it last raised, so after a restart a condition that ended meanwhile is sent as `cleared`, and one that still holds is
-not raised again. Up to 100 events wait; past that the
-oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
+not raised again. Waiting events are kept in three sorts, each with room of its own: 1,000 about a client's money
+(`movement_stuck`, `job_made_good`, `concede_failing`), 100 about `funding` and 100 about everything else. When a sort
+is full, its oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
 
 ## Fund the desk and its agents
 
@@ -287,14 +296,17 @@ Here the pool agent had just posted its bond on a job its client had funded:
 ```
 
 `amount` is the shortfall in the token, and `units` is the same in its smallest unit. `floor` is what the wallet should
-hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH.
+hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH. An agent's wallet carries
+`agent`, its kind: `pool` or `seat`.
 
 What each wallet needs:
 
 | Wallet | Needs |
 | --- | --- |
-| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, 375,000 per seat opening and 200,000 for the bundle payment. It counts up to one bundle of pending and available seats and one new pool agent. |
-| A new agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
+| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, up to 101 agents at a time, 375,000 for an engagement and 200,000 for a payment. A team hired with one signature takes one engagement; the estimate holds ten, the most a client can sign seat by seat. It also covers recording every agent's evidence again after a release, at 110,000 gas each. |
+| A new pool agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
+| A new seat agent's wallet | The current cost of 1,000,000 gas, reckoned at 0.01 gwei or more. Registering takes about 336,000 gas, and what is left covers the seat, idle or hired, so a hire asks for no gas |
+| A seat agent | The current cost of 600,000 gas, reckoned the same way: ten payments it sends itself, at about 57,000 gas for a USDG transfer. It is asked for once the wallet holds less than half that, five payments, so the gas arrives before a payment can fail for want of it. Each payment a seat agent sends makes the desk read the needs again |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
 | Each pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
@@ -315,7 +327,7 @@ settles](../concepts/bond-registry.md#what-the-agent-keeps)).
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the
-other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. Each need is also a `funding`
+other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. A need stays in a `funding`
 alert until it is met.
 
 ### Fund from the Safe
@@ -407,6 +419,83 @@ lifts it until the next start. While the desk is paused:
   `attention` check names `paused`;
 - `shipped_agents_paused` is 1 and `shipped_agents_paused_since` holds when it began;
 - the `paused` alert stays raised, with the reason, so a pause is not forgotten.
+
+## The desk's model keys
+
+The desk pays for its own model calls: the brief review, the reading of reports, every agent's run, and the screens,
+drafts and checks of outside board jobs. They go out on `SA_ANTHROPIC_API_KEY`. `SA_ANTHROPIC_API_KEY_BACKUP` holds the Anthropic
+API keys after it: one, or up to four separated by commas, used in their order. Both are encrypted variables of the
+release ([Secrets](../release.md#secrets)). A key that repeats counts once, and a fifth backup is left out; the desk says
+so at start. The desk names its keys by position alone, the first being key 1.
+
+A model call goes out on the earliest key that can be used. The desk moves past a key when Anthropic refuses a call on
+it in one of these ways:
+
+- a `402`, or any error of type `billing_error`;
+- the error code `enforced_spend_limit_reached` or `contract_spend_limit_reached`;
+- a `400` whose message is Anthropic's low-credit message, word for word: "Your credit balance is too low to access the
+  Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
+- a `401`, `403` or `404`, when Anthropic's models endpoint then says it does not take the key, or does not let it use
+  the desk's model.
+
+The desk never searches an error's text beyond that, since an error can quote what the request carried. A refusal for
+credit is confirmed with the smallest call there is, one token on the same key, and only a second refusal marks the key:
+
+| The confirming call | What the desk does |
+| --- | --- |
+| is refused for credit too | marks the key, and sends the first call once more on the next key |
+| goes through | sends the first call once more on the same key. If that is refused for credit again, the key cannot pay for the desk's work: it is marked, and the call goes on to the next key |
+| gets no answer (a rate limit, an overload, an error, no connection) | marks nothing. The work waits, loses no try, and is tried again 30 seconds later; `model_key_refused` is raised meanwhile |
+
+A rate limit, an overload or a bad request moves nothing, since another key would not change those. Anthropic does no
+work for a call it refuses, so the call is answered and metered once: a run's model allowance holds it once and settles
+it with the answer that came.
+
+Credit that comes by the month comes back, so a key out of credit is tried again once a day with the same one-token
+call. Once it answers, new calls go out on the earliest key that works. A call already under way stays on the key it went
+out on.
+
+Every key is also checked as the desk starts and every ten minutes, at Anthropic's models endpoint, which costs nothing
+and says whether the key is taken. One that is not is passed over before any work is sent on it, and used again once it
+is. Each key is checked apart, so a bad one never holds up the others.
+
+When no key can be used, the desk:
+
+- pauses itself, as `ops pause` would, with the reason "No Anthropic API key can be used.", unless it is paused already.
+  Clients are told only that the desk is not taking new work ([Pause new work](#pause-new-work));
+- sends no model call until a key works again, by a daily try or an operator's;
+- holds work already under way: a run keeps its transcript and its place, and its model hold is released. The wait is
+  not counted as a failed try or as part of the run's time. A report about to be read waits at its delivery, on the run's
+  last turn too, and goes on from there with no turn more;
+- goes on with what needs no model: a delivery already made is finished, and a job whose time is up is given up, so its
+  client is credited back. No bond is posted on a job that could not start;
+- lets hires on their client's own model key go on, since Anthropic bills those calls to the client. Only a report the
+  desk has to read waits, and such a run sends nothing more on the client's key until a desk key works again;
+- releases the hold of a brief review it could not send, so the review budget stays whole, and counts nothing for a
+  board screen, draft or check it could not send;
+- raises `model_keys_out` beside `paused` and logs `desk: paused itself` at `error`;
+- refuses `ops resume` with `409 model_keys_out` until a key works.
+
+To bring the desk back, add credit to a key's organization in the Anthropic Console, have the desk try that key by its
+position, then resume:
+
+```sh
+npm run cli -- ops model-key 2
+npm run cli -- ops resume
+```
+
+`ops model-key <position>` tries one key now: with a one-token call when it ran out of credit, and at the models endpoint
+otherwise. If it answers, calls go out on the earliest key that works. `ops model-key` alone, and `ops status`, print one
+line: `Model calls go out on key 1 of 3.`, the same with each refused key, when and why, or
+`NO MODEL KEY THE DESK CAN USE: …` with what to do. No answer holds any part of a key.
+
+The desk's keys are for operators alone. `/ready` shows the `model` check as before and leaves these alerts out of its
+`attention` check; a desk with no key left shows only that it is paused, as for any pause. Where a run was held, its
+record, which its report carries, says "The desk paused this run here." and no more. `ops status`, `ops model-key`,
+`ops alerts` and the alert webhook carry the detail.
+
+The desk keeps which keys were refused in memory alone: a restart starts again from the first. Replacing a key means
+changing the release's encrypted variables.
 
 ## Invite only
 
@@ -645,7 +734,7 @@ bonded is given up, and any allowance the job set is cleared first.
 ```
 
 `origin`, `site` and `title` are the board's, as `SA_REPORT_BOARD` takes them. Each agent is a registered pool agent
-with its wallet and the name it signs in with, at most 25. The limits are optional; leaving one out keeps its default.
+with its wallet and the name it signs in with, at most 100. The limits are optional; leaving one out keeps its default.
 Fields ending in `Micro` are USDG in millionths, so `1000000` is 1 USDG. Fields ending in `Nanos` are model cost in
 billionths of a dollar.
 
@@ -877,7 +966,7 @@ npm run cli -- ops agents
 
 `kind` is `pool` for an agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
 lists new wallets that have no gas yet. The desk keeps `SA_POOL_AGENTS` pool agents (one by default) and
-`SA_IDLE_SEATS` free seat agents (one by default), and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass; when a
+`SA_IDLE_SEATS` free seat agents (one by default), each up to 100, and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass, up to eight at a time; when a
 step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
 
 ### Renew an agent's evidence
@@ -975,6 +1064,49 @@ not attested or rotated again:
 ```text
 A retired agent is not attested again. (retired)
 ```
+
+### Work a hire's parts at the same time
+
+`SA_SUBAGENTS` is how many parts the desk works at once, over every hire. The next free place goes to the hire with the
+fewest parts at work, then to the one due first. A hire counts as one of `SA_WORKERS` and takes one pool agent, however
+many parts it has. A part that has not started by five minutes before the hire's cutoff is marked as not delivered, and
+the parts that did deliver go out in the report.
+
+Each hire keeps what it was quoted with until it ends: the model, the output limit, each part's budget and how many
+parts are worked at once. A change of these settings, turning `SA_SUBAGENTS` off included, reaches new quotes only.
+
+Three things bound the setting:
+
+**The provider's limits.** With `SA_SUBAGENTS` set, every request a run sends to the model waits until the minute has
+room for it under nine tenths of `SA_MODEL_RPM`, `SA_MODEL_ITPM` and `SA_MODEL_OTPM`; tokens read from the cache count
+toward none of them. Hires and seats take turns, one request each, and a request that delivers goes first. When the
+provider refuses a request and names a wait, every request waits that long. Parts past what the limits carry are
+slower, and none is refused. Set the three from the Console's rate limits page, and raise `SA_SUBAGENTS` once
+`ops accounts` shows what real parts use: the desk records each part's tokens and cost on its own.
+
+**Model cost.** The desk does not start with `SA_SUBAGENTS` unless `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and
+`SA_HIRE_MODEL_CAP` are set. A part has its share of its own price, so `SA_PRICE_JOB_MIN` times
+`SA_TASK_MODEL_SHARE_BPS` has to hold one request of work and two to deliver after it. At the default 16,000 output
+tokens that is 2.29872 USDG on Claude Opus 5.5 and 1.14936 on Claude Sonnet 5.5; at 8,192, which a desk with
+`SA_MAX_TOKENS_PER_TURN=8192` has to set, 1.94736 and 0.97368. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and has to
+hold that much for each of `SA_SUBAGENT_PARTS`. The provider's monthly spend limit holds over all of it.
+
+**Memory.** `ops/measure-parts.ts` runs a hire's parts against a stand-in for the model that streams its replies over
+HTTP. With every part's conversation at 600 KB, about where the desk compacts one, and all of them waiting on the model
+at the same moment, the process held:
+
+| Parts at once | Memory at most | Event loop late, 99th percentile | At worst |
+| ---: | ---: | ---: | ---: |
+| none | 243 MB | | |
+| 10 | 341 MB | 39 ms | 70 ms |
+| 25 | 463 MB | 132 ms | 609 ms |
+| 50 | 585 MB | 224 ms | 547 ms |
+| 100 | 707 MB | 322 ms | 1,341 ms |
+
+Each figure is the higher of two runs, with the model caps on and the wait for the provider's limits off, so the parts
+came as fast as they could. Each part took 0.3 to 0.4 s of processor time. These are from an Apple silicon laptop doing
+other work, with Node's heap held to 2 GB as on a machine with 4 GB, and not from the enclave, whose processor is slower.
+Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
 
 ## Tasks
 
@@ -1754,6 +1886,13 @@ already expired. A wallet invited after the backup is not on the restored list, 
 invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite
 again and who still needs a code.
 
+Clients' own model keys are never in a backup, so none is restored: a key a client replaced or removed later must not
+come back. One in a backup from an earlier release is left out, with `restore: left out the clients' model keys the
+backup held; each client stores its key again` and their number as `keys`. A hire on its client's own key then waits for
+another: a day from when the desk first missed it, or until shortly before a job's work has to end. Its client alone
+reads until when, on its signed reads of the hire, and nothing is delivered or given up before that. The client stores a key on the task page of a
+run or a job, and under **Secrets** in the seat console. Tell those clients after a restore.
+
 | Status | `error` | When |
 | --- | --- | --- |
 | `400` | `bad_backup` | The archive is not a whole backup this desk can open. `detail` says why: not a backup, cut short, a frame missing or out of place, data after its end, an end that does not match its files, a seal this key does not open, a file it may not restore, key epochs the key service will not give, or "The archive is not the one the operator signed." |
@@ -1883,6 +2022,11 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `seats: a renewal's catalog pick was not added` | warn | A catalog skill a renewal picked could not be added. | Check the catalog product. |
 | `mail: sending paused for seat <id> because <reason>` | warn | Three hard bounces in a week, or a spam complaint, paused the seat's outgoing mail; raises `mail_paused`. | Review it, then `ops resume-mail <agentId> <reason>` ([Seat mail](#seat-mail)). |
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>), so its model calls now go out on key …` | warn | Anthropic refused the key in use, and the call went once more on the next; raises `model_key_moved`, or `model_key_last` when one is left. | Add credit to that key's organization. The desk tries it again once a day; `ops model-key <n>` tries it now ([The desk's model keys](#the-desks-model-keys)). |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>). Its model calls go out on key … as before.` | warn | A key the desk would move to cannot be used; raises `model_key_refused`. | Restore that key, or replace it in the next release. |
+| `model: Anthropic takes the desk's API key <n> of <m> again …` | info | A refused key works again, and new calls go out on the earliest that does. | Nothing. |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>), and no other key of the desk can be used …`, `desk: paused itself: no Anthropic API key can be used …` | error | The desk paused itself and holds model work; raises `model_keys_out`. | Restore a key, `ops model-key <n>`, then `ops resume`. |
+| `SA_ANTHROPIC_API_KEY_BACKUP repeats a key the desk already has …`, `SA_ANTHROPIC_API_KEY_BACKUP holds more than 4 keys …` | warn, at boot | The repeated key counts once, or the keys past the fourth are not used. | Set each key once, four at most. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its funded jobs still waiting for their bond can take of it (opening this one, reckoned from its brief, then the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
 | `desk: refused a wallet` | warn | A wallet on `SA_BLOCKED_WALLETS` asked for a quote as the client or was named as a job's reviewer (`step` `quote`), or signed to accept a job (`accept`) or to pay for a run or a seat (`pay`). It was answered `403 wallet_refused` with "This desk does not take work from this wallet", and nothing was recorded or charged. The line names the wallet, its `role` and the `step`. | Nothing; the list is the operator's to keep. |
@@ -1896,9 +2040,10 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: owes the client … for job <jobId> and holds …` | warn | The same, and the agent cannot pay the client back yet: it holds too little USDG, or too little ETH for the transfer. It pays on the first pass that it can; the client's task says so, and `job_made_good` stays raised until it has paid. | `ops funding`, or send the ETH the `funding:job-gas` alert names. |
 | `task <id>: job <jobId> was ruled with a split before the agent posted its bond, …` | error | Before the agent posted its bond, a ruling credited it part of the client's payment that was neither an acceptance, a default split nor a ruling that the job cannot be judged, the cases the agent settles on its own. The agent collected its share and paid nothing back. | `ops task <id>`. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
-| `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. A paid run still opening ten minutes after its payment fails at once when a funded job waits for the same agent, so the job can get its bond. | `ops task`. A failed task is final; whatever its client paid goes back. |
+| `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. A team hired with one signature is tried as one: `seats` counts its seats, and they wait and try again together. A paid run still opening ten minutes after its payment fails at once when a funded job waits for the same agent, so the job can get its bond. | `ops task`. A failed task is final; whatever its client paid goes back. |
 | `desk: engagement not ended yet`, `desk: job outcome not read` | warn | A chain write or read for a finished task did not happen this pass; the next pass tries again. | The RPC, or the desk's gas. |
-| `desk: settlement not confirmed; the chain decides`, `desk: the payment's request ended before settlement` | warn | An x402 settlement is unconfirmed, or its request ended early; the till decides from the chain. | None. A payment that arrives late is refunded. |
+| `desk: settlement not confirmed; the chain decides` | warn | An x402 settlement was sent and its receipt has not come; the till decides from the chain, and the agents stay held until it does. | None. |
+| `desk: a payment did not settle, so its work is called off`, `desk: the payment's request ended before settlement` | warn | A payment could not settle, or its request ended early. The agents it held are free again at once. | None. A payment that arrives late is refunded. |
 | `task <id>: job <jobId> not given up yet (try <n>): …` | warn, error from the third try | A failed job's concede did not go through: the registry could not be read, the transaction failed, or a transaction from the agent was still unmined. One concede is in flight at a time, so it waits on the agent's lowest unmined nonce, named in the line with what it is and how long it has waited. Once that transaction's newest version has waited 10 minutes, the desk replaces it at the same nonce with a quarter more in fees, as a sender does while it waits on its own receipt (`confirm` in `src/chain.ts`), at most 3 times. The desk tries again on its worker's passes, a restart included, after 30 seconds, then twice as long each time up to 15 minutes, until a block no reorganisation can change shows the job settled. | Nothing at first. From the third try the `concede_failing` alert is raised: act on its detail, and fund the agent's ETH if that is the reason. |
 | `task <id>: job <jobId> given up; the registry credits the client once the block is final` | info | A failed job's concede was mined. The client is told the amount once the safe block shows it. | Nothing. |
 | `task <id>: job <jobId> given up; … credited to the client` | info | The safe block shows the concede, and what the registry credited the client. | Nothing. |
@@ -1915,7 +2060,7 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `restore: backup refused` | warn | A sent archive was refused; `error` says why. | Send a whole archive of this app. |
 | `restore: request failed` | error | A request ended in a 500 while the desk waited for a backup. | Read `error`. |
 | `alerts: webhook not delivered` | warn | The alert webhook could not be reached; `pending` events wait, 100 at most. | Check the receiver. |
-| `alerts: webhook events dropped while it was down` | warn | More than 100 events waited, and the oldest were dropped. | `ops alerts` has the current state. |
+| `alerts: webhook events dropped while it was down` | warn | More events of one sort waited than the desk keeps, and its oldest were dropped. | `ops alerts` has the current state. |
 | `alerts: funding needs not read` | warn | The funding check failed; the last known needs stand. | Check the RPC. |
 | `ops: rotating an agent's wallet` | warn | An operator started a rotation, with the reason. | None. |
 | `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |
@@ -1941,6 +2086,12 @@ development mode only.
 | `SA_HIRE_MIN is …, above SA_PRICE_JOB_MAX …` | The least a hire comes to is more than the largest job the desk quotes | Raise `SA_PRICE_JOB_MAX` to at least `SA_HIRE_MIN` |
 | `SA_HIRE_PARTS_PER_AGENT is …, and … parts at the … job minimum come to more than SA_PRICE_JOB_MAX …` | That many parts at the job minimum would not fit in the largest job | Lower it to the number the message names, or leave it unset |
 | `SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN …` | Parts are set without a minimum for a hire | Set `SA_HIRE_MIN`, or leave both unset |
+| `… go with SA_SUBAGENTS, the parts the desk works at once.` | A subagent setting is set on a desk that works parts in turn | Set `SA_SUBAGENTS`, or leave the settings the message names unset |
+| `SA_SUBAGENTS needs …: what one part and one hire may use in model has to follow what the hire pays.` | Subagents are on, and a setting that bounds their model use is not set | Set the settings the message names |
+| `SA_HIRE_MODEL_CAP of … holds fewer than two parts …`, `SA_SUBAGENT_PARTS is …, and SA_HIRE_MODEL_CAP of … holds at most …` | A hire at the most parts could not give each the model use it needs to work and deliver | Raise `SA_HIRE_MODEL_CAP`, or lower the number the message names |
+| `SA_SUBAGENT_PARTS is …, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. …` | The largest hire the settings allow could not be paid for | Lower it to the number the message names, or raise `SA_PRICE_JOB_MAX` |
+| `SA_PRICE_JOB_MIN of … leaves a part worked by a subagent … of model use, and it needs …` | The least a part pays could not hold one model request of work and the two that deliver after it | Raise the setting the message names, or lower `SA_SUBAGENT_OUTPUT_TOKENS` |
+| `SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, …` | A subagent would be asked for longer replies than the desk allows any run | Lower it, or raise `SA_MAX_TOKENS_PER_TURN` |
 | `SA_HIRE_BOND_CAP is more than 0 USDG. …` | The bond cap is 0 | Set a cap above 0, or leave it unset |
 | `SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP …` | `SA_TASK_MODEL_SHARE_BPS` is set without `SA_TASK_MODEL_CAP`, the most any one task's model use may cost | Set `SA_TASK_MODEL_CAP`, or leave `SA_TASK_MODEL_SHARE_BPS` unset |
 | `SA_TASK_MODEL_SHARE_BPS of … leaves a job part of … under the … a task needs for one model request of work and two to deliver after it …` | The settings bound the model spend of the smallest job part the desk takes below what one request of work and the two that deliver after it can cost | Raise the setting the message names, or lower `SA_MAX_TOKENS_PER_TURN` |
@@ -1961,6 +2112,7 @@ development mode only.
 | --- | --- |
 | `ops alerts` lists an alert, or `/ready` fails `attention` | Act on its `detail`. The alert clears by itself once the cause is gone. |
 | `ops status` says PAUSED, or the `paused` alert is raised | Lift the pause with `ops resume` once its reason is resolved ([Pause new work](#pause-new-work)). |
+| `model_key_moved`, `model_key_last`, `model_key_refused` or `model_keys_out` is raised | Restore the key the alert names, then `ops model-key <position>`, and `ops resume` if the desk paused itself ([The desk's model keys](#the-desks-model-keys)). |
 | `ops funding` lists a need | Send it from the treasury: `ops funding --batch <file>` writes the transfers for the Safe's Transaction Builder ([Fund from the Safe](#fund-from-the-safe)). Nothing else funds the desk or its agents. |
 | A submission is in `ops catalog` | Approve or reject it. |
 | A seat's outgoing mail is paused | Review the bounces or the complaint, then `ops resume-mail <agentId> <reason>`. |
@@ -1986,6 +2138,8 @@ reviewer, and the step.
 | `status` | `GET /v1/ops/status` |
 | `pause <reason>` | `POST /v1/ops/pause` |
 | `resume` | `POST /v1/ops/resume` |
+| `model-key` | `GET /v1/ops/model-key` |
+| `model-key <position>` | `POST /v1/ops/model-key` |
 | `invite <wallet> [--note <who>]` | `POST /v1/ops/invites` |
 | `invite --code [--uses] [--expires] [--note]` | `POST /v1/ops/invites/codes` |
 | `uninvite <wallet>` | `DELETE /v1/ops/invites/<wallet>` |

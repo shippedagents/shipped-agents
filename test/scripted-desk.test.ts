@@ -35,7 +35,7 @@ before(async () => {
   await w.attest(await w.addAgent(w.accounts.agent), w.accounts.agent.address, "https://example.test/agents/1/evidence.json");
   dir = mkdtempSync(join(tmpdir(), "sa-scripted-"));
   const web = await buildWeb({ out: join(dir, "web") });
-  desk = await openDesk(loadConfig(local()), { webDir: web.out, logger: silent, scripted: scriptedWork(shop) });
+  desk = await openDesk(loadConfig(local()), { webDir: web.out, logger: silent, scripted: scriptedWork(shop, "claude-opus-5-5") });
 });
 
 after(() => {
@@ -98,9 +98,9 @@ test("a scripted desk checks a draft brief with the same rules and says they are
 test("a scripted desk is refused outside development mode, and no release file can turn development mode on", async () => {
   const released = loadConfig(local({ SA_DEV: "0", SA_BLOCKED_PAYEES: "", SA_PUBLIC_URL: "https://desk.test" }));
   assert.equal(released.dev, false);
-  await assert.rejects(openDesk(released, { logger: silent, scripted: scriptedWork(shop) }), /A scripted desk runs only in development mode \(SA_DEV=1\)/);
+  await assert.rejects(openDesk(released, { logger: silent, scripted: scriptedWork(shop, "claude-opus-5-5") }), /A scripted desk runs only in development mode \(SA_DEV=1\)/);
   await assert.rejects(openDesk(released, { logger: silent, payer: { chainId: 8453, account: privateKeyToAccount(generatePrivateKey()) } }), /A desk with a payer of its own runs only in development mode \(SA_DEV=1\)/);
-  await assert.rejects(openDesk(loadConfig(local()), { logger: silent, scripted: { driver: scriptedWork(shop).driver } }), /needs the script's driver and screen/);
+  await assert.rejects(openDesk(loadConfig(local()), { logger: silent, scripted: { driver: scriptedWork(shop, "claude-opus-5-5").driver } }), /needs the script's driver and screen/);
 
   // A release file cannot turn development mode on, so its desk refuses a script as above.
   const recorded = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "dstack", "release.json"), "utf8")) as Release;

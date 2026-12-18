@@ -58,7 +58,7 @@ process.env.SA_PAY_CHAINS ??= "";
 if (process.env.SA_RPC_URL) {
   const config = loadConfig({ ...process.env, SA_DEV: "1" });
   const shop = process.env.SCRIPTED_SHOP ? getAddress(process.env.SCRIPTED_SHOP) : privateKeyToAccount(generatePrivateKey()).address;
-  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: deskLog(), scripted: scriptedWork(shop) });
+  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? join(ROOT, "web/dist"), logger: deskLog(), scripted: scriptedWork(shop, config.model.name) });
 } else {
   process.on("uncaughtException", forkFailed);
   await ownFork();
@@ -117,7 +117,7 @@ async function ownFork() {
   const log = deskLog();
   const built = process.env.SA_WEB_DIR ?? join(ROOT, "web/dist");
   const webDir = existsSync(join(built, "manifest.json")) ? await withDevWallet(built, join(dataDir, "web"), { key: client, chainId: chain.id, rpc: LOCAL, desk: API }) : built;
-  const desk = await serveDesk(config, { webDir, logger: log, scripted: scriptedWork(shop) });
+  const desk = await serveDesk(config, { webDir, logger: log, scripted: scriptedWork(shop, config.model.name) });
   // Through the desk's log, which says once, in a plain line, that the fork went stale, whoever notices it first. A
   // hire still being recorded says it too, so the terminal that hired hears it; and this one repeats the line each
   // minute, so it stays at the bottom where the eye lands.

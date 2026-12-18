@@ -19,6 +19,11 @@ export type Step =
   | { type: "meter"; text: string }
   /** Why the run stopped. `aborted` is a pause: the run resumes from its checkpoint. */
   | { type: "end"; stop: string; detail: string }
+  /**
+   * A part of a hire worked by subagents ended: whether it was delivered, after how many tries, and the subagent that
+   * delivered it with the head of its own transcript, or why none did.
+   */
+  | { type: "part"; part: number; state: "delivered" | "not_delivered"; tries: number; subagent?: string; transcript?: Hash; lines?: number; why?: string }
   /** Named `deliverable` because `hash` already holds the line's own hash. */
   | { type: "deliver"; deliverable: Hash }
   /**

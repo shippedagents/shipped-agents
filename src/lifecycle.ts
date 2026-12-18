@@ -6,6 +6,10 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import { spending } from "./gas.ts";
 import { silent, type Logger } from "./log.ts";
+import { keyWait, type ClientKeyError, type ModelKeys } from "./modelkeys.ts";
+
+/** Why a message last stopped for the client's key, as its holder reads it. */
+const stopOf = (why: ClientKeyError["why"] | null) => (why === "missing" ? ("lost" as const) : why);
 import { plural } from "./plural.ts";
 import { seatBill, termsOf as termsOfRow } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
@@ -76,6 +80,13 @@ export interface WipeReport {
   clean: boolean;
 }
 
+/** Whether a seat month runs on its client's own model key, as its terms say. */
+export function ownKeyMonth(store: Store, period: Pick<PeriodRow, "task_id">): boolean {
+  const task = store.tasks.get(period.task_id);
+  const row = task ? store.quotes.get(task.quote_id) : undefined;
+  return row ? termsOfRow(row).model !== undefined : false;
+}
+
 const BACKOFF = [60, 300, 900, 3_600];
 /** A seat an operator ended, or whose agent is retiring, takes no renewal. */
 export const closed = (h: HoldingRow) => h.ended_by === "operator" || h.retire === 1;
@@ -86,7 +97,7 @@ const stillRunning = (n: number) => (n === 1 ? "A message is still running" : `$
  * The parts every release wipes that live in this desk's own files and tables, each through the module that owns it.
  * Thread memory joins from the worker.
  */
-export function deskWipers({ store, dataDir, skills, vault, runs, notebook, mail = null }: { store: Store; dataDir: string; skills: SeatSkills; vault: Vault; runs: Pick<Runs, "forget" | "remembered">; notebook: (agentId: string) => Notebook; mail?: Pick<Mail, "wipe" | "held"> | null }): Wiper[] {
+export function deskWipers({ store, dataDir, skills, vault, runs, notebook, mail = null, modelKeys = null }: { store: Store; dataDir: string; skills: SeatSkills; vault: Vault; runs: Pick<Runs, "forget" | "remembered">; notebook: (agentId: string) => Notebook; mail?: Pick<Mail, "wipe" | "held"> | null; modelKeys?: Pick<ModelKeys, "drop" | "held"> | null }): Wiper[] {
   const notes = (agentId: string) => notebookRoot(dataDir, `seat-${agentId}`);
   const transcripts = (ids: readonly string[]) => ids.map((id) => join(dataDir, "transcripts", `${id}.jsonl`));
   return [
@@ -109,6 +120,15 @@ export function deskWipers({ store, dataDir, skills, vault, runs, notebook, mail
       wipe: ({ agentId }) => void vault.wipeSeat(agentId),
       left: ({ agentId }) => [...vault.list(agentId).map((s) => `secret ${s.skill}/${s.name}`), ...filesUnder(join(dataDir, "secrets", agentId)).map((f) => `secret file ${f}`)],
     },
+    ...(modelKeys
+      ? [
+          {
+            name: "model key",
+            wipe: ({ agentId }: WipeScope) => void modelKeys.drop({ kind: "seat", id: agentId }, true),
+            left: ({ agentId }: WipeScope) => (modelKeys.held("seat").includes(agentId) ? ["the client's model key"] : []),
+          },
+        ]
+      : []),
     ...(mail
       ? [
           {
@@ -156,12 +176,14 @@ export interface HoldingsDeps {
   /** Ends an engagement on chain from the desk, the provider. */
   endEngagement: (id: bigint) => Promise<unknown>;
   skills?: Pick<SeatSkills, "adopt" | "select"> & { loadStaged?: (agentId: string, quoteId: string) => void };
+  /** A seat month quoted with the client's model key: the seat takes the key once the month is recorded. */
+  modelKeys?: Pick<ModelKeys, "adopt" | "info" | "gone" | "stopOf"> | null;
   wipers: readonly Wiper[];
   log?: Logger;
   now?: () => number;
 }
 
-export function openHoldings({ store, till, usage, settings, reads, reader, endEngagement, skills, wipers, log = silent, now = () => Math.floor(Date.now() / 1000) }: HoldingsDeps) {
+export function openHoldings({ store, till, usage, settings, reads, reader, endEngagement, skills, modelKeys = null, wipers, log = silent, now = () => Math.floor(Date.now() / 1000) }: HoldingsDeps) {
   const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(task.quote_id)!);
   const busy = new Set<string>();
 
@@ -225,8 +247,9 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         }
       }
     }
-    // The seat's own skills staged against this quote load now that the seat is recorded.
+    // The seat's own skills staged against this quote load now that the seat is recorded, and its model key moves in.
     skills?.loadStaged?.(task.agent_id, task.quote_id);
+    modelKeys?.adopt(task.agent_id, task.quote_id);
     return null;
   }
 
@@ -234,9 +257,16 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     return Number((await reads.getBlock({ blockTag: "latest" })).timestamp);
   }
 
-  /** Ends the month's engagement on chain if it is still open. True once the chain shows it ended. */
+  /**
+   * Ends the month's engagement on chain if it is still open. True once the chain shows it ended, or once this seat is
+   * out of a team's engagement that its other seats still work under.
+   */
   async function endOnChain(task: TaskRow): Promise<boolean> {
     if (!task.engagement_id || task.engagement_ended_at) return true;
+    if (store.tasks.engagementShared(task)) {
+      store.tasks.update(task.id, { engagement_ended_at: now() });
+      return true;
+    }
     const engagement = await reader.engagement(BigInt(task.engagement_id));
     if (engagement.end === 0n || Number(engagement.end) > (await chainNow())) {
       try {
@@ -521,6 +551,9 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
       const month = current ?? store.seats.periods(h.id).at(-1) ?? null;
       const own = month ? usage.monthCaps(month) : null;
       const wallet = usage.walletCap(h.client);
+      // Shown while this month or a paid one after it runs on the client's key: when the key was stored and last checked.
+      const keyed = [...(current ? [current] : []), ...ahead(h, at)].some((p) => ownKeyMonth(store, p));
+      const key = keyed ? (modelKeys?.info({ kind: "seat", id: h.agent_id }) ?? null) : null;
       return {
         agentId: h.agent_id,
         client: getAddress(h.client as Address),
@@ -535,6 +568,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, allSeats: caps.allSeats ? { used: caps.allSeats.used.toString(), cap: caps.allSeats.cap.toString(), percent: caps.allSeats.percent } : null, reached: caps.reached } : null,
         credit: usage.credit(h.id).toString(),
         caps: own ? { model: own.model.toString(), spend: own.spend.toString(), allSeats: wallet === null ? null : wallet.toString() } : null,
+        ...(keyed ? { modelKey: { month: current && ownKeyMonth(store, current) ? ("own" as const) : ("desk" as const), storedAt: key?.storedAt ?? null, checkedAt: key?.checkedAt ?? null, waitsUntil: key ? null : keyWait(modelKeys?.gone({ kind: "seat", id: h.agent_id }) ?? null, Infinity, at), stopped: stopOf(modelKeys?.stopOf({ kind: "seat", id: h.agent_id }) ?? null) } } : {}),
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
         next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
       };

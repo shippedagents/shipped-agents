@@ -11,21 +11,36 @@ import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, bundleQuoteSchema, capacitySchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, sweepBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest, seatQuoteRequest } from "./quote.ts";
-import { BUNDLE_MAX, bundleRequest } from "./bundles.ts";
+import { BUNDLE_MAX, bundleRequest, SEAT_BY_SEAT_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 import { revisionBody } from "./revisions.ts";
+import { keyRemovalBody, modelKeyBody } from "./modelkeys.ts";
 import { revisionsSchema } from "./shapes.ts";
 import { tradingRecordSchema } from "./trading/shape.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
-/** A bundle's signatures: one for each seat's engagement, in the bundle's order, each over that seat's own typedData. */
-export const bundleSignatures = z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(BUNDLE_MAX).describe("The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes.") });
+/**
+ * A bundle's consent: one signature over the team's typedData, which covers every seat, or one for each seat's own
+ * engagement, in the bundle's order, for a bundle of SEAT_BY_SEAT_MAX seats or fewer.
+ */
+export const bundleSignatures = z.union([
+  z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the bundle's team.typedData.").describe("The client's EIP-712 signature over team.typedData. It covers every seat.") }),
+  z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(SEAT_BY_SEAT_MAX).describe(`In place of signature, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry.`) }),
+], {
+  error: ({ input }) => {
+    const { signatures } = (input ?? {}) as { signatures?: unknown };
+    return Array.isArray(signatures) && signatures.length > SEAT_BY_SEAT_MAX
+      ? `signatures covers a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, and this has ${signatures.length}. For a larger bundle, sign team.typedData once and send it as { signature }; an up-to-date Shipped Agents package does. Nothing was charged.`
+      : "Send { signature }, over the bundle's team.typedData, or { signatures }, one over each seat's own typedData.";
+  },
+});
 
 const uuid = z.uuid();
 const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 const agentId = z.string().regex(/^\d+$/);
+const partNumber = z.string().regex(/^[1-9]\d{0,2}$/);
 const boardJob = z.string().regex(/^[1-9][0-9]{0,15}$/);
 
 const readySchema = z.strictObject({ ok: z.boolean(), checks: z.record(z.string(), z.strictObject({ ok: z.boolean(), detail: z.string() })) });
@@ -44,6 +59,8 @@ const secretInfo = z.strictObject({
   updatedAt: z.number().int(),
   unreadable: z.literal(true).optional().describe("The sealed copy no longer opens: nothing can send it, and a run that needs it stops as stuck, until the holder stores it again. Both times are then the file's last modification time."),
 });
+const storedKey = z.strictObject({ modelKey: z.strictObject({ provider: z.literal("anthropic"), storedAt: z.number().int(), checkedAt: z.number().int() }) });
+const removedKey = z.strictObject({ removed: z.literal(true), detail: z.string() });
 const secretPut = signedBody.extend({ value: z.string().max(8_192).describe('Sign hashJson({ action: "secret.put", skill, name, value }).') });
 
 type Media = "json" | "text" | "html" | "markdown" | "prometheus" | "binary";
@@ -94,10 +111,10 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/quotes",
-    summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
+    summary: "Ask for a quote: a job, a commissioned run or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public)."), 401: problem("A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat)."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof and no X-Team-Terms header is told to update (client_outdated) when it renews a seat hired in a team and names no caps, or a seat whose renewal keeps its own model key. See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.") },
   },
   {
     method: "post",
@@ -166,7 +183,7 @@ export const ROUTES: Route[] = [
       200: { description: "This quote was already paid: the same task, nothing charged.", schema: paidSchema },
       400: problem("Not a run or seat quote, or a bad body."),
       401: problem("Not the client's signature."),
-      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
+      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
       409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing)."),
@@ -180,26 +197,26 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/bundles",
-    summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.`,
+    summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms, sign team.typedData once for all of them, then pay the total once.`,
     tag: "hire",
     body: bundleRequest.extend({ request: seatQuoteRequest.omit({ agentId: true, agent: true }) }),
-    responses: { 201: { description: "The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
+    responses: { 201: { description: "The bundle: its total, when its first quote expires, every seat's quote, and the team's engagement to sign.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work, or Anthropic could not be reached to check the model key (model_key_unchecked).") },
   },
   { method: "get", path: "/v1/bundles/:id", summary: "A bundle and each seat's task once taken.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The bundle.", schema: bundleViewSchema }, 404: problem("No bundle has that id.") } },
   {
     method: "post",
     path: "/v1/bundles/:id/pay",
-    summary: "Pay a bundle over x402, with one signature for each seat's engagement, in the bundle's order, each the client's own over that seat's typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
+    summary: `Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.`,
     tag: "hire",
     auth: "x402",
     params: { id: uuid },
     body: bundleSignatures,
     responses: {
-      202: { description: "Paid. Each seat's engagement opens once the payment settles.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
+      202: { description: "Paid. The seats open once the payment settles and the engagement is recorded.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
       200: { description: "This bundle was already paid: the same tasks, nothing charged.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
-      400: problem("Not one signature for each seat, a payment that is not exactly the total, or a bad body."),
-      401: problem("A signature is not the client's over its own seat's engagement."),
-      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
+      400: problem("Neither one signature nor one for each seat, a payment that is not exactly the total, or a bad body."),
+      401: problem("A signature is not the client's over the engagement it is sent for."),
+      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do." },
       403: problem("This wallet gets no new work."),
       404: problem("No bundle has that id."),
       409: problem("A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged."),
@@ -218,6 +235,24 @@ export const ROUTES: Route[] = [
     auth: "wallet",
     params: { id: uuid },
     responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason."), 404: problem("No report yet."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/parts/transcripts",
+    summary: "Every delivered part's work log in one answer, for a hire worked by subagents: an object from each part's number to its lines, as /v1/tasks/{id}/parts/{part}/transcript serves them. A client that checks the report recounts the parts' requests and paid calls from it. Same reading rule as the report.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The parts' lines, by part.", media: "json" }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read them (not_a_party), or the report they come with is sealed until the chain shows the work accepted (sealed)."), 404: problem("No report yet, or a hire no subagent worked (no_part)."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/parts/:part/transcript",
+    summary: "One part's own work log, for a hire worked by subagents: every line of that subagent's work in order, as a JSON array. Its lines chain to the transcript head the report's manifest names for the part, which its subagent signed. Same reading rule as the report.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid, part: partNumber },
+    responses: { 200: { description: "The part's lines.", media: "json" }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read it (not_a_party), or the report it comes with is sealed until the chain shows the work accepted (sealed)."), 404: problem("No report yet, or the report lists no delivered part with that number (no_part)."), ...unchecked },
   },
   {
     method: "get",
@@ -254,6 +289,55 @@ export const ROUTES: Route[] = [
     auth: "wallet",
     params: { id: uuid, n: z.string().regex(/^[1-9]$/) },
     responses: { 200: { description: "That delivery's step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("No delivery with that number."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/model-key",
+    summary: 'The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.',
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: {
+      200: { description: "The key's state.", schema: z.strictObject({ modelKey: z.strictObject({ storedAt: z.number().int().nullable(), checkedAt: z.number().int().nullable(), removed: z.boolean(), waitsUntil: z.number().int().nullable(), stopped: z.enum(["removed", "refused", "limited", "lost"]).nullable() }) }) },
+      400: problem("A seat's task (wrong_route), or the read proof is malformed."),
+      401: problem("Sign the read request. Asked first, so the answer says nothing of the hire until it is signed."),
+      403: problem("Not the client's wallet (not_a_party)."),
+      404: problem("No task has that id."),
+      409: problem("The hire runs on the desk's key (not_on_own_key)."),
+    },
+  },
+  {
+    method: "put",
+    path: "/v1/tasks/:id/model-key",
+    summary: 'Replace the Anthropic API key a job or a run on your own key runs on: a run until it ends, a job until it is ruled on. Signed by the client over the lines "Shipped Agents task <id>", "Desk <publicUrl>", the unix time and hashJson({ action: "model-key.put", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent\'s next model call. It is never shown again.',
+    tag: "tasks",
+    params: { id: uuid },
+    body: modelKeyBody,
+    responses: {
+      200: { description: "Stored: when, and when Anthropic last accepted it. Never the key.", schema: storedKey },
+      400: problem("Not an Anthropic API key, or Anthropic refused it (model_key_refused); a seat's task (wrong_route); or a field needs changing."),
+      401: problem("Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      404: problem("No task has that id."),
+      409: problem("The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed)."),
+      ...unchecked,
+      503: problem("Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute."),
+    },
+  },
+  {
+    method: "post",
+    path: "/v1/tasks/:id/model-key/delete",
+    summary: 'Remove the Anthropic API key a job or a run on your own key runs on, signed by the client over hashJson({ action: "model-key.delete" }) as for replacing it. A working agent stops at its next model call: a run fails and its payment goes back; a job is delivered as stopped, for its reviewer to rule on, or, before its agent posts a bond, given up with the client\'s payment credited back.',
+    tag: "tasks",
+    params: { id: uuid },
+    body: keyRemovalBody,
+    responses: {
+      200: { description: "Deleted, and what happens to the hire.", schema: removedKey },
+      400: problem("A seat's task (wrong_route), or a field needs changing."),
+      401: problem("Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      404: problem("No task has that id, or it holds no key (no_model_key)."),
+      409: problem("The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed)."),
+      ...unchecked,
+    },
   },
   {
     method: "get",
@@ -403,6 +487,30 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/seats/:agentId/skills", summary: "Install or replace one of your seat's own skills.", tag: "seats", params: { agentId }, body: skillUpload, responses: { 201: { description: "Installed, with its hash.", schema: owned }, ...holderAct, 422: problem("The skill check refused the bundle; problems lists each one.") } },
   { method: "post", path: "/v1/seats/:agentId/skills/catalog", summary: "Pick a catalog skill for your seat, or move a pick to the version listed now.", tag: "seats", params: { agentId }, body: skillPick, responses: { 200: { description: "Picked.", schema: owned }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/skills/:name/remove", summary: 'Remove one of your skills or a catalog pick. Sign hashJson({ action: "skill.remove", name }).', tag: "seats", params: { agentId, name }, body: signedBody, responses: { 200: { description: "Removed.", schema: owned }, ...holderAct } },
+  {
+    method: "put",
+    path: "/v1/seats/:agentId/model-key",
+    summary: 'Replace the Anthropic API key a seat on your own key runs on, while this month or one paid ahead runs on it. Sign hashJson({ action: "model-key.put", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent\'s next model call. It is never shown again.',
+    tag: "seats",
+    params: { agentId },
+    body: modelKeyBody,
+    responses: {
+      200: { description: "Stored: when, and when Anthropic last accepted it. Never the key.", schema: storedKey },
+      ...holderAct,
+      400: problem("Not an Anthropic API key, such as a Claude subscription's sign-in token, or Anthropic refused it (model_key_refused). detail says which."),
+      409: problem("The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed)."),
+      503: problem("Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute."),
+    },
+  },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/model-key/delete",
+    summary: 'Remove the seat\'s Anthropic API key. Sign hashJson({ action: "model-key.delete" }). A message under way stops at the agent\'s next model call, and the seat takes no message until a key is stored again.',
+    tag: "seats",
+    params: { agentId },
+    body: keyRemovalBody,
+    responses: { 200: { description: "Deleted.", schema: removedKey }, ...holderAct, 404: problem("No client holds that seat, or it holds no key (no_model_key)."), 409: problem("The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed).") },
+  },
   { method: "put", path: "/v1/seats/:agentId/secrets/:skill/:name", summary: "Store a secret for one of the seat's skills. The agent never sees it.", tag: "seats", params: { agentId, skill: name, name: secretName }, body: secretPut, responses: { 201: { description: "Stored: its name and times.", schema: owned }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/secrets/list", summary: 'The seat\'s secrets, names and times only. Sign hashJson({ action: "secret.list" }).', tag: "seats", params: { agentId }, body: signedBody, responses: { 200: { description: "Names and times, never values.", schema: z.strictObject({ secrets: z.array(secretInfo) }) }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/secrets/:skill/:name/delete", summary: 'Delete a secret. Sign hashJson({ action: "secret.delete", skill, name }).', tag: "seats", params: { agentId, skill: name, name: secretName }, body: signedBody, responses: { 200: { description: "Deleted.", schema: owned }, ...holderAct } },
@@ -465,14 +573,16 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/ops/board-auto/jobs/:job/revoke", summary: "Clear the board allowance a job that needs the operator left on its agent's wallet.", tag: "operator", auth: "operator", params: { job: boardJob }, body: z.strictObject({}), responses: { 200: { description: "The job.", schema: opsAny }, 409: problem("The job does not need the operator, the agent is busy, or no allowance is set.") } },
   { method: "get", path: "/v1/ops/board-auto/refusals", summary: "The jobs the agents did not take, newest first, each with the rule that refused it and why.", tag: "operator", auth: "operator", query: autoRefusalsQuery, responses: { 200: { description: "Refusals.", schema: z.strictObject({ refusals: z.array(opsAny) }) }, 404: problem("SA_BOARD_AUTO is unset.") } },
   { method: "post", path: "/v1/ops/pause", summary: "Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.", tag: "operator", auth: "operator", body: reasonBody, responses: { 200: { description: "The pause in force.", schema: opsAny }, 400: problem("The reason is missing or too long.") } },
-  { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny }, 409: problem("The desk has a dedicated board worker.") } },
+  { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny }, 409: problem("The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk can be used (model_keys_out).") } },
+  { method: "get", path: "/v1/ops/model-key", summary: "The desk's own Anthropic API keys by position, SA_ANTHROPIC_API_KEY first and then those of SA_ANTHROPIC_API_KEY_BACKUP: which one its model calls go out on, and which Anthropic refused, when and why. Never any part of a key.", tag: "operator", auth: "operator", responses: { 200: { description: "The keys' state.", schema: opsAny }, 503: problem("The desk has no model key.") } },
+  { method: "post", path: "/v1/ops/model-key", summary: "Try one key again now, with a one-token call when it ran out of credit. If it answers, new model calls go out on the earliest key that can be used, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.", tag: "operator", auth: "operator", body: z.strictObject({ key: z.number().int().min(1) }), responses: { 200: { description: "The keys' state after the try.", schema: opsAny }, 400: problem("key is not a position."), 409: problem("The desk has no key at that position (no_such_key)."), 503: problem("The desk has no model key.") } },
   { method: "get", path: "/v1/ops/invites", summary: "The invite list: each wallet with its note, how it was added (by an operator, or by a code, named by the code's note) and when; and the codes made, each named by the first 8 hex digits of its hash, with its uses and expiry. No code is ever shown again.", tag: "operator", auth: "operator", responses: { 200: { description: "Whether the desk is invite only, the invited wallets and the codes.", schema: opsAny } } },
   { method: "post", path: "/v1/ops/invites", summary: "Invite a wallet directly, with an optional note on who it is.", tag: "operator", auth: "operator", responses: { 201: { description: "The wallet as the list holds it.", schema: opsAny } } },
   { method: "delete", path: "/v1/ops/invites/:wallet", summary: "Take a wallet off the invite list: it gets no new quote, accept or paid hire while the desk is invite only. Work it already has goes on.", tag: "operator", auth: "operator", responses: { 200: { description: "The entry it removed.", schema: opsAny }, 404: problem("The wallet is not on the list.") } },
   { method: "post", path: "/v1/ops/invites/codes", summary: "Make an invite code for someone whose wallet is not known yet: uses (1), expiresIn seconds (14 days) and a note. The answer holds the code and its link, the only time they are shown; the desk keeps the code's sha256 alone.", tag: "operator", auth: "operator", responses: { 201: { description: "The code, its link, and the code's id, uses and expiry.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding", summary: "What each wallet needs to reach its floor.", tag: "operator", auth: "operator", responses: { 200: { description: "Funding needs.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding/batch", summary: "One Safe Transaction Builder batch per chain that tops every wallet up to its floor, for the Safe in SA_TREASURY to sign. Nothing is sent. A chain whose needs fail a check (a recipient the desk does not run, an amount past its floor, a balance that could not be read, no Safe on that chain) gets no batch and a reason.", tag: "operator", auth: "operator", responses: { 200: { description: "Each chain's batch file with what it moves, and the chains refused.", schema: opsAny }, 409: problem("SA_TREASURY is not set."), 503: problem("Funding batches are not available on this desk.") } },
-  { method: "get", path: "/v1/ops/alerts", summary: "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.", tag: "operator", auth: "operator", responses: { 200: { description: "Each condition with its kind, key, what it means and since when.", schema: z.strictObject({ alerts: z.array(z.strictObject({ kind: z.string(), key: z.string(), detail: z.string(), since: z.number().int() })), checkedAt: z.number().int().nullable() }) } } },
+  { method: "get", path: "/v1/ops/alerts", summary: "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, scheduled backups that stopped, and the desk's model on its backup key or out of keys with credit.", tag: "operator", auth: "operator", responses: { 200: { description: "Each condition with its kind, key, what it means and since when.", schema: z.strictObject({ alerts: z.array(z.strictObject({ kind: z.string(), key: z.string(), detail: z.string(), since: z.number().int() })), checkedAt: z.number().int().nullable() }) } } },
   { method: "get", path: "/v1/ops/accounts", summary: "What a period or a task took, refunded, earned and cost, each in its own asset: revenue by product, agent spending by label, model cost, gas by purpose and chain, worker bonds, and the margin, with the newest tasks.", tag: "operator", auth: "operator", query: accountsQuery, responses: { 200: { description: "Accounts, with the revenue wallet's and the till's balances.", schema: opsAny }, 400: problem("The period, prices or filters do not parse.") } },
   { method: "get", path: "/v1/ops/accounts/export", summary: "The accounts of a period with every task, as JSON or, with format=csv, as text/csv: one row per task, figure and asset, then the costs that belong to no task.", tag: "operator", auth: "operator", query: exportQuery, responses: { 200: { description: "The accounts.", schema: opsAny }, 400: problem("The period, prices or filters do not parse.") } },
 ];

@@ -7,6 +7,7 @@ import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts
 import { sectionSize } from "../../src/delivery.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
+import { outputsOf } from "../../src/subagents/manifest.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, date, dateTime, plural, short, usdg } from "../format.ts";
@@ -305,12 +306,37 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
         <dt>Report's hash</dt>
         <dd class="addr">{d.report.hash}</dd>
       </dl>
-      {d.outline ? (
+      {d.parts && (
+        <>
+          <h3>The hire's {d.parts.length} parts</h3>
+          <p class="muted">Each part's title is the client's. The desk counted the rest in the sealed report, and the stuck points are the subagents' own words, cut and with addresses left out. Once the report is released, the page checks all of it against the report and the agent's signed list of the parts.</p>
+          <ol class="stack-sm wraps">
+            {d.parts.map((p) => (
+              <li key={p.part}>
+                {shown(p.title)}
+                <span class="muted"> · {p.state === "delivered" ? sectionSize({ ...p, heading: null, cut: false }) : "not delivered"}{p.stuck ? `, stuck in ${plural(p.stuck, "place")}` : ""}</span>
+              </li>
+            ))}
+          </ol>
+          {d.stuck?.points.length ? (
+            <>
+              <h3>Where the subagents got stuck</h3>
+              <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
+                {d.stuck.points.map((p, i) => (
+                  <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
+                ))}
+                {d.stuck.more > 0 && <li class="muted">{plural(d.stuck.more, "more stuck point")}</li>}
+              </ul>
+            </>
+          ) : null}
+        </>
+      )}
+      {d.parts ? null : d.outline ? (
         <>
           <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows headings at the first heading level used, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Other heading levels and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>
           {d.outline.length ? (
-            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
               {d.outline.map((s, i) => (
                 <li key={i}>
                   {s.more ? <span class="muted">{plural(s.more, "more section")}</span> : s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
@@ -324,7 +350,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
           {d.outline.some((s) => s.cut) && <p class="muted">A long heading shows its start, then "…".</p>}
           <h3>Where the agent got stuck</h3>
           {d.stuck?.points.length ? (
-            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
               {d.stuck.points.map((p, i) => (
                 <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
               ))}
@@ -340,7 +366,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
       <Payments payments={d.payments} />
       {d.workroom && <WorkroomStepOne step={d.workroom} terms={terms} />}
       <h3>Checks</h3>
-      <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+      <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
         {result.verdict.checks.map((c) => (
           <li key={c.name}>
             <strong>{c.ok ? "Passed" : "Failed"}:</strong> {c.detail}
@@ -353,6 +379,49 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
         ))}
       </ul>
     </section>
+  );
+}
+
+/**
+ * A hire's parts, each read from its own section and nothing else, under a header its text cannot make: the number, the
+ * title and the subagent, apart from the text, whose headings start two levels below it.
+ */
+function PartSections({ d }: { d: Parameters<typeof outputsOf>[0] }) {
+  const outputs = outputsOf(d);
+  if (!outputs) return <Markdown source={shown(d.body)} />;
+  return (
+    <>
+      {outputs.map((output, i) => {
+        const entry = d.subagents!.parts[i]!;
+        return (
+          <section key={i} class="section hire-part" aria-labelledby={`part-${i + 1}`}>
+            <header class="part-head">
+              <span class="part-no">
+                Part {i + 1} of {outputs.length}
+              </span>
+              <h2 id={`part-${i + 1}`}>{shown(d.parts![i]!.title)}</h2>
+              <p class="part-state">
+                {output && entry.state === "delivered" ? (
+                  <>
+                    Delivered by subagent <span class="addr">{short(entry.subagent)}</span>, {plural(entry.record.requests, "request")}
+                  </>
+                ) : (
+                  "Not delivered"
+                )}
+              </p>
+            </header>
+            {output && entry.state === "delivered" ? (
+              <div class="part-text">
+                <Markdown source={shown(output.summary)} top={4} />
+                <Markdown source={shown(output.body)} top={4} />
+              </div>
+            ) : (
+              <p>This part was not delivered. {entry.state === "not_delivered" ? shown(entry.why) : ""}</p>
+            )}
+          </section>
+        );
+      })}
+    </>
   );
 }
 
@@ -396,7 +465,10 @@ export function ReportPage({ taskId }: { taskId: string }) {
         await connect();
         return;
       }
-      setResult(await client.report(task.id, { allowUnattested: config.runtime === "dev" }));
+      const read = await client.report(task.id, { allowUnattested: config.runtime === "dev", partLogs: false });
+      setResult(read);
+      // A hundred parts' logs come after the report, which reads without them.
+      if (read.report?.deliverable.subagents) void client.partLogs(read).then(setResult, setError);
     } catch (e) {
       if (!(e instanceof Sealed)) return setError(e);
       // A job delivered in two steps: the report is held, and its parties read step one in its place.
@@ -567,11 +639,11 @@ export function ReportPage({ taskId }: { taskId: string }) {
                   <a href="#verdict-head">See the checks</a>
                 </p>
               </header>
-              <Markdown source={shown(d.body)} />
+              {d.subagents ? <PartSections d={d} /> : <Markdown source={shown(d.body)} />}
               <section class="section" aria-labelledby="stuck">
                 <h2 id="stuck">Where the agent got stuck</h2>
                 {d.stuck.length ? (
-                  <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+                  <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
                     {d.stuck.map((line) => (
                       <li key={line}>{shown(line)}</li>
                     ))}

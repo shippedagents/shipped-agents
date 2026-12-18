@@ -6,12 +6,12 @@ import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, openBuild, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
 import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
-import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, spread, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
+import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, partsAllowed, presetDeadline, saved as savedIn, spread, together, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
 import type { Capacity } from "../../src/shapes.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
@@ -96,6 +96,9 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const [offer, setOffer] = useState<Offer>(arrived.offer);
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
   const [phase, setPhase] = useState<Phase>("terms");
+  // The client's own Anthropic API key, held by this page alone: never in the build, a draft or a saved hire.
+  const [modelKey, setModelKey] = useState("");
+  const ownKey = config.modelKeys === true && modelKey.trim() !== "" && !openBuild(build);
   const quote = useQuote((kept) => {
     // A skill updated between the last read of the catalog and the quote is read before anything is signed for it.
     if (pinnedElsewhere(build, kept.quote.terms.catalog ?? []).length) {
@@ -192,7 +195,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   // quote the page has set aside.
   const locked = Boolean(hire?.signature) || phase === "checking" || phase === "signing";
   // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
-  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address))));
+  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address, config)) || (ownKey && !hire.ownKey)));
   const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
   usePage(title);
 
@@ -289,14 +292,14 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     void quote.ask((client) => {
       const fresh = problemsOf(build, { config, client, now: Math.floor(Date.now() / 1000) });
       if (!readyToQuote(fresh)) return null;
-      const request = requestOf(build, client);
+      const request = requestOf(build, client, config);
       // The same build signed in another tab, or hired before, is never quoted again without the client saying so.
       const same = twinOf(saved.hires(), request);
       if (same && !(same.taskId && anew)) {
         setTwin(same);
         return null;
       }
-      return request;
+      return ownKey ? { ...request, modelKey: modelKey.trim() } : request;
     }, () => undefined);
   };
 
@@ -484,7 +487,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
               build.seat ? (
                 <AfterSign seat={build.seat} holder={(hire?.request.client as Address | undefined) ?? null} staged={hire && shown(hire.quote.terms as Terms, hire.quote.private).uploads?.length ? hire.quote.quoteId : null} uploads={build.uploads} secrets={needed} unread={reach.unread} onUploaded={onUploaded} onLeave={done} onActive={() => setSeatActive(true)} onStartNew={startNew} />
               ) : (
-                <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
+                <ReviewStep build={build} problems={problems} hire={hire} stale={stale} quoting={quote} modelKey={modelKey} onModelKey={setModelKey} checking={checking !== null && checking === draftKey} onAsk={() => void askQuote()} twin={twin && <Twin hire={twin} onAgain={() => void askQuote(true)} />} onLater={(h, deadline) => {
                     saved.forget(h.quote.quoteId);
                     setHire(null);
                     setPhase("terms");
@@ -798,11 +801,22 @@ const count = (value: string, max: number) => ({ n: value.trim().length, max });
 
 const usdgPlain = (units: string) => formatUnits(BigInt(units), 6);
 
+/** A long list of parts folds to one line, so a hundred of them do not stand between the price and the rest of the step. */
+function FoldedParts({ n, children }: { n: number; children: ComponentChildren }) {
+  if (n <= 10) return <>{children}</>;
+  return (
+    <details class="fold">
+      <summary>Titles and briefs of the {n} parts</summary>
+      {children}
+    </details>
+  );
+}
+
 /**
  * How the hire is split. One part is an ordinary hire; more parts stay one job with one reviewer and one bond, and the
  * agent delivers one report with a section for each. The line under it says how many agents can take it now.
  */
-function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; partsPerAgent: number; partMin: string }) {
+function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; most: number; atOnce: number | null; partMin: string }) {
   const { anon } = useApp();
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const amount = job.amount.trim();
@@ -821,12 +835,12 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
     };
   }, [anon, amount]);
   const n = job.parts.length;
-  const sizes = [1, 2, 3, 5, 10].filter((k) => k <= partsPerAgent);
+  const sizes = (atOnce === null ? [1, 2, 3, 5, 10] : [1, 2, 5, 10, 25, 50, 100]).filter((k) => k <= most);
   return (
     <fieldset class="stack-sm">
       <legend>Parts</legend>
       <p class="field-hint">
-        Split the work into up to {partsPerAgent} parts of at least {usdg(partMin)} each. You sign and fund once, and one agent works every part.
+        Split the work into up to {most} parts of at least {usdg(partMin)} each. You sign and fund once. {atOnce === null ? "One agent works every part." : `Each part is worked by a subagent of its own, up to ${atOnce} at the same time across the desk. One agent certifies them and answers for the whole hire.`}
       </p>
       <div class="presets" role="group" aria-label="Number of parts">
         {sizes.map((k) => (
@@ -834,7 +848,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
             {k === 1 ? "One part" : `${k} parts`}
           </Button>
         ))}
-        {n < partsPerAgent && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
+        {n < most && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
       </div>
       {n > 1 && (
         <>
@@ -851,6 +865,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
             </label>
           </div>
           {err("parts") && <p class="field-error" role="alert">{err("parts")}</p>}
+          <FoldedParts n={n}>
           <ol class="stack-sm">
             {job.parts.map((part, i) => {
               const put = (patch: Partial<PartForm>) => set({ ...job, parts: job.parts.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
@@ -877,6 +892,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
               );
             })}
           </ol>
+          </FoldedParts>
         </>
       )}
       {capacity && (
@@ -1149,7 +1165,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
           <span>USDG</span>
         </div>
       </Field>
-      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} partMin={config.prices.jobMin} />}
+      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} most={partsAllowed(job, config)} atOnce={together(job, config) ? config.hire.subagents!.atOnce : null} partMin={config.prices.jobMin} />}
       <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
         <div class="presets" role="group" aria-label="Quick picks">
           {[1, 3, 7].map((days) => (
@@ -1286,6 +1302,8 @@ function ReviewStep({
   hire,
   stale,
   quoting,
+  modelKey,
+  onModelKey,
   checking,
   twin,
   onLater,
@@ -1301,6 +1319,8 @@ function ReviewStep({
   hire: Hire | null;
   stale: boolean;
   quoting: ReturnType<typeof useQuote>;
+  modelKey: string;
+  onModelKey: (key: string) => void;
   checking: boolean;
   twin: ComponentChildren;
   onLater: (hire: Hire, deadline: number) => void;
@@ -1349,12 +1369,36 @@ function ReviewStep({
         </div>
       )}
       {twin}
+      {config.modelKeys === true && build.product !== null && <ModelKeyField product={build.product} renew={Boolean(build.renew)} open={openBuild(build) ? privateChoice(build) : null} value={modelKey} onInput={onModelKey} />}
       {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
       <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
         {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
       </Button>
       <p class="field-hint">The quote names the agent, its record and every term. A quote is free, signs nothing and is held for an hour.</p>
     </div>
+  );
+}
+
+/**
+ * The client's own Anthropic API key, for a hire that runs on it. Sent with the quote request alone; the desk checks it
+ * with Anthropic before it quotes, and a refusal shows above the button.
+ */
+/** The choice under "Who can read" that keeps a job or a run to its parties, as the form names it. */
+const privateChoice = (build: Build) => (build.product === "run" ? "Only you" : build.job.reviewer === "council" ? "You and the council" : "You and your reviewer");
+
+function ModelKeyField({ product, renew, open, value, onInput }: { product: Product; renew: boolean; open: string | null; value: string; onInput: (key: string) => void }) {
+  // Anyone with the link reads a public hire's terms, which would show it runs on a key of the client's.
+  if (open !== null)
+    return (
+      <p class="field-hint" id="c-model-key-public">
+        A hire anyone with its link can read runs on the desk's model. To use your own Anthropic API key, choose <strong>{open}</strong> under who can read it.
+      </p>
+    );
+  const billing = product === "seat" ? "Anthropic bills them to your account, and your renewals bill no model use. The seat's model cap still applies." : "Anthropic bills them to your account. The price is the same.";
+  return (
+    <Field id="c-model-key" label="Your Anthropic API key (optional)" hint={`With a key from the Claude Console, the agent's model calls go to Anthropic on your key. ${billing} The desk checks the key with Anthropic before it quotes, keeps it sealed, and deletes it once the hire ends. API keys only: a Claude subscription's sign-in is refused.${renew ? " Leave it empty to keep the seat as it is." : ""}`}>
+      <input type="password" class="mono" {...described("c-model-key", { hint: true })} value={value} onInput={(e) => onInput(e.currentTarget.value)} autoComplete="off" spellcheck={false} maxLength={512} placeholder="sk-ant-api03-..." />
+    </Field>
   );
 }
 

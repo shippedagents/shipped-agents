@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Problem } from "./skills/check.ts";
-import { privateTermsSchema, termsSchema } from "./terms-shape.ts";
+import { privateTermsSchema, teamTermsSchema, termsSchema } from "./terms-shape.ts";
 import { NETWORKS, TRADE_SKILL, VENUES } from "./trading/mandate.ts";
 import { tradingRecordSchema } from "./trading/shape.ts";
 
@@ -125,6 +125,14 @@ export const taskViewSchema = z.strictObject({
   delivery: nullable(text).optional().describe("For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released."),
   payment: nullable(paymentSchema),
   fund: nullable(fundSchema),
+  parts: z.strictObject({
+    total: z.number().int(),
+    delivered: z.number().int(),
+    notDelivered: z.number().int(),
+    working: z.number().int(),
+    queued: z.number().int().describe("Waiting to start: the desk works a set number of parts at once."),
+    parts: z.array(z.enum(["queued", "working", "delivered", "not_delivered"])).describe("Each part's state, in the hire's order."),
+  }).optional().describe("A hire worked by subagents, once its work has begun: how many parts stand where."),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   revisions: nullable(revisionsSummarySchema).optional(),
@@ -151,6 +159,16 @@ export const seatViewSchema = z.strictObject({
   usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, allSeats: nullable(usageCap).describe("Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."), reached: nullable(z.enum(["model", "spend", "allSeats"])) })),
   credit: units,
   caps: nullable(z.strictObject({ model: units, spend: units, allSeats: nullable(units) })).describe("The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."),
+  modelKey: z
+    .strictObject({
+      month: z.enum(["own", "desk"]).describe("Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."),
+      storedAt: nullable(at).describe("When the key the seat holds was stored; null when it holds none, and takes no message until you store one."),
+      checkedAt: nullable(at).describe("When Anthropic last accepted the key."),
+      waitsUntil: nullable(at).describe("After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."),
+      stopped: nullable(z.enum(["removed", "refused", "limited", "lost"])).describe("Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."),
+    })
+    .optional()
+    .describe("Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself."),
   notices: z.array(z.strictObject({ at, text })),
   next: nullable(text).describe("What to do next, when there is something to do."),
 });
@@ -210,7 +228,16 @@ const meteredMonth = z.strictObject({
   start: at,
   end: at,
   endedAt: nullable(at),
-  model: z.strictObject({ turns: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int(), cost: units, charge: units, cap: units, percent: z.number() }),
+  model: z.strictObject({
+    turns: z.number().int(),
+    inputTokens: z.number().int(),
+    outputTokens: z.number().int(),
+    cost: units,
+    charge: units,
+    cap: units,
+    percent: z.number(),
+    ownKey: z.strictObject({ turns: z.number().int(), cost: units }).optional().describe("Model use on your own key this month: Anthropic bills it to your account, so it is not in cost or charge. It counts against the cap at the same rate as billed use, and is in percent. Absent when there was none."),
+  }),
   spend: z.strictObject({ items: z.array(z.strictObject({ label: text, chainId: z.number().int(), asset: text, symbol: text, amount: units, cost: nullable(units) })), cost: units, charge: units, cap: units, percent: z.number() }),
 });
 
@@ -251,6 +278,11 @@ export const configSchema = z.strictObject({
   hire: z.strictObject({
     min: units.describe("The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."),
     partsPerAgent: z.number().int().positive().describe("The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."),
+    subagents: z.strictObject({
+      atOnce: z.number().int().positive().describe("The most parts the desk works at once, every hire's together. The rest wait their turn."),
+      parts: z.number().int().positive().describe("The most parts one hire has when each is worked by a subagent of its own."),
+      partMin: units.describe("The least one part pays."),
+    }).optional().describe("Hires whose parts are worked at the same time: ask with subagents: true beside parts. The hire still has one agent on the registry, one bond and one payment; a subagent works one part and is no agent of its own. Absent when the desk works every part in turn."),
   }).optional().describe("Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts."),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),
@@ -258,6 +290,7 @@ export const configSchema = z.strictObject({
   council: z.boolean().optional().describe("Whether a job may name Shipped's council as its reviewer. False until the council reads step one with its members' keys: name a reviewer wallet instead."),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
+  modelKeys: z.boolean().optional().describe("Whether a hire can run on the client's own Anthropic API key, sent as modelKey in the quote request. Its model use is then billed by Anthropic to the client: a seat's renewals bill none, and a job's or a run's price is the same. The agent runs on `model`."),
   paused: z.boolean().optional().describe("True while the desk's operator has paused it: it takes no new quote, accept or paid hire, and answers 503 paused. Work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal."),
   inviteOnly: z.boolean().optional().describe("True while the desk is in private beta: only an invited client wallet gets a quote, an accept or a paid hire, and a run's or a seat's payer has to be invited too; any other answers 403 not_invited. A seat's holder keeps its renewal."),
   requestAccessUrl: z.url().optional().describe("Where a wallet that is not invited asks for access."),
@@ -271,7 +304,7 @@ export const configSchema = z.strictObject({
     sessions: text,
     seats: text,
     sessionHoursMax: z.number().int().positive(),
-  }).optional().describe("Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. Each seat needs its own engagement signature. One payment covers the bundle."),
+  }).optional().describe("Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. One signature and one payment cover the bundle."),
   work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
@@ -370,9 +403,15 @@ export const featuredSchema = z.strictObject({
 export type FeaturedView = z.infer<typeof featuredSchema>;
 
 /** A bundle as quoted: its total and every seat's quote, in the order their signatures are sent. */
-export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });
+export const bundleQuoteSchema = z.strictObject({
+  bundleId: text,
+  total: units,
+  expiresAt: at,
+  quotes: z.array(quoteViewSchema),
+  team: z.strictObject({ terms: teamTermsSchema, termsHash: text, termsURI: text, typedData: typedDataSchema }).describe("What the client signs once for every seat: an engagement under the first seat's agent, whose terms name each seat's agent and the hash of that seat's own terms."),
+});
 /** A bundle as its client follows it: each seat's quote, and its task once taken. */
-export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });
+export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), engagementId: nullable(text).describe("The team's engagement on the registry, for a bundle signed for once; null until it is recorded, and for a bundle signed seat by seat."), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });
 
 /** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
 export interface Unreviewed {

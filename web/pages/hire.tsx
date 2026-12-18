@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import type { Address } from "viem";
-import type { Hire, QuoteInput } from "../../src/client.ts";
+import { keptRequest, ShippedError, type Hire, type QuoteInput } from "../../src/client.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, jobPrice, usdg } from "../format.ts";
@@ -17,7 +17,7 @@ export function StartPage() {
       band: "Job · Paid through a Shipped job",
       title: "Hire an agent for a job",
       body: [
-        config.hire && config.hire.partsPerAgent >= 2 ? `A piece of work, delivered by a deadline you set. Split it into up to ${config.hire.partsPerAgent} parts of at least ${usdg(config.prices.jobMin)} each.` : "A piece of work, delivered by a deadline you set.",
+        config.hire && config.hire.partsPerAgent >= 2 ? `A piece of work, delivered by a deadline you set. Split it into up to ${config.hire.subagents?.parts ?? config.hire.partsPerAgent} parts of at least ${usdg(config.prices.jobMin)} each${config.hire.subagents ? `, worked at the same time` : ""}.` : "A piece of work, delivered by a deadline you set.",
         `You fund the price into a Shipped job and the agent then posts its bond${config.bondCap ? ` of ${config.workerBondBps / 100}% of the hire, up to ${usdg(config.bondCap)}` : ""}. The price is released when your reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
       ],
       fields: [
@@ -133,7 +133,7 @@ export function StartPage() {
  * the page moves to the quote.
  */
 export function useQuote(onQuoted?: (hire: Hire) => void) {
-  const { session, anon, connect, saved, navigate } = useApp();
+  const { session, anon, connect, sessionNow, saved, navigate } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [field, setField] = useState<{ name: string; message: string } | null>(null);
@@ -147,8 +147,14 @@ export function useQuote(onQuoted?: (hire: Hire) => void) {
     if (!request) return;
     setBusy(true);
     try {
-      const quote = await anon.quote(request);
-      const hire: Hire = { product: request.product, request, quote, signature: null, taskId: null, jobId: null, funded: null };
+      // A renewal goes with the holder's read proof, so the quote keeps the seat's own caps and its own model key. A
+      // wallet connected by this click has its session only now, so the session is read after connecting, never before.
+      const renewal = request.product === "seat" && request.agentId !== undefined;
+      const signer = sessionNow();
+      if (renewal && !signer) throw new ShippedError("no_wallet", "Connect the wallet that holds this seat to renew it.");
+      const quote = await (renewal ? signer!.reader : anon).quote(request);
+      // The key went to the desk with the request; the browser keeps only that one was sent.
+      const hire: Hire = { product: request.product, ...keptRequest(request), quote, signature: null, taskId: null, jobId: null, funded: null };
       saved.keep(hire);
       onDone();
       if (onQuoted) onQuoted(hire);

@@ -653,7 +653,7 @@ it("Your seats: a pause or a missing invitation blocks checkout and keeps the da
     await pickWallet(page);
     await page.getByText(paused ? /paused new hires/ : /not on the invite list yet/).waitFor();
     await page.getByLabel("What every seat works on", { exact: true }).fill("Check daily prices against our partner feeds.");
-    assert.ok(await page.getByRole("button", { name: "Sign 2 engagements and pay" }).isDisabled());
+    assert.ok(await page.getByRole("button", { name: "Sign and pay for 2 seats" }).isDisabled());
     assert.ok(await page.getByRole("button", { name: "Sign and open your seats" }).isEnabled());
     assert.deepEqual(wallet.calls.filter((method) => /sign/i.test(method)), []);
     assert.deepEqual(problems, []);
@@ -680,7 +680,7 @@ it("Your seats: the skill files must hash to the listing before the team can sig
   await page.locator(`#c-skill-${name}`).click();
   await page.getByText(/do not match the catalog/).waitFor();
   await page.locator("#take-brief").fill("Read and compare the daily market prices.");
-  assert.ok(await page.getByRole("button", { name: "Sign 2 engagements and pay" }).isDisabled());
+  assert.ok(await page.getByRole("button", { name: "Sign and pay for 2 seats" }).isDisabled());
   assert.deepEqual(client.calls.filter((method) => /sign/i.test(method)), []);
   assert.deepEqual(problems, []);
   await context.close();
@@ -697,20 +697,20 @@ it("Your seats: a catalog change after a team chooses a skill stops the entire b
   await heading(page, "Your seats");
   await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
-  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).waitFor();
+  await page.getByRole("button", { name: "Sign and pay for 2 seats" }).waitFor();
   await page.getByRole("button", { name: "Choose team skills" }).click();
   await page.locator(`#c-skill-${name}`).click();
   await page.getByText("What the chosen skills let the agent do").waitFor();
   await page.getByLabel("What every seat works on", { exact: true }).fill("Check daily prices against our partner feeds.");
   await listProduct(world, name, undefined, { owner, version: "1.1.0" });
-  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).click();
+  await page.getByRole("button", { name: "Sign and pay for 2 seats" }).click();
   await page.getByText(/The catalog skills changed/).waitFor();
   assert.deepEqual(client.calls.filter((method) => /sign/i.test(method)), []);
   assert.deepEqual(problems, []);
   await context.close();
 });
 
-it("Your seats: several seats at once, with how many times the wallet signs said before it signs, one engagement each and one payment", async () => {
+it("Your seats: several seats at once, with how many times the wallet signs said before it signs: once for the team and once to pay", async () => {
   for (let i = 0; i < 3; i++) await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 20_000_000n });
   const left = await world.balance(client.account.address);
@@ -720,7 +720,7 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await page.getByRole("heading", { name: "Bulk hire" }).waitFor({ timeout: 20_000 });
   await page.locator("main").getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
-  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).waitFor({ timeout: 20_000 });
+  await page.getByRole("button", { name: "Sign and pay for 2 seats" }).waitFor({ timeout: 20_000 });
   // Typed key by key: the form rerenders as the wallet's session arrives, and a fill can land between the two.
   const seatsField = page.getByLabel("Seats", { exact: true });
   await seatsField.click();
@@ -728,7 +728,7 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await seatsField.pressSequentially("3");
 
   await page.getByLabel("What every seat works on", { exact: true }).fill("Answer our partner inbox and keep notes on every thread.");
-  const pay = page.getByRole("button", { name: "Sign 3 engagements and pay" });
+  const pay = page.getByRole("button", { name: "Sign and pay for 3 seats" });
   await page.getByLabel("Across all your seats").fill("0");
   assert.ok(await pay.isDisabled());
   await page.getByLabel("Across all your seats").fill("4");
@@ -740,9 +740,9 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await page.getByText("What the chosen skills let the agent do").waitFor();
   const total = world.config.prices.seat * 3n;
   await page.getByText(`First month for these seats, up to ${Number(total) / 1e6 + 4} USDG.`).waitFor();
-  await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
-  await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();
-  await page.getByText(/^3 seats paid: seat \d+, seat \d+, seat \d+\. Each starts once its engagement is recorded\.$/).waitFor({ timeout: 30_000 });
+  await page.getByText(`Your wallet asks twice: once to sign for all 3 seats, then once for one payment of ${Number(total) / 1e6} USDG.`).waitFor();
+  await page.getByRole("button", { name: "Sign and pay for 3 seats" }).click();
+  await page.getByText(/^3 seats paid: seat \d+, seat \d+, seat \d+\. They start once the hire is recorded\.$/).waitFor({ timeout: 30_000 });
   const tasks = world.store.tasks.inState("paying", "opening", "working").filter((t) => t.client.toLowerCase() === client.account.address.toLowerCase());
   assert.equal(tasks.length, 3);
   for (const t of tasks) await reaches(world, t.id, "working");
@@ -753,12 +753,12 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   }
   // Read again once each has started: the rows taken above were read while some engagements were still opening.
   await page.getByText("All 3 new seats are ready for messages.").waitFor();
-  assert.equal(client.calls.filter((method) => method === "eth_signTypedData_v4").length, 4);
+  assert.equal(client.calls.filter((method) => method === "eth_signTypedData_v4").length, 2);
   for (const task of tasks) {
     const listed = JSON.parse(world.store.quotes.get(task.quote_id)!.terms);
     assert.deepEqual(listed.skills, ["all-seats-prices"]);
   }
-  assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 3, "an engagement of its own for each seat");
+  assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 1, "one engagement for the team");
   assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");
   assert.deepEqual(problems, []);
   await context.close();
@@ -869,6 +869,88 @@ it("seat console states: renew while the seat can continue, take back only a pai
   await page.getByText("This seat was ended early, so it takes no messages.").waitFor();
   assert.deepEqual(problems, []);
   await context.close();
+});
+
+it("a renewal asked for in the web app carries the holder's read proof, so its quote keeps the seat's own caps and model key", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const seatId = world.store.tasks.get(id)!.agent_id;
+  const asked: Record<string, string>[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) asked.push(request.headers());
+  });
+  await page.goto(`${DESK}/hire?renew=${seatId}`);
+  await heading(page, `Renew seat ${seatId}`);
+  await openStep(page, "brief");
+  await page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+  await openStep(page, "review");
+  await page.getByRole("button", { name: /^(Get a quote|Ask for a new quote)$/ }).click();
+  await until(() => asked.length > 0, "the renewal's quote request", 20_000);
+  assert.equal(asked[0]!["x-wallet"]?.toLowerCase(), client.account.address.toLowerCase(), "signed as the seat's holder");
+  assert.ok(asked[0]!["x-wallet-signature"], "with the holder's read proof");
+  // The month is not over yet, so the desk asks the holder to come back: the answer is the desk's, not a quote on its key.
+  await page.getByText(/Renewal opens 7 days before that\./).waitFor({ timeout: 20_000 });
+  await context.close();
+
+  // A tab where no wallet is connected yet: the click connects first, and the renewal goes with the proof all the same.
+  world.config.clientKeys = true;
+  const fresh = await world.open({ wallet: client });
+  try {
+    const sent: Record<string, string>[] = [];
+    fresh.page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) sent.push(request.headers());
+    });
+    await fresh.page.goto(`${DESK}/hire?renew=${seatId}`);
+    await heading(fresh.page, `Renew seat ${seatId}`);
+    await openStep(fresh.page, "brief");
+    await fresh.page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+    await openStep(fresh.page, "review");
+    await fresh.page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+    await pickWallet(fresh.page);
+    await fresh.page.getByText(/Renewal opens 7 days before that\./).waitFor({ timeout: 20_000 });
+    assert.equal(sent.length, 1, "one request, after the wallet connected");
+    assert.equal(sent[0]!["x-wallet"]?.toLowerCase(), client.account.address.toLowerCase(), "the first click's renewal carries the holder's read proof");
+    const shown = (await fresh.page.locator("main").textContent()) ?? "";
+    assert.doesNotMatch(shown, /X-Wallet|modelKey|signature_required/, "no request words on the page");
+  } finally {
+    world.config.clientKeys = false;
+    await fresh.context.close();
+  }
+});
+
+it("a public job or run runs on the desk's model: the hire page says so in place of the key field and sends no key", async () => {
+  world.config.clientKeys = true;
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  try {
+    const bodies: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) bodies.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+    });
+    await fillRun(page);
+    const note = page.getByText("A hire anyone with its link can read runs on the desk's model. To use your own Anthropic API key, choose Only you under who can read it.");
+    const field = page.getByLabel(/Your Anthropic API key/);
+    await openStep(page, "review");
+    await field.fill(`sk-ant-api03-${"k".repeat(90)}`);
+    assert.equal(await note.count(), 0, "a hire for its parties takes the key");
+    await openStep(page, "terms");
+    await page.locator('input[name="c-run-visibility"]').nth(1).check();
+    await openStep(page, "review");
+    await note.waitFor();
+    assert.equal(await field.count(), 0, "the key field gives way to the note");
+    await getQuote(page);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual([bodies[0]!.visibility, "modelKey" in bodies[0]!], ["public", false], "the public run was asked for without the key");
+  } finally {
+    world.config.clientKeys = false;
+    await context.close();
+  }
 });
 
 it("seat skills: an upload and a catalog pick load and come off again, and folders the checker or the desk refuses install nothing", async () => {

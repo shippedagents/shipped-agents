@@ -47,3 +47,9 @@ export function endingLine(task: Ending): string | null {
   if (task.state === "refunded") return ENDINGS[task.outcome ?? ""] ?? null;
   return null;
 }
+
+/** How far a hire worked by subagents is, in one line. */
+export function partsLine(p: { total: number; delivered: number; notDelivered: number; working: number; queued: number }): string {
+  const rest = [p.working && `${p.working} at work`, p.queued && `${p.queued} waiting to start`, p.notDelivered && `${p.notDelivered} not delivered`].filter(Boolean);
+  return `${p.delivered} of ${p.total} parts delivered${rest.length ? `: ${rest.join(", ")}` : ""}.`;
+}

@@ -60,7 +60,7 @@ interface Journal {
   }[];
 }
 
-type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
+type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; messages?: MessagesApi };
 export type BoardWorker = {
   agentId: string;
   run: (request: Request) => Promise<object>;
@@ -86,7 +86,7 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
   const s = boardSettings(raw);
   if ("mode" in s) return enrollmentWorker(ctx, s, boardIdentity(chains, pool, s, enclave.composeHash), createGateway(s).login);
   const chain = boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
-  return boardWorker(ctx, s, chain, createGateway(s), claudeMessages(config));
+  return boardWorker(ctx, s, chain, createGateway(s), ctx.messages ?? claudeMessages(config));
 }
 
 const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
@@ -129,7 +129,7 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
   function bound(): Record<string, string> {
     return { ...sealedNames(ctx, f), ...Object.fromEntries([...earlier].map(([id, a]) => [id, a.name])) };
   }
-  const api = make.api ?? claudeMessages(config);
+  const api = make.api ?? ctx.messages ?? claudeMessages(config);
   const workers = new Map<string, BoardWorker>();
 
   function workerFor(agentId: string, name: string) {

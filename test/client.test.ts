@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { custom, decodeFunctionData, encodeFunctionResult, keccak256, stringToBytes, verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
@@ -9,6 +10,9 @@ import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementTypedData } from "../src/registry.ts";
+import type { QuoteView } from "../src/shapes.ts";
+import { teamDocument } from "../src/team.ts";
+import type { TeamTerms } from "../src/terms-shape.ts";
 import { briefsMessage } from "../src/signing.ts";
 import { fakeDesk, recording, REGISTRY, TILL, type CatalogListing } from "./fake-desk.ts";
 
@@ -294,6 +298,57 @@ test("each catalog skill in a quote must be at the version the public catalog li
   assert.equal((await client.hireJob(jobOf(signer.address, { skills: ["tide-prices"] }))).task.state, "awaiting_funds", "and the catalog as quoted is signed for");
 });
 
+/** Answers a bundle for these quotes as a desk does, with the team's engagement to sign, changed by `lie`. */
+function servesTeam(quotes: QuoteView[], lie: { team?: (team: TeamTerms) => TeamTerms; message?: Record<string, string>; document?: (document: string) => string; total?: string } = {}) {
+  const honest = teamDocument(quotes as never, randomUUID()).terms;
+  const terms = lie.team ? lie.team(honest) : honest;
+  const document = canonical(terms);
+  const termsHash = keccak256(stringToBytes(document));
+  const first = quotes[0]!.typedData;
+  const typedData = { ...first, message: { ...first.message, termsHash, agentId: terms.agentId, deadline: String(terms.validUntil), nonce: "77", ...lie.message } };
+  return (r: Request) => {
+    if (r.url.endsWith("/v1/bundles")) return Response.json({ bundleId: terms.bundleId, total: lie.total ?? honest.total, quotes, team: { terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData } });
+    if (r.url.endsWith(`/v1/terms/${termsHash}`)) return new Response(lie.document ? lie.document(document) : document);
+    return null;
+  };
+}
+
+test("one signature for a team covers exactly the seats that were quoted, or nothing is signed", async () => {
+  const other = `0x${"9c".repeat(32)}`;
+  const seat = (n: number, change: Partial<TeamTerms["seats"][number]>) => (t: TeamTerms): TeamTerms => ({ ...t, seats: t.seats.map((s, i) => (i === n ? { ...s, ...change } : s)) });
+  const cases: [string, Parameters<typeof servesTeam>[1], string | null][] = [
+    ["an honest team", {}, null],
+    ["another seat's terms", { team: seat(1, { termsHash: other }) }, "terms"],
+    ["an agent nobody quoted", { team: seat(1, { agentId: "999" }) }, "terms"],
+    ["a seat more than was asked for", { team: (t) => ({ ...t, seats: [...t.seats, { ...t.seats[0]!, agentId: "999" }] }) }, "terms"],
+    ["a higher total in the terms", { team: (t) => ({ ...t, total: "9000000" }) }, "price"],
+    ["a field the format does not have", { team: (t) => ({ ...t, note: "more" }) as TeamTerms }, "terms"],
+    ["another client", { team: (t) => ({ ...t, client: "0x00000000000000000000000000000000000000c1" }) }, "client"],
+    ["terms served that are not the ones to sign", { document: (d) => d.replace("3000000", "3000001") }, "terms"],
+    ["an engagement over other terms", { message: { termsHash: other } }, "terms"],
+    ["an engagement that runs longer than the seats", { message: { end: String(Math.floor(Date.now() / 1000) + 50 * 86_400) } }, "typed_data"],
+    ["an engagement that starts later", { message: { start: "1800000000" } }, "typed_data"],
+    ["a total over the seats' prices", { total: "9000000" }, "price"],
+  ];
+  for (const [what, lie, check] of cases) {
+    const { desk, client, signer } = setup({ confirm: () => false });
+    desk.tamper.view = (v, q) => {
+      const terms = { ...v.terms, agentId: String(desk.quotes.size) };
+      q.document = canonical(terms);
+      q.termsHash = keccak256(stringToBytes(q.document));
+      return { ...v, terms, termsHash: q.termsHash, termsURI: `https://desk.test/v1/terms/${q.termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId: terms.agentId, termsHash: q.termsHash } } };
+    };
+    const request = seatOf(signer.address);
+    const quotes = [await client.quote(request), await client.quote(request)];
+    const end = quotes[0]!.typedData.message.end!;
+    for (const q of quotes) q.typedData.message.end = end;
+    desk.tamper.intercept = servesTeam(quotes, lie);
+    const error = await client.takeSeats(request, 2).then(() => null, (e: unknown) => e);
+    assert.ok(check === null ? error instanceof Declined : error instanceof CheckFailed && error.check === check, `${what}: ${error}`);
+    assert.equal(signer.signed.length, 0, what);
+  }
+});
+
 test("a seat bundle needs a pin for every requested catalog skill on every seat before confirmation", async () => {
   for (const [what, skills, missing, valid] of [
     ["neither seat pins the skill", ["tide-prices"], [1, 2], false],
@@ -313,8 +368,7 @@ test("a seat bundle needs a pin for every requested catalog skill on every seat 
       return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId, termsHash } } };
     };
     const quotes = [await client.quote(request), await client.quote(request)];
-    const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n).toString();
-    desk.tamper.intercept = (r) => r.url.endsWith("/v1/bundles") ? Response.json({ bundleId: "team", total, quotes }) : null;
+    desk.tamper.intercept = servesTeam(quotes);
     const error = await client.takeSeats(request, 2).then(() => null, (e: unknown) => e);
     assert.ok(valid ? error instanceof Declined : error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
     assert.equal(signer.signed.length, 0, what);
@@ -388,6 +442,32 @@ test("a quote whose agent's figure is not the one the build drew, or that adds o
   }
 });
 
+test("whose model key a quote runs on is checked like the rest of the request, before anything is signed, and a saved hire never holds the key", async () => {
+  const key = `sk-ant-api03-${"z".repeat(90)}`;
+  const model = { provider: "anthropic", key: "client", name: "claude-opus-5-5" };
+  const cases: [string, Record<string, unknown>, Record<string, unknown> | null, RegExp][] = [
+    ["a key sent and a quote on the desk's key", { modelKey: key }, { model: undefined }, /^You sent a model key and the quote runs on the desk's key\. Nothing was signed\.$/],
+    ["a quote on a key never sent", {}, { model }, /^The quote runs on your own model key, which you did not send\. Nothing was signed\.$/],
+    ["another model", { modelKey: key }, { model: { ...model, name: "claude-haiku-4-5" } }, /^The quote runs your key on claude-haiku-4-5, and the desk publishes claude-opus-5-5 as its model\. Nothing was signed\.$/],
+  ];
+  for (const [what, asked, served, message] of cases) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    if (served) desk.tamper.view = (v, q) => withPrivate(desk, v, q, served);
+    const error = await client.commissionRun({ ...runOf(signer.address), ...asked }, { maxPrice: "5" }).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, message);
+    assert.equal(signer.signed.length, 0, what);
+  }
+
+  const { client, signer } = setup();
+  const saved: string[] = [];
+  const { hire } = await client.commissionRun({ ...runOf(signer.address), modelKey: key }, { maxPrice: "5", onProgress: (p) => void saved.push(JSON.stringify(p.hire ?? null)) });
+  assert.ok(saved.length > 0);
+  for (const kept of [...saved, JSON.stringify(hire)]) assert.equal(kept.includes(key), false, "a hire to save holds no key");
+  assert.equal(hire.request.modelKey, undefined);
+});
+
 test("a seat quote whose own skills are not the ones asked for is refused before anything is signed", async () => {
   const hash = `0x${"ab".repeat(32)}`;
   for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {
@@ -448,12 +528,12 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     return { document, termsHash: keccak256(stringToBytes(document)) };
   };
   const at = Math.floor(Date.now() / 1000);
-  type Renewal = { client?: (signer: Address) => Address; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string>; seatDays?: number };
-  const renewal = async ({ client: holder, served = signed, ended = BigInt(at - 3_600), start, chain, caps, seatDays }: Renewal = {}) => {
+  type Renewal = { client?: (signer: Address) => Address; part?: unknown; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string>; seatDays?: number; keyed?: boolean };
+  const renewal = async ({ client: holder, part = signed, served = part, ended = BigInt(at - 3_600), start, chain, caps, seatDays, keyed = false }: Renewal = {}) => {
     const desk = fakeDesk();
     let signerAddress: Address = "0x0000000000000000000000000000000000000000";
     let reads = 0;
-    const before = month(signed);
+    const before = month(part);
     const transport = custom({
       request: async ({ method, params }: { method: string; params?: unknown }) => {
         if (method === "eth_chainId") return "0x122f";
@@ -476,18 +556,18 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     desk.tamper.intercept = (request) => {
       const url = new URL(request.url);
       if (url.pathname === "/v1/quotes" && request.method === "POST") proof = request.headers.get("x-wallet");
-      if (url.pathname === "/v1/seats/12") return Response.json({ periods: [{ taskId: "0f6b5b8e-0f4e-4a43-9d3c-2a4c6f5d7e10", engagementId: "7" }], caps: { model: "50000000", spend: "50000000", allSeats: null } });
+      if (url.pathname === "/v1/seats/12") return Response.json({ periods: [{ taskId: "0f6b5b8e-0f4e-4a43-9d3c-2a4c6f5d7e10", engagementId: "7" }], caps: { model: "50000000", spend: "50000000", allSeats: null }, ...(keyed ? { modelKey: { storedAt: at, checkedAt: at, waitsUntil: null, stopped: null } } : {}) });
       if (url.pathname === `/v1/terms/${before.termsHash}`) return new Response(before.document);
       if (url.pathname === `/v1/terms/${before.termsHash}/private`) return Response.json(served);
       return null;
     };
     const error = await client.takeSeat({ ...seatOf(signer.address), agentId: "12", ...(caps ? { caps } : {}) }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
     assert.equal(proof, signer.address, "the renewal quote was asked for with the holder's read proof");
-    return { error, reads, engagements: signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length };
+    return { error, reads, engagements: signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length, proofs: signer.signed.filter((s) => typeof (s as { message?: unknown }).message === "string").length };
   };
-  const refused = async (r: Renewal = {}) => {
+  const refused = async (r: Renewal = {}, check = "caps") => {
     const { error, engagements } = await renewal(r);
-    assert.ok(error instanceof CheckFailed && error.check === "caps", String(error));
+    assert.ok(error instanceof CheckFailed && error.check === check, String(error));
     assert.equal(engagements, 0, "no engagement was signed");
     return error.message;
   };
@@ -506,7 +586,14 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
 
   // This desk refuses the signature over terms the test rewrote; the client signed them, with nothing read from the chain.
   const named = await renewal({ caps: { model: "1", spend: "0.5" } });
-  assert.deepEqual([named.error instanceof CheckFailed, named.reads, named.engagements], [false, 0, 1], "a renewal that names both caps is held to them alone");
+  assert.deepEqual([named.error instanceof CheckFailed, named.engagements], [false, 1], "a renewal that names both caps is held to them alone");
+  assert.deepEqual([named.reads, named.proofs], [0, 1], "the seat's own view says it runs on the desk's key, so the month is not read, and that view went on the quote's proof");
+
+  // A seat on its own model key, renewed without asking to move: a quote on the desk's key is refused, caps named or not.
+  const ownKey = { ...signed, model: { provider: "anthropic", key: "client", name: "claude-opus-5-5" } };
+  const moved = "Your seat runs on your own model key, and this renewal quote moves it to the desk's key, which you did not ask for. Nothing was signed. Ask again with the seat's read proof to keep your key, or with modelKey set to null to move the seat to the desk's key.";
+  assert.equal(await refused({ part: ownKey, keyed: true, caps: { model: "1", spend: "0.5" } }, "request"), moved);
+  assert.equal(await refused({ part: ownKey }, "request"), moved);
 });
 
 test("a kept read proof the desk finds stale is signed again once, not sent again until it ages out", async () => {
@@ -532,6 +619,24 @@ test("a kept read proof the desk finds stale is signed again once, not sent agai
   assert.deepEqual([signer.signed.length, seen.length], [2, 4], "the stale one is signed again, and the read sent once more");
   stale = 2;
   await assert.rejects(client.seat.status("12"), (e: unknown) => e instanceof DeskRefusal && e.code === "stale", "a proof signed just now and still stale is the answer");
+});
+
+test("with `reads`, read proofs are signed by the reading wallet at its time, so a proof it already gave opens no prompt", async () => {
+  const desk = fakeDesk();
+  const account = privateKeyToAccount(generatePrivateKey());
+  const reader = recording(account);
+  const moment = Math.floor(Date.now() / 1000) - 100;
+  const { client, signer } = setup({ reads: { wallet: reader.wallet, now: () => moment } }, desk);
+  const headers: string[] = [];
+  desk.tamper.intercept = (request) => {
+    if (new URL(request.url).pathname !== "/v1/seats/12") return null;
+    headers.push(`${request.headers.get("x-wallet")}@${request.headers.get("x-wallet-at")}`);
+    return Response.json({ state: "active" });
+  };
+  await client.seat.status("12");
+  await client.seat.status("12");
+  assert.deepEqual([signer.signed.length, reader.signed.length], [0, 1], "the hiring wallet signed no read, and the reader one");
+  assert.deepEqual(headers, [`${account.address}@${moment}`, `${account.address}@${moment}`]);
 });
 
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {

@@ -59,7 +59,7 @@ function valuesFor(route: string, name: string, ids: Ids): string[] {
   if (name === "hash") return ids.terms;
   if (name === "taskId") return ids.tasks;
   if (name === "agentId") return ids.agents;
-  if (name === "n") return ["1", "2"];
+  if (name === "n" || name === "part") return ["1", "2"];
   // A parameter that takes one of a few words, such as the web app's pages for each product or seat tab: each of them.
   const words = new RegExp(`:${name}\\{([\\w|]+)\\}`).exec(route)?.[1];
   if (words) return words.split("|");

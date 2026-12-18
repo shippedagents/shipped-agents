@@ -359,6 +359,10 @@ function roomProblems(build: Build, config: Pick<DeskConfig, "workroom">): Error
 /** True when the build asks for a workroom: a job or a run with the workroom turned on. */
 export const roomy = (build: Pick<Build, "product" | "workroom">) => build.workroom && (build.product === "job" || build.product === "run");
 
+/** A job or run anyone with its link reads: it runs on the desk's model, since its terms would show a key of the client's. */
+export const openBuild = (build: Pick<Build, "product" | "workroom" | "job" | "run">) =>
+  !roomy(build) && (build.product === "job" ? build.job.visibility : build.product === "run" ? build.run.visibility : null) === "public";
+
 /**
  * What a workroom adds to the request: the workroom itself, the files and a job's checks, and the visibility the desk
  * requires of it, which is the parties only.
@@ -499,16 +503,17 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 }
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
-export function requestOf(build: Build, client: Address): QuoteInput {
+export function requestOf(build: Build, client: Address, config: Pick<DeskConfig, "hire"> = {}): QuoteInput {
   const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
-  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...roomOf(build), ...figure };
+  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills, config), ...roomOf(build), ...figure };
   if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   const caps = seatCapsOf(build);
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...(Object.keys(caps).length ? { caps } : {}), ...figure };
 }
 
 /** True when a saved quote was asked for exactly this build, by this wallet. The agent's figure is not a term. */
-export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined }) === JSON.stringify({ ...b, figure: undefined });
+/** Two requests for the same build: the agent's figure and a model key aside, which a saved hire never keeps. */
+export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined, modelKey: undefined }) === JSON.stringify({ ...b, figure: undefined, modelKey: undefined });
 
 /** A request's parts as the form holds them: equal shares stay an equal split, any other split is the client's own. */
 function partsOfRequest(raw: unknown): Pick<JobForm, "parts" | "split"> {

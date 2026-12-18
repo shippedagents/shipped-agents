@@ -1,12 +1,15 @@
-import { createHash } from "node:crypto";
-import Anthropic from "@anthropic-ai/sdk";
+import { createHash, randomUUID } from "node:crypto";
+import Anthropic, { type Middleware } from "@anthropic-ai/sdk";
 import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import type { Config } from "./config.ts";
+import { DEFAULT_MODEL, type Config } from "./config.ts";
+import { keysOut } from "./deskkey.ts";
+import { ANTHROPIC_API, ClientKeyError, ClientKeyWait, keyFailure, limitedOnClientKey } from "./modelkeys.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
 import { boundedUsageOf, contextOf, deliveryNanos, FRAMING, loopedPast, MIN_OUTPUT, nextInput, NOTES, Overrun, past, priceOf, promptBytes, requestBound, SEARCH_NANOS, STANDARD_REQUEST, textBytes, Unmetered, usageOf, workingNanos, worstUsage, type TurnUsage } from "./prices.ts";
+import { gated, modelGate, NotSent, rateLimits, watched, type ModelGate } from "./model-gate.ts";
 import { modelSettings } from "./model-settings.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
@@ -48,6 +51,8 @@ export interface ModelBudget {
 
 /** The longest wait between tries of a refused request, in seconds, and the longest `retry-after` the desk honours. */
 const MAX_BACKOFF = 60;
+/** The most one run waits in all for a client's key that Anthropic limits, in seconds. */
+const CLIENT_WAIT = 1_800;
 const MAX_RETRY_AFTER = 300;
 
 /**
@@ -118,6 +123,12 @@ export interface Run {
   wait?: (seconds: number, signal?: AbortSignal) => Promise<void>;
   /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
   asks?: { nudge: string; final: string };
+  /** The model this run asks and how much, in place of the desk's settings: a hire's part keeps what it was sized with. */
+  model?: Pick<ModelSettings, "model" | "effort" | "maxTokens" | "compactAt">;
+  /** Whose requests these are where the desk's runs wait for the model together: one hire's parts, or one seat's runs. */
+  lane?: string;
+  /** A part of a hire's, whose requests wait at the desk's gate however the desk is set now. */
+  part?: boolean;
 }
 
 /**
@@ -143,7 +154,10 @@ export interface Driver {
 
 /** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
 export interface MessagesApi {
-  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }) => { finalMessage: () => Promise<BetaMessage> };
+  /** `wait` says whose request it is and whether it delivers, for a desk whose runs wait for the model together. */
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean; part?: boolean }) => { finalMessage: () => Promise<BetaMessage> };
+  /** Why no request can go out now, such as a client's key that was removed. Asked before each turn is reserved or sent. */
+  blocked?: () => Error | null;
 }
 
 export interface ModelSettings {
@@ -166,6 +180,8 @@ const COMPACTION = `Summarise the work so far so it can continue without the ear
  * those drop the affected blocks and go on rather than failing the run.
  */
 export const BETAS = ["server-side-fallback-2026-07-01", "compact-2026-01-12", "thinking-binding-controls-2026-08-01"];
+/** The betas of a request under a model allowance, which uses no server-side feature. */
+const BOUNDED_BETAS = ["thinking-binding-controls-2026-08-01"];
 
 /** Turns the model gets to deliver after it is told to. */
 const FINAL_TURNS = 2;
@@ -232,14 +248,20 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   unreadable: "The run stopped because the desk could not read its own record of what the run had used.",
 };
 
+/** What the record says where the desk held a run, whatever it waited for: the reason is the operator's. */
+const PAUSED = "The desk paused this run here.";
+
 let calls = 0;
 
 /**
  * Every tool call and result is written to the transcript before the model sees the result. A refused call comes back
- * as an error the model can read; the refusal itself is the policy working, so it is not retried.
+ * as an error the model can read; the refusal itself is the policy working, so it is not retried. A call that needs one
+ * of the desk's own model calls while no key can pay for it has no result yet: it goes up, and is made again, under the
+ * same entry in the record, when the run goes on.
  */
 export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcript, id = `call-${++calls}`): Promise<{ ok: boolean; output: unknown }> {
-  transcript.add({ type: "tool_call", id, name: spec.name, input });
+  const entry = transcript.lines().findLast((l) => (l.type === "tool_call" || l.type === "tool_result") && l.id === id);
+  if (entry?.type !== "tool_call") transcript.add({ type: "tool_call", id, name: spec.name, input });
   const parsed = spec.input.safeParse(input);
   let result: { ok: boolean; output: unknown };
   if (!parsed.success) result = { ok: false, output: { error: "bad_input", detail: `${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}. Fix the input and call again.` } };
@@ -247,6 +269,7 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
     try {
       result = { ok: true, output: await spec.run(parsed.data as never, { id }) };
     } catch (error) {
+      if (keysOut(error)) throw error;
       const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
       const data = (error as { data?: unknown }).data;
       result = { ok: false, output: { error: code, detail: (error as Error).message.slice(0, 600), ...(data && typeof data === "object" ? data : {}) } };
@@ -294,7 +317,7 @@ function boundedRequest(frozen: FrozenRequest, messages: BetaMessageParam[], set
     output_config: { effort: settings.effort },
     cache_control: { type: "ephemeral" },
     ...STANDARD_REQUEST,
-    betas: ["thinking-binding-controls-2026-08-01"],
+    betas: BOUNDED_BETAS,
   };
 }
 
@@ -394,29 +417,47 @@ const textOf = (content: string | readonly { text: string }[]) => (typeof conten
 export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   return {
     async run(run) {
+      if (run.model) return loopDriver(api, { ...settings, ...run.model }).run({ ...run, model: undefined });
       try {
         const outcome = await loop(run);
         run.transcript.add({ type: "end", stop: outcome.stop, detail: outcome.refusal ? `${ENDINGS.refusal} Category: ${outcome.refusal}.` : ENDINGS[outcome.stop] });
         return outcome;
       } catch (error) {
+        // The record is the client's and can be public, so a wait for the desk's own model key is said as a pause, once.
+        if (keysOut(error) || error instanceof ClientKeyWait) {
+          const last = run.transcript.lines().at(-1);
+          if (last?.type !== "end" || last.stop !== "paused") run.transcript.add({ type: "end", stop: "paused", detail: PAUSED });
+          throw error;
+        }
         run.transcript.add({ type: "end", stop: "error", detail: `The run stopped on an error: ${(error as Error).message.slice(0, 300)}` });
         throw error;
       }
     },
 
     async summarize(instructions, text) {
-      const message = await api
-        .stream({
-          model: settings.model,
-          max_tokens: 8_000,
-          system: instructions,
-          messages: [{ role: "user", content: text }],
-          thinking: { type: "adaptive" },
-          output_config: { effort: "low" },
-          betas: ["server-side-fallback-2026-07-01"],
-          fallbacks: "default",
-        })
-        .finalMessage();
+      const ask = async (tries = 0): Promise<BetaMessage> => {
+        try {
+          return await api
+            .stream({
+              model: settings.model,
+              max_tokens: 8_000,
+              system: instructions,
+              messages: [{ role: "user", content: text }],
+              thinking: { type: "adaptive" },
+              output_config: { effort: "low" },
+              betas: ["server-side-fallback-2026-07-01"],
+              fallbacks: "default",
+            })
+            .finalMessage();
+        } catch (error) {
+          // A seat's notes are folded as its run ends, so a busy key gets one short wait, never a worker's time.
+          const wait = limitedOnClientKey(error) && tries === 0 ? busyWait(error, tries) : null;
+          if (wait === null || wait > 10) throw error;
+          await pauseFor(wait);
+          return ask(tries + 1);
+        }
+      };
+      const message = await ask();
       if (message.stop_reason === "refusal") throw new Error("The model declined to summarise.");
       return message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
     },
@@ -494,6 +535,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (final() && state.finalTurns >= FINAL_TURNS) return { text: "", stop: "budget", refusal: null };
       if (final()) state.finalTurns++;
 
+      const blocked = api.blocked?.();
+      if (blocked) throw blocked;
       const params = request();
       let settle: ReturnType<ModelBudget["reserve"]> = null;
       let bound: (TurnUsage & { holdNanos: number }) | null = null;
@@ -544,13 +587,14 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const signals = [run.signal, limits ? AbortSignal.timeout(Math.max(1, limits.cutoff - at) * 1000) : undefined].filter((s): s is AbortSignal => s !== undefined);
       const signal = signals.length ? AbortSignal.any(signals) : undefined;
       // Under an allowance the SDK does not retry, so every try is held and metered here: a request the service refused
-      // for load is released, waited out and held again, until the run's cutoff.
+      // for load is released, waited out and held again, until the run's cutoff. One on a client's key is waited out off
+      // the worker (`waitOnKey`), so a client's limits never keep the desk's other work from starting.
       const send = async (): Promise<BetaMessage | "allowance"> => {
         for (let tries = 0; ; tries++) {
           try {
-            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }).finalMessage();
+            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }, { lane: run.lane, delivers: final(), part: run.part }).finalMessage();
           } catch (error) {
-            const wait = budget && settle?.release ? busyWait(error, tries) : null;
+            const wait = budget && settle?.release && !limitedOnClientKey(error) ? busyWait(error, tries) : null;
             if (wait === null || run.signal?.aborted || (limits && now() + wait >= limits.cutoff)) throw error;
             settle!.release!();
             settle = null;
@@ -568,9 +612,22 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         if (sent === "allowance") return { text: "", stop: "allowance", refusal: null };
         message = sent;
         parseFailures = 0;
+        if (state.limited) state.limited.tries = 0;
       } catch (error) {
+        // A request that stopped waiting its turn at the gate was never sent, so nothing is held for it.
+        if (error instanceof NotSent) settle?.release?.();
+        heldForKeys(error, settle);
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
+        if (limitedOnClientKey(error)) {
+          settle?.release?.();
+          throw waitOnKey(error);
+        }
         if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
+        // The client's key is gone or refused: the request was never answered, and trying again on it cannot help.
+        if (error instanceof ClientKeyError) {
+          settle?.release?.();
+          throw error;
+        }
         if (budget && settle?.release && busyWait(error, 0) !== null) {
           // Refused for load until too little time was left for another try: the request never started.
           settle?.release?.();
@@ -771,6 +828,20 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
      * Runs, or after a restart finishes, the tool calls of the last assistant turn, then appends their results.
      * True when the task was delivered in this round.
      */
+    /**
+     * A refusal for load on the client's key: how long the run waits for it, off its worker, kept on the last checkpoint
+     * so the turn starts again as it was. Once the waits come to CLIENT_WAIT in all, or would pass the cutoff, it stops.
+     */
+    function waitOnKey(error: unknown): ClientKeyWait | ClientKeyError {
+      const { tries, waited } = state.limited ?? { tries: 0, waited: 0 };
+      const wait = busyWait(error, tries);
+      if (wait === null || waited + wait > CLIENT_WAIT || (limits && now() + wait >= limits.cutoff)) return new ClientKeyError("limited");
+      const saved = run.checkpoint?.load();
+      if (saved) run.checkpoint!.save({ ...saved, limited: { tries: tries + 1, waited: waited + wait } });
+      run.log?.(`Anthropic is limiting the client's model key (${(error as InstanceType<typeof Anthropic.APIError>).status}). Trying again in ${Math.ceil(wait)} s.`, "warn");
+      return new ClientKeyWait(wait);
+    }
+
     async function finishRound(): Promise<boolean> {
       const last = state.messages.at(-1);
       if (!last || last.role !== "assistant") return false;
@@ -787,7 +858,16 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         } else if (!state.results[use.id]) {
           state.started.push(use.id);
           save();
-          state.results[use.id] = await execute(use, room);
+          try {
+            state.results[use.id] = await execute(use, room);
+          } catch (error) {
+            // Held for a desk key: not done and not lost, so the run starts with this call when it goes on.
+            if (keysOut(error)) {
+              state.started = state.started.filter((id) => id !== use.id);
+              save();
+            }
+            throw error;
+          }
           save();
         }
         left -= textBytes(state.results[use.id]!.content);
@@ -877,13 +957,121 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   }
 }
 
-/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
-export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2 })) => client.beta.messages as unknown as MessagesApi;
-
-export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
-  const { maxTokens, compactAt, meter } = modelSettings(config.env);
-  return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
+/**
+ * The gate the desk's requests to the model wait at, one for the desk, whichever of its keys a request goes out on:
+ * every request on a desk that works a hire's parts at once, and elsewhere only those of a part, of a hire quoted before
+ * the desk stopped working them so. Any other request goes straight to the model.
+ */
+const gates = new WeakMap<Config, ModelGate>();
+export function gateOf(config: Config): ModelGate {
+  const gate = gates.get(config) ?? modelGate(rateLimits(config.env));
+  gates.set(config, gate);
+  return gate;
 }
+
+/**
+ * The desk's model keys are out of credit (src/deskkey.ts): the request was never answered or charged, so its hold is
+ * freed and the run stops here, to wait for a key rather than end as failed.
+ */
+function heldForKeys(error: unknown, settle: ReturnType<ModelBudget["reserve"]>) {
+  if (!keysOut(error)) return;
+  settle?.release?.();
+  throw error;
+}
+
+/** The desk's Messages API behind its gate. A client made elsewhere, such as one on the desk's keys, sends through `watched`. */
+function messagesOf(config: Config, maxRetries: number, given?: Anthropic): MessagesApi {
+  const gate = gateOf(config);
+  const client = given ?? new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries, fetch: watched(gate) });
+  return gated(client.beta.messages as unknown as MessagesApi, gate, { all: Boolean(config.hire?.subagents) });
+}
+
+/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
+export const claudeMessages = (config: Config, client?: Anthropic) => messagesOf(config, 2, client);
+
+export function claudeDriver(config: Config, client?: Anthropic): Driver {
+  const { maxTokens, compactAt, meter } = modelSettings(config.env);
+  return loopDriver(messagesOf(config, 4, client), { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
+}
+
+/**
+ * Anthropic's API on a client's key. The SDK tries a dropped connection or a server error again by itself, and leaves a
+ * refusal for load (429 or 529) to the caller, which waits it out once for each answer: retried in both places, one busy
+ * answer would become five requests on the client's key.
+ */
+export const clientKeyApi = (apiKey: string, fetch?: typeof globalThis.fetch): MessagesApi =>
+  new Anthropic({ apiKey, baseURL: ANTHROPIC_API, maxRetries: 4, middleware: [loadOnce], ...(fetch ? { fetch } : {}) }).beta.messages as unknown as MessagesApi;
+
+/** Marks a refusal for load as one the SDK must not try again, whatever Anthropic's own `x-should-retry` says. */
+const loadOnce: Middleware = async (request, next) => {
+  const response = await next(request);
+  if (response.status !== 429 && response.status !== 529) return response;
+  const headers = new Headers(response.headers);
+  headers.set("x-should-retry", "false");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+};
+
+/**
+ * The Messages API on a client's own key. The key is read for every request, so a key the client replaces is used from
+ * the next request and a key it removes stops the run before it. Each key gets an SDK client made as the desk's own
+ * is, pinned to Anthropic's API: requests go out with the SDK's own user agent and headers, naming no other client.
+ * An error that comes back holds no form of the key, and one the key's organization caused is a ClientKeyError.
+ */
+export function keyedMessages(key: () => string | null, make: (apiKey: string) => MessagesApi = (apiKey) => clientKeyApi(apiKey)): MessagesApi {
+  let current: { key: string; api: MessagesApi } | null = null;
+  const removed = () => new ClientKeyError("removed");
+  return {
+    blocked: () => (key() === null ? removed() : null),
+    stream(params, options) {
+      const value = key();
+      if (value === null) throw removed();
+      if (current?.key !== value) current = { key: value, api: make(value) };
+      const api = current.api;
+      const fail = (error: unknown): never => {
+        throw keyFailure(error, value);
+      };
+      let stream: ReturnType<MessagesApi["stream"]>;
+      try {
+        stream = api.stream(params, options);
+      } catch (error) {
+        return fail(error);
+      }
+      return { finalMessage: () => stream.finalMessage().catch(fail) };
+    },
+  };
+}
+
+/**
+ * What a client's key is checked against before a hire runs on it: a token count, which costs nothing, of an agent's
+ * turn as this loop sends one. Under a task's model cap that is the desk's tools and bound thinking alone; without one
+ * it has the server tools, compaction and their betas too.
+ */
+export const agentPreflight = (config: Pick<Config, "model" | "taskCostNanos" | "env">) => (model: string) => ({
+  model,
+  system: [{ type: "text", text: "." }],
+  messages: [{ role: "user", content: "." }],
+  tools: toolsFor([{ name: "deliver", description: "Deliver the work.", input: z.object({ summary: z.string() }), run: async () => null }], config.taskCostNanos === null),
+  thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+  output_config: { effort: config.model.effort },
+  ...(config.taskCostNanos === null
+    ? { context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: modelSettings(config.env).compactAt }, instructions: COMPACTION }] }, betas: BETAS }
+    : { betas: BOUNDED_BETAS }),
+});
+
+/** The agent loop on a client's own key, with the desk's settings and the model the hire's terms name. */
+export function clientKeyDriver(config: Config, key: () => string | null, model: string, make?: (apiKey: string) => MessagesApi): Driver {
+  const { maxTokens, compactAt, meter } = modelSettings(config.env);
+  return loopDriver(keyedMessages(key, make), { model, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
+}
+
+/**
+ * A script standing in for the model on a client's key, as a development desk runs one: the key is never sent anywhere,
+ * and a removed key stops the run as it would on the model.
+ */
+export const keyGated = (driver: Driver, key: () => string | null): Driver => ({
+  run: (run) => (key() === null ? Promise.reject(new ClientKeyError("removed")) : driver.run(run)),
+  summarize: driver.summarize,
+});
 
 /** As much of what the model read as `http_request` returns of a body. Past it the record keeps the length and hash. */
 export const READ_KEPT = 100_000;
@@ -942,9 +1130,11 @@ export interface Step {
 
 /**
  * Plays a fixed list of tool calls as the model, one call a turn, through the same loop the model runs in: the same
- * gate, checkpoints, budgets and resume. Used in tests and rehearsals.
+ * gate, checkpoints, budgets and resume. It answers as `model`, the desk's, so a desk with model budgets prices and
+ * holds its requests as it would the model's; a request reads and writes nothing, so it costs nothing. Used in tests and
+ * rehearsals.
  */
-export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), final = "Done."): Driver {
+export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), { model = DEFAULT_MODEL, final = "Done." }: { model?: string; final?: string } = {}): Driver {
   const api: MessagesApi = {
     stream(params) {
       const first = params.messages[0];
@@ -952,10 +1142,10 @@ export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), fi
       const steps = typeof script === "function" ? script(prompt) : script;
       const turn = params.messages.filter((m) => m.role === "assistant").length;
       const step = steps[turn];
-      const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
-      const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: "scripted", content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
+      const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}_${randomUUID().slice(0, 8)}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
+      const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: params.model, content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
       return { finalMessage: async () => message };
     },
   };
-  return { run: loopDriver(api, { model: "scripted", effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
+  return { run: loopDriver(api, { model, effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
 }

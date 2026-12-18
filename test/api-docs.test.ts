@@ -23,7 +23,7 @@ test("a team quote advertises new seats and the per-seat and wallet caps", () =>
   type Schema = { properties: Record<string, Schema>; const?: string; maximum?: number; minimum?: number };
   const operation = doc.paths["/v1/bundles"]!.post as { requestBody: { content: { "application/json": { schema: Schema } } } };
   const { seats, request } = operation.requestBody.content["application/json"].schema.properties;
-  assert.deepEqual([seats!.minimum, seats!.maximum], [2, 25]);
+  assert.deepEqual([seats!.minimum, seats!.maximum], [2, 100]);
   const fields = request!.properties;
   assert.equal(fields.product!.const, "seat");
   assert.ok(!("agentId" in fields) && !("agent" in fields));

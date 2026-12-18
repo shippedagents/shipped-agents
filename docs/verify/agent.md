@@ -81,6 +81,12 @@ to, the provider, the agent's owner and wallet, its `tokenURI`, and the runtime 
 as failed, not checked and passed, then every engagement on the registry with its client and period, any warnings, and
 one verdict line.
 
+The registry lists a team of seats hired with one signature under the first seat's agent alone; every seat's page on the
+[public record](public-record.md#agent-pages) lists it. The first agent stays engaged on chain until the team's month
+ends, or until the team's last seat is ended, even when its own seat ended earlier or was refunded before it started. It
+can work for a new client in that time, and `verify agent` then shows both engagements as active. The agent's page shows
+when its seat in the team ended and who holds it now.
+
 ## What it reads
 
 1. The Identity Registry, which the Engagement Registry names (`getIdentityRegistry`): the agent's `ownerOf`,
