@@ -8,7 +8,7 @@ import { getAddress, type Address, type LocalAccount, type PublicClient, type Tr
 import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
-import { attention, type Attention } from "./alerts.ts";
+import { attention, poolFunding, type Attention } from "./alerts.ts";
 import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
 import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
@@ -178,6 +178,17 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedW
   };
 }
 
+/**
+ * What /ready says needs a person, by kind only: what each one is about is for operators, at GET /v1/ops/alerts. The
+ * desk's credit is for them alone, and so is the pool's funding while an agent can take a hire at the least job price:
+ * the desk takes work then, and the alert still names the wallets to fund.
+ */
+export function attentionOf(listed: { alerts: readonly { kind: string; key: string }[]; checkedAt: number | null }, hiring: boolean) {
+  const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind) && !(hiring && poolFunding(a)));
+  if (listed.checkedAt === null) return { ok: true, detail: "Not checked yet." };
+  return open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+}
+
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
 export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
   if (config.dev) return null;
@@ -269,7 +280,7 @@ export async function boot(config: Config, options: BootOptions) {
       })
     : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
-  const boardAuto = openBoardAuto({ config, enclave, pool, store, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const boardAuto = openBoardAuto({ config, enclave, pool, store, books, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
@@ -371,11 +382,7 @@ export async function boot(config: Config, options: BootOptions) {
       run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
-    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts. The desk's credit is for them alone.
-    const listed = alerts.list();
-    const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind));
-    const checkedAt = listed.checkedAt;
-    checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+    checks.attention = attentionOf(alerts.list(), desk.capacity().agents > 0);
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }
 
@@ -409,7 +416,7 @@ export async function boot(config: Config, options: BootOptions) {
   const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });

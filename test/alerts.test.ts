@@ -4,10 +4,11 @@ import { createHmac } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attention, dropWaitingEvents, type Alert } from "../src/alerts.ts";
+import { attention, dropWaitingEvents, poolFunding, type Alert } from "../src/alerts.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import type { Need } from "../src/funding.ts";
 import { logger } from "../src/log.ts";
+import { attentionOf } from "../src/server.ts";
 import type { PaymentRow } from "../src/settlement.ts";
 import { openStore } from "../src/store.ts";
 
@@ -306,4 +307,22 @@ test("with the webhook down, wallets short of money never push out an alert abou
   const kept = sent.map((s) => (JSON.parse(s.body) as { alert: Alert }).alert);
   assert.equal(kept[0]!.key, "payment:p1", "the stuck refund is still the first one sent");
   assert.deepEqual(["movement_stuck", "funding", "mail_paused"].map((kind) => kept.filter((a) => a.kind === kind).length), [1, 100, 100], "each sort keeps its own newest");
+});
+
+test("/ready leaves the pool's funding out of what needs a person while an agent can take a hire, and nothing else", async () => {
+  const { alerts, state } = setup();
+  const desk: Need = { ...ETH, address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", why: "desk: opens engagements", floor: "100000000000000", units: "100000000000000" };
+  const pool: Need = { ...seatNeed(200), agent: "pool" };
+  state.needs = [pool];
+  assert.deepEqual(attentionOf(alerts.list(), true), { ok: true, detail: "Not checked yet." });
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.key, poolFunding(a)]), [["funding:Robinhood Chain:ETH:pool", true]]);
+  assert.deepEqual(attentionOf(alerts.list(), true), { ok: true, detail: "Nothing needs a person." }, "an agent can take a hire, so the desk takes work");
+  assert.deepEqual(attentionOf(alerts.list(), false), { ok: false, detail: "Needs a person: funding." }, "no agent can take one");
+  state.needs = [pool, desk, seatNeed(1)];
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.filter(poolFunding).map((a) => a.key), ["funding:Robinhood Chain:ETH:pool"], "the desk's and the seats' are not the pool's");
+  assert.deepEqual(attentionOf(alerts.list(), true), { ok: false, detail: "Needs a person: funding." }, "the desk's own gas and the seats' still need a person");
+  assert.deepEqual(attentionOf({ checkedAt: 1, alerts: [{ kind: "model_key_moved", key: "model:1" }, { kind: "paused", key: "paused" }] }, true),
+    { ok: false, detail: "Needs a person: paused." }, "the model credit stays the operators' alone");
 });

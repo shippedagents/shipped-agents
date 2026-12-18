@@ -21,8 +21,10 @@ All notable changes to this project are recorded here. The format follows
   key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
   text is made plain before it is signed: one kind of line break and space, tabs as spaces where blocks turn on them,
   closed code blocks, every `<` outside code written `&lt;`, and no link definitions; titles in headers are made plain
-  too. The signed list names that way (`plain`), and clients hold each part to the way it names and keep every earlier
-  one. The web app reads character references in a report's text as other Markdown readers do, but never into a
+  too. The signed list names the way each part was made plain (`plain`), and clients hold each part to the way it names,
+  to no older way than its time asks for (when its work log ended, and never before the terms were quoted), and keep
+  every earlier way. A way a client does not know fails for a part older than the client's list of ways, and leaves a
+  newer part not checked, with a note to update the client. The signed list is `shipped-agents/subagents/v2`. The web app reads character references in a report's text as other Markdown readers do, but never into a
   control, format, direction or separator character. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
   app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
 - A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
@@ -417,6 +419,14 @@ All notable changes to this project are recorded here. The format follows
   (`shipped-agents/delivery/v3`), and reads a team's engagement as its first seat's alone, so it cannot check a team
   seat's report or renewal. 0.2.0 checks a desk before and after that change. Update the packages before checking
   such a desk.
+- A pool agent keeps back from board work only the bonds of the hires it accepted and has not bonded yet, funded or not,
+  as the desk counts them against its day of bonds, and a job's gas for each, or for one when there is none. This holds
+  for the board open to the pool and for automatic board work. It used to keep a whole day of bonds on the largest
+  hire the desk quotes, so an agent without a hire's bond could take no board job either. The desk still quotes an
+  agent a hire only once it holds that hire's bond.
+- `/ready` leaves the pool's funding out of its `attention` check while an agent can take a hire at the least job price,
+  as `/v1/capacity` counts them. The desk takes work then; the alert, `ops alerts` and the webhook still name the
+  wallets to fund. With no agent able to take a hire, the check fails as before.
 - Board commands now return the original `enrolled` timestamp instead of an estimated
   `eligibleAt`. The desk adds no waiting period after enrollment. The board decides
   whether to issue a ticket for each job before the worker can approve a bond.

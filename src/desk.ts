@@ -10,6 +10,7 @@ import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
+import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
@@ -656,9 +657,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function owed(agentId: string) {
-    return store.tasks.forAgent(agentId)
-      .filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t))
-      .map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
+    return fundedUnbonded(store, books, agentId).map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
   }
 
   /**
@@ -700,18 +699,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The bond a job's agent posts, as its ledger authorizes it. */
   const bondAuth = (agentId: string, bond: bigint, task?: Pick<TaskRow, "id" | "client">) => ({ kind: "bond" as const, agentId, scope: task ? `task:${task.id}` : "quote", client: task ? getAddress(task.client) : null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
 
-  /** Whether the agent's bond is in the task's job, as its ledger records it. */
-  const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
-
   /**
    * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
    * agent's day of bonds from its accept, so two accepts cannot share one day's room.
    */
-  const promised = (agentId: string) =>
-    store.tasks
-      .forAgent(agentId)
-      .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
-      .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+  const promised = (agentId: string) => promisedJobs(store, books, agentId).reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
   function jobBlocked(row: AgentRow, price: bigint): number | null | undefined {
@@ -748,10 +740,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
 
   /**
-   * How many agents can take a job hire of `price` now: each free for a job, its bond within its rolling day of bonds
+   * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds
    * and its wallet holding the bond and the gas, as a quote checks the one it picks. `of` is how many agents take jobs.
    */
-  function capacity(price: bigint) {
+  function capacity(price: bigint = leastJob) {
     const all = jobAgents();
     const ready = all.filter((row) => jobBlocked(row, price) === undefined);
     return { agents: ready.length, of: all.length, ids: ready.map((row) => row.agent_id) };
@@ -780,7 +772,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
-  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
+  const fundedWaiting = (agentId: string) => fundedUnbonded(store, books, agentId).length > 0;
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
