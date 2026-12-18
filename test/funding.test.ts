@@ -220,21 +220,23 @@ function deskJobs() {
   return { job, posted, store, books };
 }
 
-test("a pool agent keeps back from board work only the bonds of its desk jobs that clients funded and that wait for them", () => {
+test("a pool agent keeps back from board work the bonds of every hire it accepted and has not bonded, funded or not", () => {
   const { job, posted, store, books } = deskJobs();
-  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 0n, bonds: 0n }, "no desk job waits, so the board needs only its own bond");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 0n, bonds: 0n }, "no hire is accepted, so the board needs only its own bond");
   job("funded", 10_000_000n);
-  job("pending", 5_000_000n);
   job("unfunded", 7_000_000n, { funded_at: null });
+  job("opening", 3_000_000n, { state: "opening", funded_at: null });
+  job("pending", 5_000_000n);
+  job("failed", 2_000_000n);
   job("working", 9_000_000n, { state: "working" });
   job("ended", 8_000_000n, { job_ended_at: 1_800_000_100 });
   job("other", 6_000_000n, { agent_id: "2" });
   job("run", 4_000_000n, { product: "run" });
   posted.set("pending", "pending");
-  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 15_000_000n, bonds: 2n }, "a bond still on its way to the job stays held");
-  assert.deepEqual(fundedUnbonded(store, books, "1").map((t) => t.id), ["funded", "pending"]);
-  posted.set("pending", "settled");
-  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 10_000_000n, bonds: 1n }, "a bond in its job is no longer held back");
-  posted.set("funded", "failed");
-  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 10_000_000n, bonds: 1n }, "a failed bond is still owed");
+  posted.set("failed", "failed");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 22_000_000n, bonds: 4n },
+    "a hire within its fund-by, or funded before the worker saw it, is held as one seen funded; a failed bond is still owed");
+  posted.set("funded", "settled");
+  assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 12_000_000n, bonds: 3n }, "a bond in its job, or on its way there, is no longer held back");
+  assert.deepEqual(fundedUnbonded(store, books, "1").map((t) => t.id), ["pending", "failed"], "the desk's own funded-and-waiting count is unchanged");
 });

@@ -708,9 +708,9 @@ It needs a measured TDX desk on Robinhood Chain with a model key. Every job is r
 hosts: `SA_RPC_URL` with two or more, or the public endpoints when it is unset. With only one host the desk still
 starts, takes no board job and raises `board_stopped`. `SA_BOARD_AUTO` and `SA_REPORT_BOARD` cannot be set together,
 since both would send board transactions from the same pool wallets. Board work runs beside desk work on the same pool
-agents, and a board bond is posted only from what an agent holds above its desk reserve: the bonds of its desk jobs that
-their clients funded and that wait for them, with a job's gas each. An agent without a hire's bond still takes board
-jobs, since the desk quotes it a hire only once it holds that bond. An agent never uses a board
+agents, and a board bond is posted only from what an agent holds above its desk reserve: the bonds of the hires it
+accepted and has not bonded yet, funded or not, and a job's gas for each of them, or for one when there is none. An
+agent without a hire's bond still takes board jobs, since the desk quotes it a hire only once it holds that bond. An agent never uses a board
 allowance its own job did not set: it holds that job for you instead.
 
 Once a job is taken, the setting stays until the job is paid, given up or closed. The desk refuses to start without

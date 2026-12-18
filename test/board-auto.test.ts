@@ -1538,7 +1538,7 @@ test("operator: routes and commands, and an agent with board work keeps its wall
   assert.equal(sent.length, 11);
 });
 
-test("each agent's wallet keeps back from board work only the bonds of its own funded desk jobs, read at each check", () => {
+test("each agent's wallet keeps back from board work only the bonds of its own accepted hires, read at each check", () => {
   const crew = seats(2).map(({ agentId, wallet, name }) => ({ agentId, wallet, name }));
   const s = autoSettings(JSON.stringify({ origin, site, title, agents: crew }));
   const tasks: Record<string, unknown>[] = [];
@@ -1551,8 +1551,8 @@ test("each agent's wallet keeps back from board work only the bonds of its own f
   const floor = agentFloors(s, store, books);
   const [first, second] = [floor(crew[0]!.wallet), floor(crew[1]!.wallet.toLowerCase() as Address)];
   assert.deepEqual(first(), { bondFloor: 0n, bonds: 0n }, "with no desk job waiting, a board job needs only its own bond");
-  tasks.push({ id: "a", quote_id: "q-a", agent_id: String(crew[0]!.agentId), product: "job", state: "awaiting_funds", funded_at: 1, job_ended_at: null, bond: "10000000" });
-  assert.deepEqual(first(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire its client funded keeps its bond from the board");
+  tasks.push({ id: "a", quote_id: "q-a", agent_id: String(crew[0]!.agentId), product: "job", state: "awaiting_funds", funded_at: null, job_ended_at: null, bond: "10000000" });
+  assert.deepEqual(first(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire accepted and still within its fund-by keeps its bond from the board");
   assert.deepEqual(second(), { bondFloor: 0n, bonds: 0n }, "and only on its own agent's wallet");
   bonded.add("a");
   assert.deepEqual(first(), { bondFloor: 0n, bonds: 0n });

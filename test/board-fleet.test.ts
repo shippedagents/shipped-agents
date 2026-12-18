@@ -202,15 +202,15 @@ test("new agents sign in once each, under the next free name, while the desk tak
     "names survive a restart");
 });
 
-test("each agent's board checks keep back only the bonds of its own funded desk jobs, read at each check", async (t) => {
+test("each agent's board checks keep back only the bonds of its own accepted hires, read at each check", async (t) => {
   const { open, desk, floors } = setup(t);
   const board = open();
   await board.run({ action: "enroll", agentId: "8" });
   await board.run({ action: "enroll", agentId: "9" });
   const [eight, nine] = [floors.get(8)!, floors.get(9)!];
   assert.deepEqual(eight(), { bondFloor: 0n, bonds: 0n }, "with no desk job waiting, a board job needs only its own bond");
-  desk.tasks.push({ id: "a", quote_id: "q-a", agent_id: "8", product: "job", state: "awaiting_funds", funded_at: 1, job_ended_at: null, bond: "10000000" });
-  assert.deepEqual(eight(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire its client funded keeps its bond from the board");
+  desk.tasks.push({ id: "a", quote_id: "q-a", agent_id: "8", product: "job", state: "awaiting_funds", funded_at: null, job_ended_at: null, bond: "10000000" });
+  assert.deepEqual(eight(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire accepted and still within its fund-by keeps its bond from the board");
   assert.deepEqual(nine(), { bondFloor: 0n, bonds: 0n }, "and only on its own agent");
   desk.bonded.add("a");
   assert.deepEqual(eight(), { bondFloor: 0n, bonds: 0n }, "once the bond is in the job, nothing more is held back");

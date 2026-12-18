@@ -74,14 +74,23 @@ export const fundedUnbonded = (store: Pick<Store, "tasks">, books: Books, agentI
     && !books(agentId).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status === "settled"));
 
 /**
- * What a pool agent keeps back from board work: the bonds its funded desk jobs wait for, and a job's gas for each. A
- * board bond then never takes a bond a client's funded hire is owed, and an agent without a hire's bond can still work
- * the board: the desk quotes it a hire only once it holds that bond.
+ * The agent's desk jobs that clients accepted and whose bond is neither posted nor on its way, funded or not: what the
+ * desk counts against the agent's day of bonds from each accept. A hire still within its fund-by, and one funded before
+ * the worker has seen it, are among them.
+ */
+export const promisedJobs = (store: Pick<Store, "tasks">, books: Books, agentId: string) =>
+  store.tasks.forAgent(agentId).filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null
+    && !books(agentId).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"));
+
+/**
+ * What a pool agent keeps back from board work: the bonds of the hires it accepted and has not bonded yet, and a job's
+ * gas for each. A board bond then never takes a bond a client was quoted, and an agent without a hire's bond can still
+ * work the board: the desk quotes it a hire only once it holds that bond.
  */
 export function deskReserve(store: Pick<Store, "tasks" | "quotes">, books: Books, agentId: string) {
-  const waiting = fundedUnbonded(store, books, agentId);
-  const bondFloor = waiting.reduce((sum, t) => sum + BigInt(termsOfRow(store.quotes.get(t.quote_id)!).review?.workerBond ?? 0), 0n);
-  return { bondFloor, bonds: BigInt(waiting.length) };
+  const promised = promisedJobs(store, books, agentId);
+  const bondFloor = promised.reduce((sum, t) => sum + BigInt(termsOfRow(store.quotes.get(t.quote_id)!).review?.workerBond ?? 0), 0n);
+  return { bondFloor, bonds: BigInt(promised.length) };
 }
 
 // On a one-bond desk without purchases, a live job can already hold the entire daily allowance.

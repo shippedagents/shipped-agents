@@ -118,20 +118,22 @@ test("the bond and transaction reserve must be additional to desk funds and allo
   await assert.rejects(chain.funded(), /allowance/);
 });
 
-test("a reserve read at each check holds back what the desk owes at that moment, and only that", async () => {
+test("a reserve read at each check holds back what the desk owes at that moment, and never less than one job's gas", async () => {
   let reserve = { bondFloor: 0n, bonds: 0n };
   const { values, chain } = fixture(() => reserve);
   values.fee = 25_000_000n;
   values.balanceOf = bond;
   values.gas = MIN_GAS + BigInt(terms.gasWei);
-  await chain.funded();
-  reserve = { bondFloor: 1n, bonds: 0n };
-  await assert.rejects(chain.funded(), /reserves/, "a funded desk job now waits for its bond");
-  values.balanceOf = bond + 1n;
+  await assert.rejects(chain.funded(), /reserves/, "with no hire owed, one job's gas still stays for the next");
+  values.gas = 3_246_200n * values.fee + BigInt(terms.gasWei);
   await chain.funded();
   reserve = { bondFloor: 1n, bonds: 1n };
-  await assert.rejects(chain.funded(), /reserves/, "and for its gas");
-  values.gas = 3_246_200n * values.fee + BigInt(terms.gasWei);
+  await assert.rejects(chain.funded(), /reserves/, "an accepted hire now waits for its bond");
+  values.balanceOf = bond + 1n;
+  await chain.funded();
+  reserve = { bondFloor: 1n, bonds: 2n };
+  await assert.rejects(chain.funded(), /reserves/, "and two hires for two jobs' gas");
+  values.gas = 2n * 3_246_200n * values.fee + BigInt(terms.gasWei);
   await chain.funded();
 });
 

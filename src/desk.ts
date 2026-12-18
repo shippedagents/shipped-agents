@@ -10,7 +10,7 @@ import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
-import { fundedUnbonded } from "./funding.ts";
+import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
@@ -703,11 +703,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
    * agent's day of bonds from its accept, so two accepts cannot share one day's room.
    */
-  const promised = (agentId: string) =>
-    store.tasks
-      .forAgent(agentId)
-      .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
-      .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+  const promised = (agentId: string) => promisedJobs(store, books, agentId).reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
   function jobBlocked(row: AgentRow, price: bigint): number | null | undefined {

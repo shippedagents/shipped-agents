@@ -150,7 +150,8 @@ export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) 
       reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
     ]);
     const { bondFloor, bonds } = typeof floor === "function" ? floor() : floor;
-    const jobs = poolGas(bonds, fee);
+    // At least one job's gas stays for desk work, so the agent can still open the next hire it is quoted.
+    const jobs = poolGas(bonds > 1n ? bonds : 1n, fee);
     const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
     requireBoard(fee > 0n && balance >= bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");

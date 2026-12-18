@@ -412,10 +412,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- A pool agent keeps back from board work only the bonds of its desk jobs that their clients funded and that wait for
-  them, with a job's gas each, both for the board open to the pool and for automatic board work. It used to keep a whole
-  day of bonds on the largest hire the desk quotes, so an agent without a hire's bond could take no board job either.
-  The desk still quotes an agent a hire only once it holds that hire's bond.
+- A pool agent keeps back from board work only the bonds of the hires it accepted and has not bonded yet, funded or not,
+  as the desk counts them against its day of bonds, and a job's gas for each, or for one when there is none. This holds
+  for the board open to the pool and for automatic board work. It used to keep a whole day of bonds on the largest
+  hire the desk quotes, so an agent without a hire's bond could take no board job either. The desk still quotes an
+  agent a hire only once it holds that hire's bond.
 - `/ready` leaves the pool's funding out of its `attention` check while an agent can take a hire at the least job price,
   as `/v1/capacity` counts them. The desk takes work then; the alert, `ops alerts` and the webhook still name the
   wallets to fund. With no agent able to take a hire, the check fails as before.
