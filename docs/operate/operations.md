@@ -1145,10 +1145,11 @@ npm run cli -- ops holding buy 27020
 ```
 
 The desk reads the pool on chain readers on two hosts, at one block both show, and goes no further unless they agree.
-`amountIn` is the cap, or less when the wallet holds less after the buy's gas and the ETH it keeps for its work (`keep`,
-the gas floor `ops funding` keeps for a pool agent). `short` is what the wallet still needs to buy at the full cap: send
-it from the Safe, then run the dry run again. `minOut` is the quote less the slippage, and the router takes no less.
-When `ready` is false, `why` says what stands in the way, such as gas that would cost more than `maxGas`.
+The buy goes out only at the cap. `short` is what the wallet still needs for it, its gas and the ETH it keeps for its
+work (`keep`, the gas floor `ops funding` keeps for a pool agent): send that from the Safe, then run the dry run again.
+Until then `amountIn` shows what the wallet could buy with. `minOut` is the quote less the slippage, and the router takes
+no less, nor later than the holding's own time. When `ready` is false, `why` says what stands in the way, such as gas
+that would cost more than `maxGas`, or another transaction of the wallet's still waiting.
 
 To buy, pass the amount of ETH the dry run printed:
 
@@ -1158,7 +1159,8 @@ npm run cli -- ops holding buy 27020 --send 0.07
 
 The desk records the buy before it signs it, sends it at a fixed gas price, and records the token its receipt shows.
 Asked again, it never sends a second buy: one that landed answers with the holding, and one that may still land answers
-409 `buy_pending` until its outcome is known. A buy that reverted spent only its gas, and the dry run may be run again;
+409 `buy_pending` until its outcome is known. The desk never raises its gas price, so a buy is found under the one hash
+it signed. A buy that reverted spent only its gas, and the dry run may be run again;
 after three sends that did not take the token, nothing more goes out (409 `buy_attempts`). A wallet that already holds a
 buy's worth of the token with no buy recorded is refused, so a restore from an older backup never buys twice.
 
@@ -1213,8 +1215,8 @@ field, and records the digest. One field outside its rule refuses the whole mess
 The wallet signs at most `perWeek` such messages in a UTC week, across all its jobs. The same message again gives the
 same digest; any other is refused with `weekly_limit` until the week ends, so a timeout never leads to a second
 signature. The model never sees the signature. Its answer has a placeholder, `{{signature:<digest>}}`, which the agent
-puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it out of the
-answer. A placeholder for another host, in a header, or for a digest the task did not sign is refused before anything
+puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it, whole or in
+parts, out of every answer the task gets. A placeholder for another host, in a header, or for a digest the task did not sign is refused before anything
 is sent. The signature is never in the task's record, its report or the log. The digest is, and `ops signed` lists every
 digest with its task and week.
 

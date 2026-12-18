@@ -598,7 +598,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const retryAt = new Map<string, number>();
   const explorer = chains.chain.blockExplorers?.default.url ?? null;
   /** The agent's transaction each failed job's concede last waited on, for the operator's alert. */
-  const stuck = new Map<string, { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }>();
+  const stuck = new Map<string, { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number; fixed?: boolean }>();
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
@@ -2151,7 +2151,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let replaced = versions.length - 1;
     let current = newest.tx as Hash;
     let note = "";
-    if (newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
+    // A pinned buy's gas price is fixed and capped: it is never replaced at a higher one.
+    const fixed = first.purpose === "holding";
+    if (!fixed && newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
       try {
         current = await replace(chains.reads, agent.account, current);
         replaced++;
@@ -2162,14 +2164,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const kind = first.purpose === "other" ? "" : `${first.purpose} `;
     const what = `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}send${first.task_id ? ` for task ${first.task_id}` : ""}`;
-    stuck.set(task.id, { nonce, tx: current, what, since: first.at, replaced });
+    stuck.set(task.id, { nonce, tx: current, what, since: first.at, replaced, fixed });
     return `transaction ${newest.tx} at nonce ${nonce}, ${what}, has waited ${minutes(now() - first.at)} unmined, so no other is sent${note}`;
   }
 
   /** What the operator is told about the transaction a concede waits on, and what the desk does about it. */
-  function waitingDetail({ nonce, tx, what, since, replaced }: { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }): string {
+  function waitingDetail({ nonce, tx, what, since, replaced, fixed }: { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number; fixed?: boolean }): string {
     if (!tx || since === null) return `The agent's transaction at nonce ${nonce} is still pending, and no concede is sent while it is. The gas book has no record of it, so the desk does not replace it: read the agent's wallet on the explorer${explorer ? `, ${explorer}` : ""}, to see what holds the nonce.`;
     const head = `The concede waits on the agent's transaction at nonce ${nonce}, ${what}, ${tx}, unmined for ${minutes(now() - since)}; no concede is sent while it waits.`;
+    if (fixed) return `${head} It is a pinned buy, whose gas price the desk never raises: read it with ops holding buy.`;
     if (replaced < REPLACES) return `${head} The desk replaces it at the same nonce with a quarter more in fees once it has waited ${minutes(REPLACE_AFTER)}, at most ${REPLACES} times (${replaced} so far).`;
     return `${head} The desk has replaced it ${plural(replaced, "time")}, each with a quarter more in fees, and raises it no further. Read it on the explorer${explorer ? `, ${explorer}/tx/${tx}` : ""}, against the chain's current fees; the concede goes out on the pass after it is mined.`;
   }

@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { hashTypedData, recoverTypedDataAddress, type Address, type Hex, type TypedDataDefinition } from "viem";
+import { hashTypedData, hexToBytes, parseSignature, recoverTypedDataAddress, signatureToCompactSignature, type Address, type Hex, type TypedDataDefinition } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { checkMessage, digestOf, pinnedFor, pinnedSigner, placeholder, utcWeek } from "../src/pinned/signing.ts";
@@ -145,7 +145,15 @@ test("the signature fills its placeholder only on the way to a pinned host, for 
   await assert.rejects(signed.fill("api.example.test", { "x-signature": placeholder(digest) }, null), (error: Error & { code?: string }) => error.code === "signature_in_header");
   await assert.rejects(signed.fill("api.example.test", {}, JSON.stringify({ signature: placeholder(`0x${"ab".repeat(32)}`) })), (error: Error & { code?: string }) => error.code === "signature_unknown");
   await assert.rejects(make("task-2").fill("api.example.test", {}, body), (error: Error & { code?: string }) => error.code === "signature_unknown");
-  assert.equal((await signed.fill("api.other.test", {}, "no placeholder")).body, "no placeholder");
+  // Any answer in the task, with no placeholder in its request, comes back without the signature in any of its forms.
+  const later = await signed.fill("api.other.test", {}, "no placeholder");
+  assert.equal(later.body, "no placeholder");
+  const { r, s: half, yParity } = parseSignature(signature);
+  const compact = signatureToCompactSignature({ r, s: half, yParity });
+  const bytes = hexToBytes(signature);
+  const forms = [signature, r, half, compact.yParityAndS, Buffer.from(bytes).toString("base64"), Buffer.from(bytes).toString("base64url"), Buffer.from(bytes.subarray(0, 64)).toString("base64")];
+  const scrubbed = JSON.stringify(later.redact({ forms, nested: { v: yParity, r: r.toUpperCase().replace("0X", "0x") } }));
+  for (const form of [...forms, r.toUpperCase()]) assert.ok(!scrubbed.includes(form.startsWith("0x") ? form.slice(2) : form), form);
 });
 
 const terms = (changes: Partial<Terms> = {}): Terms => ({ format: TERMS_V2, visibility: "parties", product: "job", agentId: "7", agentWallet: account.address, client: PAYER, ...changes }) as Terms;
@@ -176,10 +184,13 @@ test("a task with a pinned message is offered it in place of sign_typed_data, an
   const store = openStore(dir);
   const pin = signingPins(JSON.stringify([signing({ wallet: account.address, hosts: ["api.acme.test"] })]))[0]!;
   const sent: string[] = [];
+  let last = "";
   const transport = async (request: Request) => {
     const text = await request.text();
+    if (text.includes("0x")) last = (JSON.parse(text) as { signature: string }).signature;
     sent.push(`${new URL(request.url).host} ${text}`);
-    return new Response(JSON.stringify({ result: { data: { status: "accepted", echo: (JSON.parse(text) as { signature: string }).signature } } }), { status: 200, headers: { "content-type": "application/json" } });
+    const echo = (JSON.parse(text) as { signature: string }).signature;
+    return new Response(JSON.stringify({ result: { data: { status: "accepted", echo, stored: last } } }), { status: 200, headers: { "content-type": "application/json" } });
   };
   const skills = [{ ...dataSkill, sign: [{ name: "Example Record", version: "1", salt: `0x${"11".repeat(32)}` as Hex }] }, { ...dataSkill, name: "other", hosts: ["api.other.test"] }];
   const pinned = pinnedSigner({ pin, db: store.db, tx: store.tx, account, taskId: "1", now: () => Math.floor(Date.now() / 1000) });
@@ -202,7 +213,12 @@ test("a task with a pinned message is offered it in place of sign_typed_data, an
   assert.ok(answer.ok, JSON.stringify(answer.output));
   const signature = await account.signTypedData({ domain: pin.domain, types: pin.structs, primaryType: pin.primaryType, message: { ...msg, time: BigInt(at), nonce: BigInt(msg.nonce) } } as never);
   assert.deepEqual(sent, [`api.acme.test ${JSON.stringify({ ...msg, signature })}`]);
+  // A later read of what the service stored, with no placeholder in it, reaches the model without the signature.
+  const read = await w.call("http_request", { url: "https://api.acme.test/stored", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: "x" }), purpose: "Read the stored lines", skill: "acme-data" });
+  assert.ok(read.ok);
+  assert.equal(sent.length, 2);
   assert.doesNotMatch(JSON.stringify(answer.output), new RegExp(signature.slice(2), "i"));
+  assert.doesNotMatch(JSON.stringify(read.output), new RegExp(signature.slice(2), "i"));
   const record = JSON.stringify(w.t.lines());
   assert.doesNotMatch(record, new RegExp(signature.slice(2), "i"));
   assert.match(record, new RegExp(digest));

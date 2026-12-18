@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createPublicClient, createWalletClient, custom, getAddress, decodeAbiParameters, decodeFunctionData, encodeAbiParameters, erc20Abi, keccak256, numberToHex, pad, parseAbi, parseAbiParameters, parseEther, parseTransaction, recoverTransactionAddress, RpcRequestError, toEventSelector, toHex, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { gasBook } from "../src/accounts.ts";
 import { agentPool, gasFee, type Agent } from "../src/agents.ts";
 import { attention } from "../src/alerts.ts";
 import { chainOf, queued, type Chains } from "../src/chain.ts";
@@ -216,8 +217,11 @@ test("the dry run says what the buy spends and takes, and --send buys once for e
   const keep = await w.keep();
   assert.ok(keep > 0n);
   w.fund(pin.maxIn / 2n);
+  // Funded short, the dry run shows what is missing, and the one buy waits for the full cap.
   const half = (await w.pinned.buy(w.agent, "7")) as Shown;
-  assert.deepEqual([half.sent, half.ready, half.state], [false, true, "pinned"]);
+  assert.deepEqual([half.sent, half.ready, half.state], [false, false, "pinned"]);
+  assert.match(String(half.why), /Send it /);
+  await assert.rejects(w.pinned.buy(w.agent, "7", half.amountIn as string), code("not_ready"));
   const cost = gasWithMargin(230_000n) * ((20_000_000n * 5n) / 4n);
   assert.equal(parseEther(half.amountIn as string), pin.maxIn / 2n - cost - keep);
   assert.equal(parseEther(half.short as string), pin.maxIn + cost + keep - pin.maxIn / 2n);
@@ -311,10 +315,25 @@ test("the buy waits for gas under its cap, refuses a wallet that already holds t
   assert.match(String(((await w.pinned.buy(w.agent, "7")) as Shown).why), /already holds/);
   w.n.s.tokens.clear();
   w.fund(0n);
-  assert.match(String(((await w.pinned.buy(w.agent, "7")) as Shown).why), /nothing is left to buy with/);
-  w.clock.at = 1_800_000_000;
-  await assert.rejects(w.pinned.buy(w.agent, "7"), code("hold_passed"));
-  assert.equal(w.n.s.sent, 0);
+  assert.match(String(((await w.pinned.buy(w.agent, "7")) as Shown).why), /holds 0 ETH, and the buy at the cap takes 0.07 ETH/);
+  w.fund(10n ** 18n);
+  // Another transaction of the wallet's still waiting: the buy waits for it.
+  w.n.s.pending.set(w.account.address.toLowerCase(), 1);
+  assert.match(String(((await w.pinned.buy(w.agent, "7")) as Shown).why), /a transaction waiting at nonce 0/);
+  w.n.s.pending.clear();
+  // Within a minute of its time on the chain's clock, nothing is bought; within five, the router takes it no later than then.
+  w.clock.at = 1_800_000_000 - 50;
+  assert.match(String(((await w.pinned.buy(w.agent, "7")) as Shown).why), /within a minute of the holding's time/);
+  w.clock.at = 1_800_000_000 - 120;
+  await w.pinned.buy(w.agent, "7", "0.07");
+  const [sent] = [...w.n.s.txs.values()];
+  const { args } = decodeFunctionData({ abi: parseAbi(["function execute(bytes commands, bytes[] inputs, uint256 deadline) payable"]), data: sent!.data });
+  assert.equal(args[2], 1_800_000_000n);
+  const late = world();
+  late.clock.at = 1_800_000_000;
+  late.fund(10n ** 18n);
+  await assert.rejects(late.pinned.buy(late.agent, "7"), code("hold_passed"));
+  assert.equal(late.n.s.sent, 0);
 });
 
 test("only the pinned pool agent, on its own wallet, buys", async () => {
@@ -411,4 +430,43 @@ test("ops holding commands are a dry run unless --send names the amount, and sta
   assert.equal(await run(["status"]), 0);
   assert.ok(lines.includes(`Agent 7 holds 8491066.054130634818889166 of ${TOKEN} until 2027-01-15T08:00:00Z, bought in 0xab. ITS WALLET HELD ONLY 0.000000000000000001 AT THE LAST CHECK.`), lines.join("\n"));
   assert.ok(lines.includes(`Agent 8 is pinned to buy ${TOKEN} and hold it until 2027-01-15T08:00:00Z. Not bought yet: ops holding buy 8 shows the buy.`));
+});
+
+test("a holding is never marked done while its buy is under way, nor while the wallet holds the token a lost buy may have bought", async () => {
+  const w = world();
+  w.fund(10n ** 18n);
+  const buying = w.pinned.buy(w.agent, "7", "0.07");
+  await assert.rejects(w.pinned.done("7", "the commission ended"), code("busy"));
+  assert.equal(((await buying) as Shown).state, "held");
+
+  const lost = world();
+  lost.fund(10n ** 18n);
+  lost.n.s.mode = "drop";
+  await assert.rejects(lost.pinned.buy(lost.agent, "7", "0.07"), code("buy_unconfirmed"));
+  lost.clock.at += 121;
+  await lost.pinned.buy(lost.agent, "7");
+  assert.equal(lost.pinned.attempts("7")[0]!.lost, true);
+  lost.n.s.tokens.set(lost.account.address.toLowerCase(), 7n * 10n ** 18n);
+  await assert.rejects(lost.pinned.done("7", "the commission ended"), code("holding_unrecorded"));
+  lost.n.s.tokens.clear();
+  assert.equal((await lost.pinned.done("7", "the commission ended")).state, "done");
+});
+
+test("a buy that landed as another version at its nonce is found in the desk's gas book, and never bought again", async () => {
+  const w = world();
+  gasBook(w.store.db, { log: silent });
+  w.fund(10n ** 18n);
+  w.n.s.mode = "hang";
+  await assert.rejects(w.pinned.buy(w.agent, "7", "0.07"), code("buy_unconfirmed"));
+  const [first] = w.pinned.attempts("7");
+  const original = w.n.s.txs.get(first!.hash!)!;
+  // The same buy at the same nonce for a higher fee landed, and no node has the first any more.
+  const raw = await w.account.signTransaction({ chainId: 4663, nonce: first!.nonce!, to: original.to, value: original.value, data: original.data, gas: original.gas, gasPrice: original.gasPrice * 2n, type: "legacy" });
+  w.n.s.txs.delete(first!.hash!);
+  w.n.s.mode = "mine";
+  await w.client().sendRawTransaction({ serializedTransaction: raw });
+  w.store.db.prepare("insert into gas (chain_id, tx, wallet, nonce, purpose, agent_id, state, at) values (4663, ?, ?, ?, 'holding', '7', 'sent', ?)").run(keccak256(raw), w.account.address.toLowerCase(), first!.nonce!, w.clock.at);
+  const held = (await w.pinned.buy(w.agent, "7")) as Shown;
+  assert.deepEqual([held.state, held.tx], ["held", keccak256(raw)]);
+  assert.equal(w.n.s.sent, 2);
 });

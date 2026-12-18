@@ -233,11 +233,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `agent_unavailable` | … Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `already_done` | Agent …'s holding was marked done at …. | `/v1/ops/holdings` |
+| `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 1 more) | `/v1/ops/holdings` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `board_hold` | Only a job that needs the operator can be closed. (and 27 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | Another restore check is in progress. (and 7 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
+| `busy` | Another restore check is in progress. (and 8 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
 | `buy_attempts` | … buys went out and none holds the token. Nothing more is sent. Read the attempts in ops holdings. | `/v1/ops/holdings` |
 | `buy_pending` | The buy sent in … may still land, so no other is sent. Run ops holding buy … again to read where it stands. (and 1 more) | `/v1/ops/holdings` |
 | `changed` | The stored bundle does not match its hash. (and 3 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |
@@ -248,6 +248,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `hire_ended` | This hire makes no more model calls, so its key is gone already. | `/v1/tasks/{taskId}/model-key` |
 | `hold_passed` | The holding's time, …, has passed. Nothing is bought. | `/v1/ops/holdings` |
 | `holding` | Varies. | `/v1/ops` |
+| `holding_unrecorded` | Agent …'s wallet holds the token although no buy of the desk's is recorded as landed. Find the transaction that bought it before marking the holding done. | `/v1/ops/holdings` |
 | `holding_until` | Agent … holds its token until …. It can be marked done only after that, on the desk's clock and the chain's. | `/v1/ops/holdings` |
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

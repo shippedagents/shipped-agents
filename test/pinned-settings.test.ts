@@ -100,6 +100,14 @@ test("a pinned message names its domain exactly, its type string, a rule for eve
   assert.throws(() => signings(signing(), signing({ wallet: PAYER, payers: [WALLET] })), /names an agent twice/);
 });
 
+test("a pinned domain may not also be one sign_typed_data signs under", () => {
+  const salt = `0x${"11".repeat(32)}`;
+  const domains = JSON.stringify([{ name: "Example Weekly Record", version: "1", salt, types: { Mail: "Mail(address to,string body)" } }]);
+  const pinned = JSON.stringify([signing({ domain: { name: "Example Weekly Record", version: "1", salt } })]);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: domains, SA_PINNED_SIGNING: pinned }), /its domain is listed in SA_SIGN_DOMAINS too/);
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: domains, SA_PINNED_SIGNING: JSON.stringify([signing()]) }).pinnedSigning.length, 1);
+});
+
 test("a release writes both settings, which the desk reads back as they were", async () => {
   const { SETTINGS } = await import("../ops/release-compose.ts");
   assert.ok(SETTINGS.has("SA_PINNED_HOLDINGS") && SETTINGS.has("SA_PINNED_SIGNING"));

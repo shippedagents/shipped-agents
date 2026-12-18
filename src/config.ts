@@ -686,6 +686,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pinnedSigning: signingPins(env.SA_PINNED_SIGNING),
   };
   checkHoldings(config, env);
+  // A pinned domain listed for sign_typed_data too would let another job sign its message outside the pin's rules.
+  const shared = config.pinnedSigning.find((pin) => pin.domain.chainId === undefined && pin.domain.verifyingContract === undefined && pin.domain.salt !== undefined && config.signDomains.some((d) => sameDomain(d, pin.domain)));
+  if (shared) throw new Error(`SA_PINNED_SIGNING, agent ${shared.agentId}: its domain is listed in SA_SIGN_DOMAINS too. A pinned message is signed under its pin alone.`);
   if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {

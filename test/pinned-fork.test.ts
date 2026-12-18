@@ -99,12 +99,12 @@ test("an agent buys its pinned token once through the real pool, holds it, keeps
   const pinned = openPinnedHoldings({ config, store, chains, log: silent, now });
   const balanceOf = (token: Address) => reads.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
 
-  // Funded short of the cap, the dry run buys less and says what is missing; funded in full, it buys at the cap.
+  // Funded short of the cap, the dry run says what is missing and the buy waits; funded in full, it buys at the cap.
   const keep = poolGasFloor(config, (await reads.estimateFeesPerGas()).maxFeePerGas);
   const pin = config.pinnedHoldings[0]!;
   await anvilTest.setBalance({ address: wallet, value: pin.maxIn / 2n });
   const half = await pinned.buy(agent, "7") as Record<string, unknown>;
-  assert.equal(half.sent, false);
+  assert.deepEqual([half.sent, half.ready], [false, false]);
   assert.ok(parseEther(half.amountIn as string) < pin.maxIn);
   assert.ok(parseEther(half.short as string) > 0n);
   const funded = pin.maxIn + pin.maxGas + keep * 2n;

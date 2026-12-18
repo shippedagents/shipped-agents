@@ -12,8 +12,9 @@ All notable changes to this project are recorded here. The format follows
   token it buys once with ETH from its own wallet through a fixed pool of ETH and that token, with the most ETH in, the
   most its gas may cost, the slippage and the time it holds the token until. The operator runs the buy with
   `ops holding buy <agentId>`, a dry run until `--send` names the amount it printed. The quote is read from the pool on
-  chain readers on two hosts that agree at one block, the ETH in never passes the cap or the gas the wallet keeps for its
-  work, and every buy is recorded before it is signed, so one that landed or may still land is never sent again. Nothing
+  chain readers on two hosts that agree at one block, the buy goes out only at the cap and only while the wallet keeps
+  the gas for its work, its gas price is never raised, and every buy is recorded before it is signed, so one that landed
+  or may still land is never sent again. Nothing
   sells, approves or moves the token. While an agent is pinned its wallet is not rotated and it is not retired (409
   `holding`), sweeps and funding leave the token alone, a balance under what it bought raises `holding_short`, and
   `ops status` says what each agent holds and until when. `ops holding done` marks a holding done once its time has
@@ -21,8 +22,9 @@ All notable changes to this project are recorded here. The format follows
   exact domain, type string, a rule for every field, a weekly limit and the hosts its signature may go to, and the
   client wallets whose jobs may ask for it. In a private job of one part that such a wallet hired and funded, the agent
   has `sign_pinned_message` in place of `sign_typed_data`: it gives the message's fields, the desk checks each and records
-  the digest, and the signature is filled in only on the way to a pinned host. The model, the task's record, the report
-  and the log never hold it; `ops signed` lists the digests.
+  the digest, and the signature is filled in only on the way to a pinned host and taken out of every answer the task
+  gets. The model, the task's record, the report and the log never hold it; `ops signed` lists the digests. A domain
+  listed in `SA_SIGN_DOMAINS` as well is refused.
 - A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
   many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
   quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one

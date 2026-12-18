@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getAddress, hashTypedData, isAddress, isAddressEqual, recoverAddress, type Address, type Hex, type PrivateKeyAccount, type TypedDataDefinition } from "viem";
+import { getAddress, hashTypedData, hexToBytes, isAddress, isAddressEqual, parseSignature, recoverAddress, signatureToCompactSignature, type Address, type Hex, type PrivateKeyAccount, type TypedDataDefinition } from "viem";
 import { z } from "zod";
 import type { Note } from "../log.ts";
 import { PolicyError } from "../policy.ts";
@@ -179,7 +179,7 @@ export const hasJournal = (db: DatabaseSync) => db.prepare("select 1 from sqlite
 
 export interface PinnedSigning {
   tool: ToolSpec;
-  /** A request's body with each placeholder for a digest this task signed filled in, and what takes the signatures back out. */
+  /** A request's body with each placeholder for a digest this task signed filled in, and what takes every signature of the task back out of its answer. */
   fill: (host: string, headers: Record<string, string>, body: string | null) => Promise<{ body: string | null; redact: (value: unknown) => unknown }>;
 }
 
@@ -223,29 +223,54 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
     }) as ToolSpec["recover"],
   };
 
-  async function fill(host: string, headers: Record<string, string>, body: string | null) {
-    if (Object.values(headers).some((v) => new RegExp(PLACEHOLDER.source).test(v))) throw new PolicyError("signature_in_header", "Put the signature's placeholder in the request's body. Nothing was sent.");
-    const digests = [...new Set([...(body ?? "").matchAll(PLACEHOLDER)].map((m) => m[1]!.toLowerCase() as Hex))];
-    if (!digests.length) return { body, redact: (value: unknown) => value };
-    if (!pin.hosts.includes(host)) throw new PolicyError("signature_host", `A signature goes only to ${pin.hosts.join(" or ")}. Nothing was sent.`);
-    const signatures = new Map<Hex, Hex>();
-    for (const digest of digests) {
-      const row = journal.get(pin.agentId, digest);
-      if (!row || row.task_id !== taskId) throw new PolicyError("signature_unknown", `No message with digest ${digest} was signed in this task. Sign it with sign_pinned_message first. Nothing was sent.`);
-      const signature = await account.sign({ hash: digest });
-      if (!isAddressEqual(await recoverAddress({ hash: digest, signature }), pin.wallet)) throw new PolicyError("signature_unknown", "The signature did not recover to your wallet. Nothing was sent.");
-      signatures.set(digest, signature);
+  const signatures = new Map<Hex, Hex>();
+  /** The wallet's signature of a digest this task recorded, made once and checked to recover to the pinned wallet. */
+  async function signatureOf(digest: Hex) {
+    const known = signatures.get(digest);
+    if (known) return known;
+    const signature = await account.sign({ hash: digest });
+    if (!isAddressEqual(await recoverAddress({ hash: digest, signature }), pin.wallet)) throw new PolicyError("signature_unknown", "The signature did not recover to your wallet. Nothing was sent.");
+    signatures.set(digest, signature);
+    return signature;
+  }
+
+  /**
+   * Takes every signature of this task's digests out of whatever reaches the model, in every form a service may give
+   * it back in: whole, as its r, s or compact halves in hex, or in base64.
+   */
+  async function scrubber() {
+    const pairs: [RegExp, string][] = [];
+    for (const row of journal.list(pin.agentId).filter((r) => r.task_id === taskId)) {
+      const signature = await signatureOf(row.digest);
+      const parts = parseSignature(signature);
+      const { r, yParityAndS } = signatureToCompactSignature(parts);
+      const half = parts.s;
+      const bytes = hexToBytes(signature);
+      const hex = [signature.slice(2), r.slice(2), half.slice(2), yParityAndS.slice(2)].map((text) => new RegExp(text, "gi"));
+      const base64 = [bytes, bytes.subarray(0, 64)].flatMap((b) => [Buffer.from(b).toString("base64"), Buffer.from(b).toString("base64url").replace(/=+$/, "")]).map((text) => new RegExp(text.replace(/[+/=]/g, "\\$&"), "g"));
+      for (const pattern of [...hex, ...base64]) pairs.push([pattern, placeholder(row.digest)]);
     }
-    log(`pinned: agent ${pin.agentId} sends the signature of ${digests.join(", ")} to ${host} for task ${taskId}`);
-    const filled = body!.replace(PLACEHOLDER, (_, digest: string) => signatures.get(digest.toLowerCase() as Hex)!);
-    const pairs = [...signatures].flatMap(([digest, signature]) => [signature, signature.slice(2)].map((text) => [new RegExp(text, "gi"), placeholder(digest)] as const));
     const redact = (value: unknown): unknown => {
       if (typeof value === "string") return pairs.reduce((text, [pattern, mark]) => text.replace(pattern, mark), value);
       if (Array.isArray(value)) return value.map(redact);
       if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v)]));
       return value;
     };
-    return { body: filled, redact };
+    return redact;
+  }
+
+  async function fill(host: string, headers: Record<string, string>, body: string | null) {
+    if (Object.values(headers).some((v) => new RegExp(PLACEHOLDER.source).test(v))) throw new PolicyError("signature_in_header", "Put the signature's placeholder in the request's body. Nothing was sent.");
+    const digests = [...new Set([...(body ?? "").matchAll(PLACEHOLDER)].map((m) => m[1]!.toLowerCase() as Hex))];
+    if (digests.length && !pin.hosts.includes(host)) throw new PolicyError("signature_host", `A signature goes only to ${pin.hosts.join(" or ")}. Nothing was sent.`);
+    for (const digest of digests) {
+      const row = journal.get(pin.agentId, digest);
+      if (!row || row.task_id !== taskId) throw new PolicyError("signature_unknown", `No message with digest ${digest} was signed in this task. Sign it with sign_pinned_message first. Nothing was sent.`);
+      await signatureOf(digest);
+    }
+    if (digests.length) log(`pinned: agent ${pin.agentId} sends the signature of ${digests.join(", ")} to ${host} for task ${taskId}`);
+    const filled = digests.length ? body!.replace(PLACEHOLDER, (_, digest: string) => signatures.get(digest.toLowerCase() as Hex)!) : body;
+    return { body: filled, redact: await scrubber() };
   }
 
   return { tool, fill };

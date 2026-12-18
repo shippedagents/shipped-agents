@@ -102,7 +102,8 @@ export const gasWithMargin = (estimate: bigint) => estimate + (estimate / 2n > 1
 
 /**
  * What a buy may spend and what it needs. The ETH in is the cap, or what the wallet holds past the gas of the buy and
- * the gas it keeps for its work, whichever is less; `short` is what the wallet needs to buy at the full cap.
+ * the gas it keeps for its work, whichever is less; `short` is what the wallet needs to buy at the full cap. The one
+ * buy goes out only at the full cap, so a wallet funded short never spends it on less.
  */
 export function spendOf({ balance, maxIn, gasCost, keep }: { balance: bigint; maxIn: bigint; gasCost: bigint; keep: bigint }) {
   const free = balance - gasCost - keep;
@@ -175,9 +176,10 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
   const checked = new Map<string, { balance: bigint; at: number }>();
   const opened = new Map<string, number>();
 
+  /** Journals the attempts of a holding being bought; false once it is no longer being bought, as after it was marked done. */
   function save(pin: HoldingPin, attempts: Attempt[]) {
-    store.db.prepare(`insert into pinned_holdings (agent_id, wallet, token, state, attempts, hold_until) values (?, ?, ?, 'buying', ?, ?)
-      on conflict (agent_id) do update set attempts = excluded.attempts`).run(pin.agentId, pin.wallet, pin.token, JSON.stringify(attempts), pin.holdUntil);
+    return Number(store.db.prepare(`insert into pinned_holdings (agent_id, wallet, token, state, attempts, hold_until) values (?, ?, ?, 'buying', ?, ?)
+      on conflict (agent_id) do update set attempts = excluded.attempts where pinned_holdings.state = 'buying'`).run(pin.agentId, pin.wallet, pin.token, JSON.stringify(attempts), pin.holdUntil).changes) === 1;
   }
 
   /** Why an agent's wallet and standing must stay as they are, or null: it is pinned and not done, or it holds a buy. */
@@ -246,11 +248,25 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     return pending <= nonce ? "free" : "held";
   };
 
+  /**
+   * A version of the attempt at its nonce that landed under another hash, as the gas book of the desk's own sends
+   * records it: a buy no one but the desk may reprice is still found once another version of it took the nonce.
+   */
+  async function landedVersion(pin: HoldingPin, attempt: Attempt) {
+    if (attempt.nonce === undefined || !store.db.prepare("select 1 from sqlite_master where type = 'table' and name = 'gas'").get()) return null;
+    const versions = store.db.prepare("select tx from gas where chain_id = ? and lower(wallet) = lower(?) and nonce = ? and tx != lower(?)").all(config.chainId, pin.wallet, attempt.nonce, attempt.hash ?? "") as { tx: Hash }[];
+    for (const { tx } of versions) {
+      const receipt = await receiptOf(tx);
+      if (receipt?.status === "success" && receipt.to !== null && isAddressEqual(receipt.to, pin.route.router)) return receipt;
+    }
+    return null;
+  }
+
   /** Records the buy that landed: the token it took, from its own receipt. */
   async function finish(pin: HoldingPin, attempt: Attempt, receipt: TransactionReceipt) {
     const received = receivedIn(receipt, pin.token, pin.wallet);
     const decimals = await chains.reads.readContract({ address: pin.token, abi: DECIMALS, functionName: "decimals" }).catch(() => null);
-    store.db.prepare("update pinned_holdings set state = 'held', bought = ?, decimals = ?, tx = ?, block = ?, bought_at = ? where agent_id = ?").run(received.toString(), decimals, receipt.transactionHash, Number(receipt.blockNumber), now(), pin.agentId);
+    store.db.prepare("update pinned_holdings set state = 'held', bought = ?, decimals = ?, tx = ?, block = ?, bought_at = ? where agent_id = ? and state = 'buying'").run(received.toString(), decimals, receipt.transactionHash, Number(receipt.blockNumber), now(), pin.agentId);
     log.info("pinned: holding bought", { agent: pin.agentId, token: pin.token, received: received.toString(), minOut: attempt.minOut, tx: receipt.transactionHash });
     checked.set(pin.agentId, { balance: received, at: now() });
     return { ...view(pin.agentId), sent: true as const, minOut: attempt.minOut, paid: formatEther(BigInt(attempt.wei)) };
@@ -275,9 +291,10 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     });
     if (snap.chainId !== config.chainId) throw new DeskError(409, "wrong_chain", `The chain readers answer for chain ${snap.chainId}, not ${config.chainId}.`);
     if (snap.codes.some((c) => c === null)) throw new DeskError(409, "no_contract", "The router, the quoter or the token has no code on this chain. Nothing was sent.");
-    const [price, fee] = await Promise.all([chains.reads.getGasPrice(), gasFee(chains.reads)]);
+    const [price, fee, latest, pending] = await Promise.all([chains.reads.getGasPrice(), gasFee(chains.reads), chains.reads.getTransactionCount({ address: pin.wallet, blockTag: "latest" }), chains.reads.getTransactionCount({ address: pin.wallet, blockTag: "pending" })]);
     if (price <= 0n || fee <= 0n) throw new DeskError(409, "no_gas_price", "The chain gave no gas price. Nothing was sent.");
-    const deadline = snap.timestamp + BigInt(DEADLINE);
+    // The router takes the buy no later than the holding's own time, so none lands after it.
+    const deadline = snap.timestamp + BigInt(DEADLINE) < BigInt(pin.holdUntil) ? snap.timestamp + BigInt(DEADLINE) : BigInt(pin.holdUntil);
     const estimate = await chains.reads.estimateGas({ account: pin.wallet, to: router, value: pin.maxIn, data: buyCalldata(pool, pin.maxIn, 0n, deadline), blockNumber: block, stateOverride: [{ address: pin.wallet, balance: pin.maxIn + 10n ** 18n }] }).catch((error: unknown) => {
       throw new DeskError(409, "route_refused", `The pinned route refused the buy in a simulation: ${(error as { shortMessage?: string }).shortMessage ?? (error as Error).message}`.slice(0, 400));
     });
@@ -294,7 +311,9 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     const why =
       gasCost > pin.maxGas ? `The buy's gas would cost up to ${formatEther(gasCost)} ETH, over the ${formatEther(pin.maxGas)} ETH the setting allows. Try again when gas is cheaper.`
       : snap.held * 100n >= quote && snap.held > 0n ? `The wallet already holds ${formatUnits(snap.held, snap.decimals)} of the token, and no buy of the desk's is recorded. Find where it came from before buying.`
-      : amountIn === 0n ? `The wallet holds ${formatEther(snap.eth)} ETH: nothing is left to buy with after the buy's gas and the ${formatEther(keep)} ETH it keeps for its work. Send it ${formatEther(short)} ETH.`
+      : Number(snap.timestamp) + 60 >= pin.holdUntil ? `The chain's clock is within a minute of the holding's time, ${iso(pin.holdUntil)}. Nothing is bought.`
+      : pending > latest ? `The wallet has a transaction waiting at nonce ${latest}. Run this again once it lands.`
+      : short > 0n ? `The wallet holds ${formatEther(snap.eth)} ETH, and the buy at the cap takes ${formatEther(pin.maxIn)} ETH, its gas and the ${formatEther(keep)} ETH the wallet keeps for its work. Send it ${formatEther(short)} ETH.`
       : quote === 0n || minOut === 0n ? "The pool quotes nothing for this amount. Nothing was sent."
       : null;
     return { block, snap, deadline, gas, gasPrice, gasCost, keep, amountIn, short, quote, minOut, why };
@@ -326,6 +345,8 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
           if (amount !== undefined) throw new DeskError(409, "buy_pending", `The buy sent in ${attempt.hash} may still land, so no other is sent. Run ops holding buy ${agentId} again to read where it stands.`);
           return { ...view(agentId), sent: false as const, pending: attempt.hash, note: "A buy is on its way. Run this again to read where it stands; no other is sent while it may land." };
         }
+        const other = await landedVersion(pin, attempt);
+        if (other) return finish(pin, attempt, other);
         attempt.lost = true;
         persist();
       }
@@ -362,7 +383,7 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
       if (check > p.gas) throw new DeskError(409, "changed", "The buy needs more gas than the plan allows. Run it again without --send to see it.");
       const attempt: Attempt = { operation: "buy", wei: p.amountIn.toString(), quote: p.quote.toString(), minOut: p.minOut.toString(), gas: p.gas.toString(), gasPrice: p.gasPrice.toString(), block: p.block.toString(), deadline: Number(p.deadline), at: now() };
       attempts.push(attempt);
-      persist();
+      if (!persist()) throw new DeskError(409, "already_done", `Agent ${agentId}'s holding was marked done while the buy was planned. Nothing was sent.`);
       log.warn("pinned: buying a holding", { agent: agentId, token: pin.token, amountIn: shown.amountIn, minOut: attempt.minOut });
       let hash: Hash;
       try {
@@ -397,8 +418,14 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     const row = rowOf(agentId);
     if (!pin && !row) throw new DeskError(404, "not_pinned", `Agent ${agentId} has no pinned holding.`);
     if (row?.state === "done") throw new DeskError(409, "already_done", `Agent ${agentId}'s holding was marked done at ${iso(row.done_at!)}.`);
+    if (busy.has(agentId)) throw new DeskError(409, "busy", "A pinned buy for this agent is under way. Wait for it, then mark the holding done.");
     const attempts = attemptsOf(row);
     if (attempts.some((a) => a.hash && !a.refused && !a.reverted && !a.lost) && row?.state !== "held") throw new DeskError(409, "buy_pending", `A buy for agent ${agentId} has no outcome yet. Run ops holding buy ${agentId} to read where it stands first.`);
+    const lost = attempts.filter((a) => a.lost);
+    if (row?.state !== "held" && lost.length) {
+      const held = await chains.reads.readContract({ address: row!.token as Address, abi: erc20Abi, functionName: "balanceOf", args: [row!.wallet as Address] });
+      if (lost.some((a) => held * 100n >= BigInt(a.quote))) throw new DeskError(409, "holding_unrecorded", `Agent ${agentId}'s wallet holds the token although no buy of the desk's is recorded as landed. Find the transaction that bought it before marking the holding done.`);
+    }
     if (row?.state === "held") {
       const head = await chains.reads.getBlock({ blockTag: "latest" });
       const until = row.hold_until;
