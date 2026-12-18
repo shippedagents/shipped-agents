@@ -3,8 +3,8 @@ import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote-request.ts";
-import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
-import { bondOf, privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
+import type { bundleQuoteSchema, configSchema, QuoteView, TermsBill } from "../shapes.ts";
+import { bondOf, privateFits, privateTermsSchema, teamTermsSchema, termsV2Schema } from "../terms-shape.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { checksSeconds } from "../workroom/wording.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
@@ -12,6 +12,9 @@ import { mandateDiffers, mandateRequest, type Mandate } from "../trading/mandate
 
 export type QuoteInput = z.input<typeof quoteRequest>;
 export type Product = QuoteInput["product"];
+
+/** What a bundle's answer gives to sign once for every seat. */
+export type TeamView = z.infer<typeof bundleQuoteSchema>["team"];
 
 /** What `/v1/config` publishes, with the till it may add. */
 export type DeskConfig = Omit<z.infer<typeof configSchema>, "till"> & { till?: string | null };
@@ -104,6 +107,10 @@ export interface Words {
   trading?: Mandate;
   /** A job hire's parts, each its share in USDG units and its own title and brief, null where it takes the hire's. */
   parts?: { amount: string; title: string | null; brief: string | null }[];
+  /** The parts are worked at the same time, each by a subagent of its own. */
+  subagents?: true;
+  /** The hire runs on the client's own model key, with this model; undefined when it runs on the desk's. */
+  model?: { provider: "anthropic"; key: "client"; name: string };
 }
 
 /**
@@ -118,7 +125,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}) };
 }
 
 /**
@@ -133,9 +140,8 @@ export interface CatalogEntry {
   skill: { version: string; hash: string };
 }
 
-export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog, current }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[]; current?: SeatCapsView | null }): EngagementMessage {
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog, current, keySent = false, ownKey = false }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[]; current?: SeatCapsView | null; keySent?: boolean; ownKey?: boolean }): EngagementMessage {
   const terms = quote.terms;
-  const message = quote.typedData.message;
 
   if (keccak256(stringToBytes(document)) !== quote.termsHash) fail("terms", "The terms the desk serves do not hash to the quote's termsHash. Nothing was signed; ask for a new quote.");
   if (canonical(JSON.parse(document)) !== canonical(terms)) fail("terms", "The terms the desk serves differ from the terms in the quote. Nothing was signed; ask for a new quote.");
@@ -161,6 +167,15 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const renewing = request.product === "seat" && request.agentId !== undefined;
   const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { version?: unknown }).version));
   if (renewing ? !drawn(terms.figure) : canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
+  // Whose key the model runs on: the client's when it sent one, the desk's when it did not. A renewal that leaves it out
+  // keeps the seat's, either way. A saved hire keeps only that a key was sent (`keySent`), never the key.
+  const sent = typeof request.modelKey === "string" || keySent;
+  if (sent && !words.model) fail("request", "You sent a model key and the quote runs on the desk's key. Nothing was signed.");
+  // A seat on its own key that a renewal would move to the desk's, though the request never asked for that: the quote was
+  // asked without the holder's read proof, and the desk did not keep the seat's key.
+  if (renewing && ownKey && request.modelKey === undefined && !words.model) fail("request", "Your seat runs on your own model key, and this renewal quote moves it to the desk's key, which you did not ask for. Nothing was signed. Ask again with the seat's read proof to keep your key, or with modelKey set to null to move the seat to the desk's key.");
+  if (words.model && !sent && (request.modelKey === null || !renewing)) fail("request", "The quote runs on your own model key, which you did not send. Nothing was signed.");
+  if (words.model && (words.model.provider !== "anthropic" || words.model.name !== facts.config.model)) fail("request", `The quote runs your key on ${words.model.name}, and the desk publishes ${facts.config.model} as its model. Nothing was signed.`);
   if (request.product !== "seat") {
     const asked = request.workroom === true;
     if ((terms.workroom === true) !== asked) fail("request", asked ? "You asked for a workroom and the quote has none. Nothing was signed." : "The quote puts the work in a workroom, which you did not ask for. Nothing was signed.");
@@ -192,13 +207,15 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     // at most the published share of the price, and the minimum is not asked again.
     const cap = facts.config.bondCap === undefined ? null : BigInt(facts.config.bondCap);
     const share = bondOf(price, facts.config.workerBondBps);
-    if (signed ? bond <= 0n || bond > share : bond !== bondOf(price, facts.config.workerBondBps, cap)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
+    const published = bondOf(price, facts.config.workerBondBps, cap);
+    if (signed ? bond !== published && (bond <= 0n || bond > share) : bond !== published) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
     const hire = facts.config.hire;
     if (hire && !signed && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
     // The quote holds each share in base units, the request in USDG.
     const parts = (list: readonly { amount: string; title?: string | null; brief?: string | null }[] | undefined, toUnits: (amount: string) => bigint) => canonical((list ?? []).map((p) => ({ amount: toUnits(p.amount).toString(), title: p.title ?? null, brief: p.brief ?? null })));
     const quoted = parts(words.parts, (amount) => units(amount, "request", "A part's share"));
     if (quoted !== parts(request.parts, (amount) => usdgToUnits(amount, "parts.amount"))) fail("request", "The parts in the quote are not the ones you asked for. Nothing was signed.");
+    if ((words.subagents === true) !== (request.subagents === true)) fail("request", request.subagents ? "You asked for the parts to be worked at the same time, and the quote has one agent work them in turn. Nothing was signed." : "The quote has subagents work the parts, which you did not ask for. Nothing was signed.");
     // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
     const archiveMax = facts.config.workroomArchiveMax ?? ARCHIVE_MAX.most;
     if (request.workroom === true && !(Number.isSafeInteger(archiveMax) && archiveMax >= ARCHIVE_MAX.least && archiveMax <= ARCHIVE_MAX.most)) fail("review", `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`);
@@ -241,12 +258,24 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     }
   }
 
-  const domain = quote.typedData.domain as Record<string, unknown>;
+  const engagement = signable(quote.typedData, { ...terms, client }, quote.termsHash, facts);
+  // A renewal starts when the month it continues ends; everything else starts when it is recorded.
+  const renewal = request.product === "seat" && request.agentId !== undefined;
+  if (engagement.start !== 0n && !(renewal && engagement.start > BigInt(now - DAY) && engagement.start < engagement.end)) fail("typed_data", "The engagement does not start when it is recorded. Nothing was signed.");
+  if (engagement.end <= BigInt(now) || engagement.end > BigInt(terms.validUntil + 60 * DAY)) fail("typed_data", "The engagement's end is outside what any product runs. Nothing was signed.");
+  if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${plural(Math.ceil(MARGIN[request.product] / 60), "minute")}, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
+  return engagement;
+}
+
+/** The engagement a signature request holds, built from checked values: for the pinned registry, and naming what the terms name. */
+function signable(typedData: QuoteView["typedData"], terms: { agentId: string; client: string; provider: string; validUntil: number }, termsHash: string, facts: Facts): EngagementMessage {
+  const message = typedData.message;
+  const domain = typedData.domain as Record<string, unknown>;
   const expected = domainOf(facts.chainId, facts.registry);
   if (domain.name !== expected.name || domain.version !== expected.version || Number(domain.chainId) !== expected.chainId || !same(domain.verifyingContract as string, expected.verifyingContract)) {
     fail("typed_data", `The signature request is not for the Engagement Registry at ${facts.registry} on chain ${facts.chainId}. Nothing was signed.`);
   }
-  const types = quote.typedData.types as Record<string, unknown>;
+  const types = typedData.types as Record<string, unknown>;
   if (Object.keys(types).some((k) => k !== "Engagement" && k !== "EIP712Domain") || canonical(types.Engagement) !== canonical(engagementTypes.Engagement)) fail("typed_data", "The signature request is not exactly an Engagement. Nothing was signed.");
 
   const engagement: EngagementMessage = {
@@ -260,15 +289,33 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     deadline: units(message.deadline, "typed_data", "The signature deadline"),
   };
   if (engagement.agentId.toString() !== terms.agentId) fail("agent", `The signature request names agent ${engagement.agentId} and the terms name agent ${terms.agentId}. Nothing was signed.`);
-  if (!same(engagement.client, client)) fail("client", "The signature request names a different client from the terms. Nothing was signed.");
+  if (!same(engagement.client, terms.client)) fail("client", "The signature request names a different client from the terms. Nothing was signed.");
   if (!same(engagement.provider, terms.provider)) fail("typed_data", "The signature request names a different provider from the terms. Nothing was signed.");
-  if (engagement.termsHash.toLowerCase() !== quote.termsHash.toLowerCase()) fail("terms", "The signature request covers terms other than the quote's. Nothing was signed.");
-  // A renewal starts when the month it continues ends; everything else starts when it is recorded.
-  const renewal = request.product === "seat" && request.agentId !== undefined;
-  if (engagement.start !== 0n && !(renewal && engagement.start > BigInt(now - DAY) && engagement.start < engagement.end)) fail("typed_data", "The engagement does not start when it is recorded. Nothing was signed.");
-  if (engagement.end <= BigInt(now) || engagement.end > BigInt(terms.validUntil + 60 * DAY)) fail("typed_data", "The engagement's end is outside what any product runs. Nothing was signed.");
+  if (engagement.termsHash.toLowerCase() !== termsHash.toLowerCase()) fail("terms", "The signature request covers terms other than the quote's. Nothing was signed.");
   if (engagement.deadline !== BigInt(terms.validUntil)) fail("typed_data", "The signature's deadline is not the quote's. Nothing was signed.");
-  if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${plural(Math.ceil(MARGIN[request.product] / 60), "minute")}, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
+  return engagement;
+}
+
+/**
+ * Checks what a whole bundle is signed with: the team's terms as the desk serves them, which have to name exactly the
+ * seats whose quotes were checked, each at its agent, its terms and its price, and the engagement over those terms,
+ * which runs for exactly the seats' month. Returns the engagement to sign.
+ */
+export function checkTeam(team: TeamView, { document, seats, signer, facts }: { document: string; seats: readonly { view: QuoteView; message: EngagementMessage }[]; signer: Address; facts: Facts }): EngagementMessage {
+  const { terms } = team;
+  if (!teamTermsSchema.safeParse(terms).success) fail("terms", "The bundle's terms hold a field or a value outside their format. Nothing was signed; ask for a new bundle.");
+  if (keccak256(stringToBytes(document)) !== team.termsHash || canonical(JSON.parse(document)) !== canonical(terms)) fail("terms", "The bundle's terms, as the desk serves them, are not the ones it asks you to sign. Nothing was signed; ask for a new bundle.");
+  if (team.termsURI !== `${facts.publicUrl}/v1/terms/${team.termsHash}`) fail("terms", `The bundle's termsURI is not on the desk's own address (${facts.publicUrl}). Nothing was signed.`);
+  if (!same(terms.client, signer)) fail("client", `The bundle's terms name ${terms.client} as the client, and the wallet signing is ${signer}. Sign with the client wallet.`);
+  const listed = terms.seats.map((s) => [s.quoteId, s.agentId, s.termsHash.toLowerCase(), s.price]);
+  const quoted = seats.map(({ view }) => [view.terms.quoteId, view.terms.agentId, view.termsHash.toLowerCase(), view.terms.price.amount]);
+  if (canonical(listed) !== canonical(quoted)) fail("terms", "The bundle's terms do not name exactly the seats it quoted. Nothing was signed; ask for a new bundle.");
+  const total = seats.reduce((sum, { view }) => sum + BigInt(view.terms.price.amount), 0n);
+  if (terms.total !== total.toString()) fail("price", `The bundle's terms come to ${usdg(BigInt(terms.total))} USDG and its seats to ${usdg(total)} USDG. Nothing was signed.`);
+  if (seats.some(({ view }) => !same(view.terms.provider, terms.provider))) fail("typed_data", "The bundle's terms name a different provider from its seats. Nothing was signed.");
+  if (terms.validUntil !== Math.min(...seats.map(({ view }) => view.terms.validUntil))) fail("terms", "The bundle's terms do not end when its first quote does. Nothing was signed; ask for a new bundle.");
+  const engagement = signable(team.typedData, terms, team.termsHash, facts);
+  if (engagement.start !== 0n || seats.some(({ message }) => message.end !== engagement.end)) fail("typed_data", "The bundle's engagement does not run for its seats' month. Nothing was signed.");
   return engagement;
 }
 

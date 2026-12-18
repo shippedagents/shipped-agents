@@ -70,8 +70,8 @@ test("board enrollment takes the worker out of desk quotes without replacing its
   assert.equal(original.pick("pool")?.id, 7n);
   assert.equal(original.boardReady(row), false);
   const before = quote(original);
-  const existing = before(request, "test", { admitted: true });
-  const accepted = before(request, "test", { admitted: true });
+  const existing = await before(request, "test", { admitted: true });
+  const accepted = await before(request, "test", { admitted: true });
   assert.equal(store.quotes.accept(accepted.terms.quoteId), true);
 
   const pool = open(board);
@@ -83,8 +83,8 @@ test("board enrollment takes the worker out of desk quotes without replacing its
   assert.equal(pool.ready(row), false);
   assert.equal(pool.pick("pool"), null);
   const ask = quote(pool);
-  assert.throws(() => ask(request, "test", { admitted: true }), { code: "no_agent" });
-  assert.throws(() => ask({ ...request, agent: "7" }, "test", { admitted: true }), { code: "agent_unavailable" });
+  await assert.rejects(ask(request, "test", { admitted: true }), { code: "no_agent" });
+  await assert.rejects(ask({ ...request, agent: "7" }, "test", { admitted: true }), { code: "agent_unavailable" });
   const [pending] = store.pending.list();
   assert.deepEqual(pool.waiting(), [{ wallet: pending!.wallet, kind: "pool" }]);
   await pool.keep();
@@ -101,9 +101,9 @@ test("board enrollment takes the worker out of desk quotes without replacing its
   assert.deepEqual(pool.waiting(), []);
   assert.equal(pool.pick("pool")?.id, 8n);
   assert.equal(pool.boardReady(normal), false);
-  assert.equal(ask(request, "test", { admitted: true }).terms.agentId, "8");
-  assert.throws(() => ask({ ...request, agent: "7" }, "test", { admitted: true }), { code: "agent_unavailable" });
-  assert.equal(ask({ ...request, agent: "8" }, "test", { admitted: true }).terms.agentId, "8");
+  assert.equal((await ask(request, "test", { admitted: true })).terms.agentId, "8");
+  await assert.rejects(ask({ ...request, agent: "7" }, "test", { admitted: true }), { code: "agent_unavailable" });
+  assert.equal((await ask({ ...request, agent: "8" }, "test", { admitted: true })).terms.agentId, "8");
 });
 
 test("neither side of a mismatched board identity can be selected, funded or rotated for the desk", async t => {

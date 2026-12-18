@@ -33,7 +33,7 @@ test("the release pins one external poster, an exact bond and a bounded total", 
   ]) assert.throws(() => boardSettings(JSON.stringify({ ...terms, ...change })));
 });
 
-function fixture() {
+function fixture(reserve: Parameters<typeof boardChain>[4] = { bondFloor: floor, bonds: 2n }) {
   const values = {
     chain: CHAIN_ID, registry: IDENTITY_REGISTRY, ownerOf: wallet, getAgentWallet: wallet,
     runtime: { evidenceType: "tdx", measurement, binding: bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 7n, wallet), evidenceHash: evidenceHashOf(evidence) },
@@ -72,7 +72,7 @@ function fixture() {
     },
   };
   const chains = { reads, chain: { id: CHAIN_ID } } as unknown as Chains;
-  return { values, chain: boardChain(chains, pool, settings, measurement, { bondFloor: floor, bonds: 2n }) };
+  return { values, chain: boardChain(chains, pool, settings, measurement, reserve) };
 }
 
 test("all job reads share a block and new terms never mask a pause", async () => {
@@ -116,6 +116,25 @@ test("the bond and transaction reserve must be additional to desk funds and allo
   values.allowance = 1n;
   assert.equal(await chain.allowance(), 1n);
   await assert.rejects(chain.funded(), /allowance/);
+});
+
+test("a reserve read at each check holds back what the desk owes at that moment, and never less than one job's gas", async () => {
+  let reserve = { bondFloor: 0n, bonds: 0n };
+  const { values, chain } = fixture(() => reserve);
+  values.fee = 25_000_000n;
+  values.balanceOf = bond;
+  values.gas = MIN_GAS + BigInt(terms.gasWei);
+  await assert.rejects(chain.funded(), /reserves/, "with no hire owed, one job's gas still stays for the next");
+  values.gas = 3_246_200n * values.fee + BigInt(terms.gasWei);
+  await chain.funded();
+  reserve = { bondFloor: 1n, bonds: 1n };
+  await assert.rejects(chain.funded(), /reserves/, "an accepted hire now waits for its bond");
+  values.balanceOf = bond + 1n;
+  await chain.funded();
+  reserve = { bondFloor: 1n, bonds: 2n };
+  await assert.rejects(chain.funded(), /reserves/, "and two hires for two jobs' gas");
+  values.gas = 2n * 3_246_200n * values.fee + BigInt(terms.gasWei);
+  await chain.funded();
 });
 
 test("preserve the desk gas for all its funded jobs when gas prices rise", async () => {
@@ -228,6 +247,9 @@ test("a local wallet signs only the six exact calls, with explicit fees reserved
   await worker.send(agent, cases[4]![0], () => {}, (hash) => taken.push(hash));
   assert.equal(await worker.standing(unsent, nonce), "passed");
   assert.equal(await worker.standing(taken[0]!, nonce), "held", "a node has the one that took the nonce");
+  // Journalled before nonces were: only whether the node has it.
+  assert.equal(await worker.standing(unsent), "free");
+  assert.equal(await worker.standing(taken[0]!), "held");
 
   // A wallet with too little ETH for the gas signs nothing.
   await client.setBalance({ address: account.address, value: 1n });

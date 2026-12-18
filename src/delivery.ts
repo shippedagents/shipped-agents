@@ -3,6 +3,7 @@ import { canonical } from "@shippedcalls/sdk";
 import type { CheckResult, Line } from "./lines.ts";
 import { parse, plainText, type Block, type Inline } from "./markdown.ts";
 import { plural } from "./plural.ts";
+import { manifestHash, sectionText, type Manifest, type PartEntry, type PartRecord } from "./subagents/manifest.ts";
 
 /**
  * Step one of a two-step delivery: what a job's reviewer reads before ruling, and what its hash on the job binds.
@@ -32,7 +33,14 @@ import { plural } from "./plural.ts";
  */
 export const DELIVERY_V1 = "shipped-agents/delivery/v1";
 export const DELIVERY_V2 = "shipped-agents/delivery/v2";
-export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2;
+/**
+ * v3, for a hire whose parts are worked by subagents: each part with the client's own title, whether it was delivered and
+ * the size of its section, in place of the outline, whose first twelve headings could not show a hundred parts; the hash
+ * of the manifest the agent signed; and the stuck points as v2 shows them. The counts are the parts' own added up.
+ */
+export const DELIVERY_V3 = "shipped-agents/delivery/v3";
+export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2 | typeof DELIVERY_V3;
+export const DELIVERY_FORMATS: readonly string[] = [DELIVERY_V1, DELIVERY_V2, DELIVERY_V3];
 
 /**
  * How step one cuts a piece of the agent's text: after `words` words or `chars` characters, whichever comes first. Text
@@ -72,6 +80,8 @@ interface ReportLike {
     ledgerHead: Hash;
     deliveredAt: number;
     workroom?: unknown;
+    parts?: { title: string; summary: number; section: [number, number] }[];
+    subagents?: Manifest;
   };
   deliverableHash: Hash;
   transcript: Line[];
@@ -112,8 +122,22 @@ export interface DeliveryDocument {
   workroom?: WorkroomStep;
   /** v2: the body's sections in order, as `outlineOf` reads them. */
   outline?: OutlineSection[];
-  /** v2: the first places the agent got stuck, as `stuckOf` shows them, and how many more there are. */
+  /** v3: each part in order, as `partsOf` reads them from the manifest and the body, and the manifest's hash. */
+  parts?: PartStep[];
+  subagents?: Hash;
+  /** v2 and v3: the first places the agent got stuck, as `stuckOf` shows them, and how many more there are. */
   stuck?: StuckStep;
+}
+
+/**
+ * One part of a hire worked by subagents, as step one shows it: the client's own title for it, whether it was delivered,
+ * the size of its section, and how many places its subagent got stuck.
+ */
+export interface PartStep extends Pick<OutlineSection, "words" | "tables" | "links" | "code"> {
+  part: number;
+  title: string;
+  state: PartEntry["state"];
+  stuck: number;
 }
 
 /** The stuck points step one shows, each cut and with its addresses left out, and how many it leaves out after them. */
@@ -209,6 +233,12 @@ function placeOf(line: Line): [string, string, string] | null {
   return null;
 }
 
+/** The origin of an endpoint as a part's record lists it: its method and path left out. */
+const originIn = (endpoint: string) => {
+  const url = endpoint.split(" ").find((word) => word.includes("://"));
+  return url && URL.canParse(url) ? new URL(url).origin : endpoint;
+};
+
 /** How many origins a report's requests went to. A request with no URL, such as a search or an MCP tool, has its tool or server as its origin. */
 function originCount(requests: readonly RequestLines[]): number {
   return new Set(requests.map((r) => placeOf(r[0]!)?.[1]).filter((o): o is string => o !== undefined)).size;
@@ -220,6 +250,12 @@ function originCount(requests: readonly RequestLines[]): number {
  * and `stuck` are the deliverable's own lists.
  */
 export function sectionsOf(report: ReportLike): Record<Section, unknown[]> {
+  const subagents = report.deliverable.subagents?.parts;
+  if (subagents) {
+    // Each part's requests are in its own transcript, which the report names by its head: the report holds the counts.
+    const records = subagents.filter((e) => e.state === "delivered").map((e) => ({ part: e.part, ...e.record }));
+    return { requests: records.flatMap((r) => Array.from({ length: r.requests }, (_, n) => [r.part, n + 1])), payments: report.deliverable.payments, stuck: report.deliverable.stuck, endpoints: [...new Set(records.flatMap((r) => r.endpoints))].sort() };
+  }
   const results = new Map<string, Line>();
   for (const line of report.transcript) if ((line.type === "tool_result" || line.type === "mcp_result") && line.id) results.set(`${line.type}:${line.id}`, line);
   const requests: RequestLines[] = [];
@@ -244,6 +280,7 @@ export function outcomeOf(report: ReportLike, deadline: number | null): Outcome 
     const sum = settled.get(key) ?? { chainId: p.chainId, asset: p.asset, amount: 0n, payments: 0 };
     settled.set(key, { ...sum, amount: sum.amount + BigInt(p.amount), payments: sum.payments + 1 });
   }
+  const parts = d.subagents?.parts.flatMap((e) => (e.state === "delivered" ? [e.record.paidCalls] : []));
   // A request paid over x402 carries `paid` in its result; its status is the server's answer to the paid call.
   const paid = report.transcript.filter((l) => l.type === "tool_result" && REQUEST_TOOLS.has(l.name) && (l.output as { paid?: unknown } | null)?.paid);
   const succeeded = paid.filter((l) => {
@@ -253,8 +290,30 @@ export function outcomeOf(report: ReportLike, deadline: number | null): Outcome 
   return {
     onTime: deadline === null ? null : d.deliveredAt <= deadline,
     settled: [...settled.values()].sort((a, b) => a.chainId - b.chainId || a.asset.localeCompare(b.asset)).map((s) => ({ ...s, amount: s.amount.toString() })),
-    ...(paid.length ? { paidCalls: { paid: paid.length, succeeded: succeeded.length } } : {}),
+    ...paidCallsOf(parts ?? [{ paid: paid.length, succeeded: succeeded.length }]),
   };
+}
+
+const paidCallsOf = (list: { paid: number; succeeded: number }[]) => {
+  const paid = list.reduce((n, c) => n + c.paid, 0);
+  return paid ? { paidCalls: { paid, succeeded: list.reduce((n, c) => n + c.succeeded, 0) } } : {};
+};
+
+/** What a part's own transcript says of its requests: how many, where each went, and how the paid ones were answered. */
+export function partRecordOf(lines: readonly Line[]): PartRecord {
+  const report = { deliverable: { payments: [], stuck: [] }, transcript: lines } as unknown as ReportLike;
+  const { requests, endpoints } = sectionsOf(report);
+  return { transcript: lines.at(-1)!.hash, lines: lines.length, requests: requests.length, endpoints: endpoints as string[], paidCalls: outcomeOf(report, null).paidCalls ?? { paid: 0, succeeded: 0 }, at: lines.at(-1)!.at };
+}
+
+/** The parts as step one shows them, read from the manifest and the sections it places in the body. */
+export function partsOf(d: ReportLike["deliverable"]): PartStep[] {
+  return (d.subagents?.parts ?? []).map((e, i) => {
+    const { title, section } = d.parts![i]!;
+    const size: OutlineSection = { heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 };
+    if (e.state === "delivered") tally(parse(sectionText(d.body, section) ?? ""), size);
+    return { part: e.part, title, state: e.state, words: size.words, tables: size.tables, links: size.links, code: size.code, stuck: e.state === "delivered" ? e.stuck : 0 };
+  });
 }
 
 const salted = (salt: Hash | undefined, bytes: Hex) => keccak256(salt ? concat([salt, bytes]) : bytes);
@@ -403,12 +462,13 @@ export function deliveryOf(served: string, deadline: number | null, format: Deli
     termsHash: d.termsHash,
     outcome: outcomeOf(report, deadline),
     delivered: { at: d.deliveredAt, deadline },
-    counts: { ...(Object.fromEntries(SECTIONS.map((s) => [s, sections[s].length])) as Record<Section, number>), origins: originCount(sections.requests as RequestLines[]) },
+    counts: { ...(Object.fromEntries(SECTIONS.map((s) => [s, sections[s].length])) as Record<Section, number>), origins: d.subagents ? new Set((sections.endpoints as string[]).map(originIn)).size : originCount(sections.requests as RequestLines[]) },
     sections: Object.fromEntries(SECTIONS.map((s) => [s, sectionHash(report.salt, sections[s])])) as Record<Section, Hash>,
     payments: d.payments.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, tx: p.tx, status: p.status })),
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
     ...(d.workroom !== undefined ? { workroom: workroomStepOf(report) } : {}),
     ...(format === DELIVERY_V2 ? { outline: outlineOf(d.body ?? ""), stuck: stuckOf(d.stuck ?? []) } : {}),
+    ...(format === DELIVERY_V3 ? { parts: partsOf(d), ...(d.subagents ? { subagents: manifestHash(d.subagents) } : {}), stuck: stuckOf(d.stuck ?? []) } : {}),
   };
 }
 
@@ -445,6 +505,8 @@ export function checkDelivery(delivery: string, served: string, format: Delivery
   for (const k of ["taskId", "agentId", "client", "engagementId", "jobId", "termsHash"] as const) if (doc[k] !== mine[k]) problems.push(`The report's ${k} is not step one's.`);
   if (canonical(doc.workroom ?? null) !== canonical(mine.workroom ?? null)) problems.push("The report's record of its workroom, files and checks does not give what step one shows of them.");
   if (canonical(doc.outline ?? null) !== canonical(mine.outline ?? null)) problems.push("The report's body does not have the outline step one shows.");
+  if (canonical(doc.parts ?? null) !== canonical(mine.parts ?? null)) problems.push("The report's parts are not the ones step one shows.");
+  if ((doc.subagents ?? null) !== (mine.subagents ?? null)) problems.push("The report's manifest of its parts does not hash to the one step one holds.");
   if (canonical(doc.stuck ?? null) !== canonical(mine.stuck ?? null)) problems.push("The report's stuck points are not the ones step one shows.");
   return problems;
 }

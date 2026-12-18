@@ -5,7 +5,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { readDir, toBundle } from "../src/skills/check.ts";
 import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreachable } from "../src/client/errors.ts";
 import { headerHtml, footerHtml } from "../web/chrome.ts";
-import { loadDesk } from "../web/desk.ts";
+import { loadDesk, session } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { date, dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, councilShort, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
@@ -17,8 +17,10 @@ import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
 import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
+import { elsewhere } from "../web/work.ts";
 import { skillFolder } from "./web-flows.ts";
-import type { TaskView } from "../src/client.ts";
+import type { DeskConfig, Eip1193, TaskView } from "../src/client.ts";
+import type { Hires } from "../src/hires.ts";
 
 const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" }, workerBondBps: 1000 };
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -134,6 +136,19 @@ test("run and seat forms: an https docs address, payees that are addresses, and 
   assert.equal(fieldOf("run", "bad_request", "docsUrl: Give the docs as an https URL."), "docsUrl");
   assert.equal(fieldOf("job", "bad_request", "reviewer: Name council"), "reviewerWallet");
   assert.equal(fieldOf("job", "no_agent", "No agent is free"), null);
+  const settling = problemOf(new DeskRefusal(402, "settlement_pending", "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow https://desk.example/v1/quotes/q until it shows the outcome."));
+  assert.deepEqual([settling.title, /\/v1\/|https?:/.test(settling.detail), /do not pay again/.test(settling.detail)], ["Your payment is still settling", false, true]);
+  assert.doesNotMatch(problemOf(new DeskRefusal(402, "payment_not_settled", "x")).detail, /nothing was charged/i, "a payment already sent may still land, and then goes back");
+  // The desk's words for these name request headers and fields, which the page never shows.
+  const apiWords = /X-Wallet|X-Team-Terms|modelKey|visibility|caps\.|headers?\b/i;
+  for (const [status, code, words] of [
+    [401, "signature_required", "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers."],
+    [409, "client_outdated", "This seat runs on your own model key, and version 0.1.0 cannot check a renewal that keeps it. Renew with modelKey set to null."],
+    [400, "model_key_public", "A public hire runs on the desk's model. Ask again with visibility parties, or leave visibility out."],
+  ] as const) {
+    const shown = problemOf(new DeskRefusal(status, code, words));
+    assert.doesNotMatch(`${shown.title} ${shown.detail}`, apiWords, code);
+  }
 });
 
 function memory(): Store {
@@ -155,6 +170,11 @@ test("saved hires: a quote is kept for resume, found again by its task, and drop
   store.note({ kind: "task", id: "t3", product: "run", title: "A", at: 1 });
   store.note({ kind: "task", id: "t3", product: "run", title: "B", at: 2 });
   assert.deepEqual(store.work().map((w) => w.title), ["B"], "noting again moves an item up instead of repeating it");
+  const team = { kind: "team" as const, id: "bundle", product: "seat" as const, title: "Team of 2 seats", at: 3, seats: ["7", "8"] };
+  store.note(team);
+  const seat = (agentId: string) => ({ agentId }) as Hires["seats"][number];
+  assert.deepEqual(elsewhere(store.work(), { hires: [], seats: [seat("7")] }).map((w) => w.id), ["bundle", "t3"], "a team stays listed while the desk's list misses one of its seats");
+  assert.deepEqual(elsewhere(store.work(), { hires: [], seats: [seat("7"), seat("8")] }).map((w) => w.id), ["t3"]);
 });
 
 const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, notice: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
@@ -358,4 +378,41 @@ test("money is in once a job is funded and until it goes back, once a run or a s
   assert.equal(moneyIn({ product: "run", state: "working", payment: "held" }), true);
   assert.equal(moneyIn({ product: "seat", state: "working" }), true);
   assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
+});
+
+test("the web app's hiring client signs its seat reads as its reader does, so a read on a proof the wallet just gave opens no second prompt", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const origin = "https://desk.test";
+  const prompts: string[] = [];
+  const provider: Eip1193 = {
+    request: async ({ method, params }: { method: string; params?: unknown }) => {
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return [account.address];
+      if (method !== "personal_sign") throw new Error(`no ${method} here`);
+      const [raw] = params as [`0x${string}`];
+      prompts.push(raw);
+      return account.signMessage({ message: { raw } });
+    },
+  };
+  const config = { publicUrl: origin, chainId: 4663, engagementRegistry: "0x00000000000000000000000000000000000000e1" } as unknown as DeskConfig;
+  const proofs: (string | null)[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/config") return Response.json(config);
+    if (path === "/v1/quotes" || path === "/v1/seats/12") {
+      proofs.push(request.headers.get("x-wallet-signature"));
+      return Response.json(path === "/v1/quotes" ? { quoteId: "q" } : { state: "active" }, { status: path === "/v1/quotes" ? 201 : 200 });
+    }
+    return Response.json({ error: "not_found", detail: "Not here." }, { status: 404 });
+  }) as typeof fetch;
+  try {
+    const s = session({ origin, config, settings: { rpc: [] }, provider, account: account.address, confirm: () => true });
+    await s.reader.quote({ product: "seat", client: account.address, agentId: "12", brief: "Answer our partner inbox." } as never);
+    await s.client.seat.status("12");
+    assert.equal(prompts.length, 1, "one prompt: the renewal's read proof, which the hiring client's read reuses");
+    assert.deepEqual([proofs.length, new Set(proofs).size], [2, 1]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

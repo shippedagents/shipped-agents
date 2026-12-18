@@ -8,8 +8,9 @@ import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { Advice, Unreviewed } from "./shapes.ts";
 import type { AssetRule, Policy } from "./policy.ts";
+import { keysOut } from "./deskkey.ts";
 import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
-import type { Terms } from "./quote.ts";
+import { SCREEN_READS, SCREEN_READS_PARTS, type Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
 import { venueName, type Mandate } from "./trading/mandate.ts";
 
@@ -81,10 +82,10 @@ export type ScreenSettings = ReturnType<typeof screenSettings>;
  * What the fixed rules read of a brief: with the hire's own amounts in USDG units, its price and a job's bond, when they
  * are known. Money the brief names at one of those is what the client pays or the agent locks, never a purchase.
  */
-type Checked = Pick<Terms, "product" | "brief" | "deadline" | "trading"> & { own?: readonly bigint[] };
+type Checked = Pick<Terms, "product" | "brief" | "deadline" | "trading" | "subagents"> & { own?: readonly bigint[] };
 
 /** What the review reads: the terms, or a draft that has no quote and so no price yet. */
-type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills" | "trading"> & { price?: Terms["price"] };
+type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills" | "trading" | "subagents"> & { price?: Terms["price"] };
 
 /** A brief as the client has written it so far, before any quote: what the desk's advice reads. */
 export interface Draft {
@@ -345,7 +346,7 @@ function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
   // Spaces count the words of spaced scripts, symbols included; the dictionary counts those of the others.
   const words = Math.max(brief.trim().split(/\s+/).filter(Boolean).length, [...WORDS.segment(brief)].filter((s) => s.isWordLike).length);
   if (words < 5 || weightOf([...brief.trim()]) < 20) return decline("too_short", "The brief is too short to say what the agent should deliver.");
-  if (brief.length > 10_000) return decline("too_long", "The brief is longer than the desk reviews.");
+  if (brief.length > (terms.subagents ? SCREEN_READS_PARTS : SCREEN_READS)) return decline("too_long", "The brief is longer than the desk reviews.");
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f‪-‮⁦-⁩]/.test(brief)) return decline("hidden_text", "The brief carries control or direction characters.");
   if (/[A-Za-z0-9+/=_-]{200,}/.test(brief.replace(/https?:\/\/\S+/g, ""))) return decline("encoded", "The brief carries an encoded block the desk cannot review.");
   const letters = [...brief].filter((c) => /\p{L}/u.test(c));
@@ -470,6 +471,7 @@ function briefFor(terms: Reviewed, ctx: ScreenContext): string {
     `One run of the agent takes at most ${Math.round(ctx.maxSeconds / 60)} minutes.`,
     `The agent pays in: ${assets.join("; ")}.`,
     terms.product === "seat" && terms.trading ? `The client signed a trading mandate with this seat: the agent trades the client's own ${venueName(terms.trading.venue)} account, in ${terms.trading.markets.join(", ")} only, through a key the client approved there. The desk signs only orders, cancels and margin settings with it, each checked against the mandate's limits on position size, leverage and loss. Trading that account within the mandate is work the agent can do; trading anything else is not.` : null,
+    terms.subagents ? "This brief is a hire in parts. Each part is worked by an agent of its own, in a run of its own, so judge each part's breadth by itself. Decline the hire when any part has to be declined, and say which." : null,
     "",
     "<brief>",
     terms.brief.replace(/<(\s*\/?\s*brief)/gi, "&lt;$1"),
@@ -500,7 +502,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
   const advised = new Map<string, { advice: Advice; at: number }>();
   const advising = new Map<string, Promise<Advice>>();
 
-  const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds, ...(terms.product === "seat" && terms.trading ? { trading: terms.trading } : {}) });
+  const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds, ...(terms.product === "seat" && terms.trading ? { trading: terms.trading } : {}), ...(terms.subagents ? { subagents: true } : {}) });
 
   function cached(key: string): Verdict | null {
     const row = db.prepare("select verdict, at from screen_verdicts where key = ?").get(key) as { verdict: string; at: number } | undefined;
@@ -508,15 +510,17 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return { ...(JSON.parse(row.verdict) as Verdict), by: "cache" };
   }
 
-  function admitted(client: string): Verdict | null {
+  /** Counts `reviews` more for the client and the desk, all or none: a hire read in pieces is let in whole. */
+  function admitted(client: string, reviews = 1): Verdict | null {
     const at = now();
     db.prepare("delete from screen_calls where at < ?").run(at - 86_400);
     const count = (sql: string, ...args: (string | number)[]) => Number((db.prepare(sql).get(...args) as { n: number }).n);
-    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) >= settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
+    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) + reviews > settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
     const who = client.toLowerCase();
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) >= settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) >= settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
-    db.prepare("insert into screen_calls (client, at) values (?, ?)").run(who, at);
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) + reviews > settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) + reviews > settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
+    const add = db.prepare("insert into screen_calls (client, at) values (?, ?)");
+    for (let n = 0; n < reviews; n++) add.run(who, at);
     return null;
   }
 
@@ -561,6 +565,8 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
           if (unmetered) throw unmetered;
         } else if (bound) throw new Error("The review returned no model usage.");
       } catch (error) {
+        // No desk key had credit, so the review was never sent: its hold on the review budget goes.
+        if (reserved && keysOut(error)) db.prepare("delete from screen_budget where id = ?").run(reserved);
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
         return retry("screen_unavailable", UNAVAILABLE, "Try again in a minute.", 60);
@@ -604,9 +610,33 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     while (advised.size > ADVICE_KEPT) advised.delete(advised.keys().next().value!);
   }
 
-  async function screen(terms: Terms): Promise<Verdict> {
-    const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
-    const tight = check({ ...terms, own: [BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? 0)].filter((units) => units > 0n) }, ctx);
+  /**
+   * A hire worked by subagents is read in `pieces`, as one hire: the rules run on all of it first, then its client is
+   * charged a review for each piece not read before, and a hire it has no room for is refused before any is read. The
+   * first refusal in their order answers.
+   */
+  async function screenHire(pieces: readonly Terms[]): Promise<Verdict> {
+    for (const piece of pieces) {
+      const found = ruled(piece);
+      if (typeof found !== "boolean") return found;
+    }
+    if (!api) return NO_KEY;
+    const unread = pieces.filter((piece) => !cached(keyOf(piece)) && !inflight.has(keyOf(piece)));
+    // More than a wallet's whole hour could never be let in, however long it waited.
+    if (unread.length > settings.perClientHour) return decline("too_long", "The hire's briefs together are longer than the desk reviews for one wallet in an hour.");
+    const limited = unread.length ? admitted(pieces[0]!.client, unread.length) : null;
+    if (limited) return limited;
+    const verdicts = await Promise.all(pieces.map((piece) => screen(piece, true)));
+    return verdicts.find((v) => v.decision !== "take") ?? verdicts[0]!;
+  }
+
+  const contextNow = (): ScreenContext => ({ policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() });
+  const ruled = (terms: Terms) => check({ ...terms, own: [BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? 0)].filter((units) => units > 0n) }, contextNow());
+
+  /** `counted`: its review is already counted for the client, as part of its hire's. */
+  async function screen(terms: Terms, counted = false): Promise<Verdict> {
+    const ctx = contextNow();
+    const tight = ruled(terms);
     if (typeof tight !== "boolean") return tight;
     if (!api) return NO_KEY;
     const key = keyOf(terms);
@@ -614,7 +644,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     if (hit) return hit;
     const running = inflight.get(key);
     if (running) return running;
-    const limited = admitted(terms.client);
+    const limited = counted ? null : admitted(terms.client);
     if (limited) return limited;
     const work = review(terms, ctx).then((verdict) => {
       const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;
@@ -636,7 +666,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
      * Call after the client's signature is verified and before anything is recorded or sent on chain. What the client
      * can change after a decline is `changeFor` its code, in the same words the advice uses.
      */
-    screen,
+    screen: (terms: Terms, pieces?: readonly Terms[]) => (pieces ? screenHire(pieces) : screen(terms)),
 
     /**
      * The desk's answer on a draft. `admit` is asked just before the model would review it, and answers why not when a
@@ -690,5 +720,5 @@ function adviceOf(verdict: Verdict): Advice {
 
 export type Screen = ReturnType<typeof createScreen>;
 
-/** The API the screen calls, from the desk's model key. */
-export const screenApi = (apiKey: string | null): ScreenApi | null => (apiKey ? (new Anthropic({ apiKey, maxRetries: 1 }).beta.messages as unknown as ScreenApi) : null);
+/** The API the screen calls, from the desk's own Anthropic client (src/deskkey.ts). */
+export const screenApi = (client: Anthropic | null): ScreenApi | null => (client ? (client.beta.messages as unknown as ScreenApi) : null);

@@ -22,6 +22,8 @@ import { confirm, submit, USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
+import type { DeskKeys, DeskKeyView } from "./deskkey.ts";
+import { plural } from "./plural.ts";
 import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Featured, FeaturedState } from "./featured.ts";
@@ -96,6 +98,8 @@ export interface OpsDeps {
   invites?: Invites;
   /** The report the home page shows as an example (src/featured.ts). */
   featured?: Pick<Featured, "state" | "set" | "clear"> | null;
+  /** The desk's own Anthropic API keys (src/deskkey.ts): which one its model calls go out on. */
+  modelKeys?: Pick<DeskKeys, "view" | "retry" | "out"> | null;
   log: Logger;
 }
 
@@ -117,7 +121,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -378,19 +382,20 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     const to = q.to ?? Math.floor(Date.now() / 1000) + 1;
     const from = q.from ?? to - 30 * 86_400;
     const rows = store.db.prepare("select * from tasks where created_at >= ? and created_at < ? order by created_at").all(from, to) as unknown as TaskRow[];
-    const products: Record<Product, { tasks: number; model: bigint; spend: Map<string, bigint> }> = { job: { tasks: 0, model: 0n, spend: new Map() }, run: { tasks: 0, model: 0n, spend: new Map() }, seat: { tasks: 0, model: 0n, spend: new Map() } };
+    const products: Record<Product, { tasks: number; model: bigint; clientKey: bigint; spend: Map<string, bigint> }> = { job: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() }, run: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() }, seat: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() } };
     const tasks = rows.map((task) => {
       const used = usage.task(task);
       const total = products[task.product];
       total.tasks++;
       total.model += BigInt(used.model);
+      total.clientKey += BigInt(used.clientKey);
       for (const [key, amount] of Object.entries(used.spend)) total.spend.set(key, (total.spend.get(key) ?? 0n) + BigInt(amount));
       return { taskId: task.id, product: task.product, parent: task.parent, agentId: task.agent_id, state: task.state, createdAt: task.created_at, ...used };
     });
     return c.json({
       from,
       to,
-      products: Object.fromEntries(Object.entries(products).map(([k, v]) => [k, { tasks: v.tasks, model: v.model.toString(), spend: Object.fromEntries([...v.spend].map(([key, amount]) => [key, amount.toString()])) }])),
+      products: Object.fromEntries(Object.entries(products).map(([k, v]) => [k, { tasks: v.tasks, model: v.model.toString(), clientKey: v.clientKey.toString(), spend: Object.fromEntries([...v.spend].map(([key, amount]) => [key, amount.toString()])) }])),
       tasks,
     });
   });
@@ -425,7 +430,20 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   app.get("/status", (c) => {
     const state = paused().state();
     const open = alerts?.list();
-    return c.json({ paused: state, takesNewWork: state === null, inviteOnly: config.inviteOnly === true, invited: invites?.count() ?? 0, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+    return c.json({ paused: state, takesNewWork: state === null, inviteOnly: config.inviteOnly === true, invited: invites?.count() ?? 0, modelKey: modelKeys?.view() ?? null, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+  });
+
+  // The desk's own model keys: which one its calls go out on, and a try of one now, at the operator's word.
+  const keys = () => {
+    if (!modelKeys) throw new DeskError(503, "unavailable", "This desk has no model key: set SA_ANTHROPIC_API_KEY.");
+    return modelKeys;
+  };
+  app.get("/model-key", (c) => c.json({ modelKey: keys().view() }));
+  app.post("/model-key", async (c) => {
+    const { key } = bodyOf(z.strictObject({ key: z.number().int().min(1).describe("The key to try now, by its position.") }), await body(c));
+    const held = keys().view().keys.length;
+    if (key > held) throw new DeskError(409, "no_such_key", `This desk has ${plural(held, "model key")}. Name one by its position, from 1.`);
+    return c.json({ modelKey: await keys().retry(key) });
   });
 
   // The invite list: wallets an operator adds or takes off, and codes for people whose wallet is not known yet.
@@ -481,6 +499,7 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   app.post("/resume", async (c) => {
     const version = pauseVersion;
     bodyOf(z.strictObject({}), await body(c));
+    if (modelKeys?.out()) throw new DeskError(409, "model_keys_out", "No Anthropic API key of this desk can be used. Restore one, run ops model-key with its position, then resume.");
     if (board && (!await board.canResume?.(async () => !(await funding()).length) || version !== pauseVersion)) {
       throw new DeskError(409, "board_hold", "Release the board worker or verify both independent workers and fund the desk before resuming.");
     }
@@ -533,7 +552,9 @@ Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
-  resume                       Take new work again.
+  resume                       Take new work again. Refused while no model key can be used.
+  model-key [<position>]       Which of the desk's Anthropic API keys its model calls go out on, and which Anthropic
+                               refused, by position. Naming one tries it now; calls go to the earliest that works.
   invite <wallet> [--note <who>]
                                Put a wallet on the invite list: while SA_INVITE_ONLY is on, it gets quotes and hires.
   invite --code [--uses 1] [--expires 14d] [--note <who>]
@@ -671,6 +692,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     status: () => ["GET", "/v1/ops/status"],
     pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
     resume: () => ["POST", "/v1/ops/resume", {}],
+    "model-key": () => (args.length === 0 ? ["GET", "/v1/ops/model-key"] : args.length === 1 && /^[1-9]$/.test(args[0]!) ? ["POST", "/v1/ops/model-key", { key: Number(args[0]) }] : null),
     invite: () => {
       const note = flags.get("note") ?? null;
       if (code) {
@@ -815,6 +837,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     // Whether the desk takes new work comes first, in words, so a pause is never read past.
     if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));
     if (response.ok && command === "status") out(inviteLine(answer as { inviteOnly?: boolean; invited?: number }));
+    if (response.ok && (command === "status" || command === "model-key")) out(keyLine((answer as { modelKey: DeskKeyView | null }).modelKey));
     if (response.ok && (command === "feature" || command === "featured" || command === "unfeature")) out(featuredLine((answer as { featured: FeaturedState | null }).featured));
     // The code is shown this once: the desk keeps only its hash.
     if (response.ok && command === "invite" && code) {
@@ -832,6 +855,17 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
 
 const pauseLine = ({ paused }: { paused: { since: number; reason: string } | null }) =>
   paused ? `PAUSED since ${new Date(paused.since * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}: ${paused.reason}. No new quote, accept or paid hire is taken; work already accepted goes on. ops resume lifts it.` : "Taking new work.";
+
+const keyLine = (view: DeskKeyView | null) => {
+  if (!view) return "No model key is set: the desk takes no work.";
+  const at = (t: number) => new Date(t * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const refused = view.keys.filter((k) => k.refused).map((k) => `key ${k.position} was refused at ${at(k.refused!.at)} (${k.refused!.why})`).join("; ");
+  if (view.using === null) return `NO MODEL KEY THE DESK CAN USE: ${refused}. Model work waits. Restore a key, run ops model-key with its position, then ops resume.`;
+  const on = `Model calls go out on key ${view.using} of ${view.keys.length}`;
+  if (!refused) return `${on}.`;
+  const last = view.keys.filter((k) => !k.refused).length === 1;
+  return `${view.using > 1 || last ? on.toUpperCase() : on}${last ? ", THE LAST THAT CAN BE USED" : ""}: ${refused}. A key out of credit is tried again once a day; ops model-key <position> tries one now.`;
+};
 
 const inviteLine = ({ inviteOnly, invited = 0 }: { inviteOnly?: boolean; invited?: number }) =>
   inviteOnly ? `INVITE ONLY: new work is taken from the ${invited} invited ${invited === 1 ? "wallet" : "wallets"} alone.` : `Open to any wallet${invited ? ` (${invited} on the invite list, which applies once SA_INVITE_ONLY is 1)` : ""}.`;

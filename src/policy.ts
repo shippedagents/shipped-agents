@@ -37,7 +37,7 @@ export interface Policy {
    * dollar stablecoin; policies built by hand may leave it out.
    */
   dollars?: { caps: DollarCaps; assets: readonly string[] } | null;
-  /** Set for a seat's run only: what the seat may still pay this month. */
+  /** Set for a seat's run, what the seat may still pay this month, and for a hire's part, its share of the job's cap. */
   allowance?: Allowance | null;
   /** What a job's bond may be. Without it, no bond is posted. */
   bond?: BondRule | null;
@@ -93,6 +93,10 @@ export const dayOfBonds = (most: bigint, perDay: bigint, set: bigint | null = nu
 export interface Allowance {
   left: bigint;
   from: number;
+  /** Which of the agent's payments since then count: every one when absent, or only one part's of a hire worked by subagents. */
+  counts?: (payment: { scope: string; call?: string | null }) => boolean;
+  /** Set for one part of a hire worked by subagents: the allowance is the part's, and no seat's. */
+  part?: true;
   /** What the agent is told when the allowance stops a payment, where it has words of its own; otherwise null. */
   why?: () => string | null;
 }
@@ -298,7 +302,8 @@ export function checkBond(policy: Policy, spend: Spend, self: Address, { today =
   if (spend.amount <= 0n) throw new PolicyError("bad_amount", "A bond has to be more than zero.");
   const unit = ruleFor(policy, rule.chainId, rule.asset) ?? { decimals: 6, symbol: "USDG" };
   if (spend.amount > rule.most) throw new PolicyError("over_bond_cap", `A bond of ${format(spend.amount, unit)} is over the ${format(rule.most, unit)} bond on the largest job this desk quotes.`);
-  const day = bondDay(policy);
+  // A job accepted before the bond cap was set or lowered posts the bond its terms name: the day holds at least that.
+  const day = bondDay(policy) > spend.amount ? bondDay(policy) : spend.amount;
   const taken = today.reduce((sum, b) => sum + b.amount, 0n) + ahead;
   if (taken + spend.amount <= day) return;
   // Room opens as the oldest bonds stop counting; bonds still only promised free none.

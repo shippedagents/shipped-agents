@@ -2,8 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { EXPLORER } from "@shippedcalls/sdk";
 import type { RevisionsView, TaskView } from "../../src/client.ts";
 import { MAX_REVISIONS, noteLength, NOTE_MAX } from "../../src/signing.ts";
-import { endingLine } from "../../src/client/endings.ts";
-import { DELIVERY_V2 } from "../../src/delivery.ts";
+import { endingLine, partsLine } from "../../src/client/endings.ts";
 import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
@@ -12,7 +11,7 @@ import { href } from "../routes.ts";
 import { dueLine, moneyIn, phaseOf, viewerOf } from "../task.ts";
 import { seedOf, wholePose } from "../figure.ts";
 import { Figure3D } from "../figure3d.tsx";
-import { Addr, Button, Field, Label, Loading, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
+import { Addr, Button, described, Field, Label, Loading, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
 
 const PAYMENT: Record<string, string> = {
   pending: "Waiting to settle",
@@ -27,6 +26,9 @@ const PAYMENT: Record<string, string> = {
 
 /** A paid job can still be waiting for its report to be released. */
 const following = (t: Pick<TaskView, "state" | "product" | "sealed">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && (t.state === "delivered" || (t.state === "paid" && Boolean(t.sealed))));
+
+/** Whether a job or a run on the client's key can still make model calls: a run until it ends, a job until it is ruled on. */
+const keyInUse = (t: Pick<TaskView, "state" | "product">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && t.state === "delivered");
 
 export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
 
@@ -218,7 +220,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </Notice>
           )}
 
-          {terms?.parts && terms.parts.length > 1 && <HireParts parts={terms.parts} title={title} total={BigInt(terms.price.amount)} />}
+          {terms?.parts && terms.parts.length > 1 && <HireParts parts={terms.parts} title={title} total={BigInt(terms.price.amount)} progress={task.parts ?? null} />}
+          {task.parts && !terms?.parts && <PartsProgress parts={task.parts} />}
 
           {task.notice && (
             <Notice role="status" title="From the desk">
@@ -227,6 +230,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           )}
 
           <Actions task={task} terms={terms} viewer={viewer} refresh={refresh} />
+          {terms?.model && task.product !== "seat" && viewer === "client" && keyInUse(task) && <TaskModelKey task={task} />}
 
           <p class="status-line">
             {following(task) ? <span class="spinner" aria-hidden="true" /> : null}
@@ -253,14 +257,30 @@ export function TaskPage({ taskId }: { taskId: string }) {
 }
 
 /** A hire in parts: each part's share and brief, in the order the agent's report takes them, one section each. */
-function HireParts({ parts, title, total }: { parts: NonNullable<Shown["parts"]>; title: string; total: bigint }) {
+const PART_WORD = { queued: "Waiting to start", working: "Working", delivered: "Delivered", not_delivered: "Not delivered" } as const;
+
+/** How far a hire worked by subagents is, for someone who cannot read its terms: the line and a bar. */
+function PartsProgress({ parts }: { parts: NonNullable<TaskView["parts"]> }) {
+  return (
+    <div class="stack-sm">
+      <p>{partsLine(parts)}</p>
+      <progress class="parts-bar" max={parts.total} value={parts.delivered + parts.notDelivered} aria-label="Parts finished" />
+    </div>
+  );
+}
+
+function HireParts({ parts, title, total, progress }: { parts: NonNullable<Shown["parts"]>; title: string; total: bigint; progress: TaskView["parts"] | null }) {
+  const [open, setOpen] = useState(parts.length <= 10);
   return (
     <section class="stack-sm" aria-labelledby="hire-parts">
       <h2 id="hire-parts">The hire's {parts.length} parts</h2>
-      <p class="muted">The agent is asked for one report with a section for each part, in this order.</p>
-      <ol class="stack-sm">
+      <p class="muted">One report, with a section for each part in this order.</p>
+      {progress && <PartsProgress parts={progress} />}
+      {!open && <div><Button size="sm" aria-expanded={false} onClick={() => setOpen(true)}>Show every part</Button></div>}
+      {open && <ol class="stack-sm">
         {parts.map((part, i) => (
           <li key={i}>
+            {progress && <span class="part-state" data-state={progress.parts[i]}>{PART_WORD[progress.parts[i]!]}</span>}
             <strong>
               Part {i + 1}: {part.title ?? title}
             </strong>{" "}
@@ -270,7 +290,7 @@ function HireParts({ parts, title, total }: { parts: NonNullable<Shown["parts"]>
             <p class="muted">{part.brief ?? "From the hire's brief."}</p>
           </li>
         ))}
-      </ol>
+      </ol>}
     </section>
   );
 }
@@ -367,7 +387,7 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
           Public envelope
         </a>
       </div>
-      {task.product === "job" && task.state === "delivered" && task.revisions && viewer !== "other" && <Revise task={task} revisions={task.revisions} viewer={viewer} refresh={refresh} />}
+      {task.product === "job" && task.state === "delivered" && task.revisions && viewer !== "other" && <Revise task={task} revisions={task.revisions} parts={terms?.parts?.map((p) => p.title ?? terms.title ?? "") ?? []} viewer={viewer} refresh={refresh} />}
       {task.product === "job" && task.state === "delivered" && viewer === "reviewer" && terms && <Review task={task} terms={terms} refresh={refresh} />}
     </section>
   );
@@ -376,14 +396,79 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
 const REVISION_STATES: Record<string, string> = { asked: "Waiting for the agent", working: "The agent is working on it", delivered: "Delivered again" };
 
 /**
+ * The Anthropic API key a job or a run on the client's own key runs on, replaced or removed with the client's signature.
+ * The key is never shown.
+ */
+function TaskModelKey({ task }: { task: TaskView }) {
+  const { session } = useApp();
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState<"put" | "delete" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const run = async (kind: "put" | "delete", work: () => Promise<void>) => {
+    if (!session) return;
+    setBusy(kind);
+    setError(null);
+    setDone(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const put = (event: Event) => {
+    event.preventDefault();
+    void run("put", async () => {
+      await session!.client.modelKey.replace({ task: task.id }, value.trim());
+      setValue("");
+      setDone("The new key is stored, and Anthropic accepted it. The agent uses it from its next model call.");
+    });
+  };
+  const remove = () => run("delete", async () => setDone((await session!.client.modelKey.remove({ task: task.id })).detail));
+
+  return (
+    <section class="stack" aria-labelledby="model-key-head" style={{ marginTop: "8px" }}>
+      <h2 id="model-key-head" style={{ fontSize: "30px" }}>
+        Your Anthropic API key
+      </h2>
+      <p class="muted">This {task.product} runs on your own key: the agent's model calls go to Anthropic on it, and Anthropic bills them to your account. The key is sealed on the desk, sent only to Anthropic's API, and deleted once the hire ends. This page cannot show it.</p>
+      {done && (
+        <Notice tone="gold" role="status">
+          <p>{done}</p>
+        </Notice>
+      )}
+      {error !== null && <ProblemNotice error={error} />}
+      <form class="stack-sm" onSubmit={put}>
+        <Field id="task-model-key" label="New key" hint="From the Claude Console, under API keys. The desk checks it with Anthropic before it replaces the key the hire runs on.">
+          <input type="password" class="mono" id="task-model-key" value={value} onInput={(e) => setValue(e.currentTarget.value)} autoComplete="off" spellcheck={false} maxLength={512} />
+        </Field>
+        <div class="btn-row">
+          <Button kind="solid" type="submit" busy={busy === "put"} disabled={!session || busy !== null || !value.trim()}>
+            Sign and store
+          </Button>
+          <Button busy={busy === "delete"} disabled={!session || busy !== null} onClick={() => void remove()}>
+            Remove the key
+          </Button>
+        </div>
+      </form>
+      <p class="field-hint">{task.product === "job" ? "Removing the key stops the agent at its next model call. It then delivers what it has, marked as stopped, for your reviewer to rule on; before it posts its bond, it gives the job up and your payment is credited back." : "Removing the key stops the agent at its next model call. The run then fails, and your payment goes back."}</p>
+    </section>
+  );
+}
+
+/**
  * A note to the agent on step one, from the client or the reviewer, before the deadline: the agent works on it and
  * delivers again, and step one stays as it is until the new one is on the job. The notes so far are read on request,
  * with the wallet's read signature.
  */
-function Revise({ task, revisions, viewer, refresh }: { task: TaskView; revisions: NonNullable<TaskView["revisions"]>; viewer: string; refresh: () => void }) {
+function Revise({ task, revisions, parts, viewer, refresh }: { task: TaskView; revisions: NonNullable<TaskView["revisions"]>; parts: string[]; viewer: string; refresh: () => void }) {
   const { session } = useApp();
   const now = useNow(30_000);
   const [note, setNote] = useState("");
+  const [part, setPart] = useState(1);
   const [busy, setBusy] = useState<"send" | "read" | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notes, setNotes] = useState<RevisionsView | null>(null);
@@ -395,7 +480,7 @@ function Revise({ task, revisions, viewer, refresh }: { task: TaskView; revision
     setBusy("send");
     setError(null);
     try {
-      setNotes(await session.client.revise(task.id, note));
+      setNotes(await session.client.revise(task.id, note, task.parts ? { part } : {}));
       setNote("");
       refresh();
     } catch (e) {
@@ -434,6 +519,17 @@ function Revise({ task, revisions, viewer, refresh }: { task: TaskView; revision
           <p class="mono" style={{ fontSize: "13px" }}>
             {revisions.left} of {MAX_REVISIONS} notes left. Notes are taken until {dateTime(revisions.until)}.
           </p>
+          {task.parts && (
+            <Field id="revision-part" label="Part" hint="Each note is about one part. The others stay as they were delivered.">
+              <select {...described("revision-part", { hint: true })} value={String(part)} onChange={(e) => setPart(Number(e.currentTarget.value))}>
+                {task.parts.parts.map((state, i) => (
+                  <option key={i} value={i + 1}>
+                    {`Part ${i + 1}${parts[i] ? `: ${parts[i]}` : ""}${state === "not_delivered" ? " (not delivered)" : ""}`}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field id="revision-note" label="Note to the agent" hint={task.visibility === "public" ? "Anyone can read this note. Leave out private information. The note also goes into the work log." : "Say what to change against the brief. The client and reviewer can read the note. It also goes into the work log."} count={{ n: length, max: NOTE_MAX }}>
             <textarea id="revision-note" rows={4} value={note} onInput={(e) => setNote(e.currentTarget.value)} placeholder="Give the source for each seller's monthly volume." />
           </Field>
@@ -605,7 +701,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       </h2>
       <p class="muted">
         {task.delivery
-          ? `You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one ${terms.stepOne === DELIVERY_V2 ? "shows its outline, where the agent got stuck, and a count of each part" : "counts each part of it"}. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas.`
+          ? `You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one ${terms.parts && task.parts ? "lists every part of the hire, whether it was delivered and where its subagent got stuck" : terms.stepOne !== undefined ? "shows its outline, where the agent got stuck, and a count of each part" : "counts each part of it"}. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas.`
           : "You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas."}
       </p>
       <dl class="terms">

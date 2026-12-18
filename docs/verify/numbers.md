@@ -80,7 +80,7 @@ checks named.
 | `exports` | Appears only as a failure | `/numbers.json` or the hires export answered with an error or could not be read. The run stops. A desk that cannot be reached stops the command with exit 4 instead ([Exit codes](../verify.md#exit-codes)) |
 | `registry` | Appears only as a failure | You pinned a registry and the desk computes its numbers from another |
 | `chain` | The endpoint serves the chain the numbers are for | Wrong chain |
-| `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider | A hire is missing, invented or altered |
+| `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider. An engagement whose terms are a team's counts once for each seat those terms name; the terms are read from the desk and must hash to the engagement's `termsHash` | A hire is missing, invented or altered |
 | `payments` | Every x402 payment moved the stated amount from the payer to the till, every listed till movement happened, every refund went back to the payer, and each transfer backs one payment or one movement of one hire, except a bundle's one payment, which backs every seat of the bundle once its listed parts add up to it | A listed transaction does not do what the export says, or a transfer already backs another hire. That hire's payment then counts toward nothing |
 | `till_complete` | Every transfer out of the till over the blocks read, matched by transaction and log, is a refund or a release of a hire that checked out. Only when the desk has a till | The till moved money the export leaves out |
 | `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded and a wallet of the hire's agent as its creator: the hire's `agentWallet`, or any wallet the agent's `MetadataSet` events set. Only when a hire has a job | A job does not exist, belongs to another client, or was opened by a wallet the agent never had: "job … of hire …: its creator is …, which was never agent …'s wallet" |
@@ -140,7 +140,8 @@ curl -s $DESK/numbers.json | jq '.figures[] | select(.id == "accepted_jobs") | {
 }
 ```
 
-The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire per engagement the desk opened:
+The hires export is `{format: "shipped-agents/hires/v2", asOf, bundles, hires}`. `hires` has one hire per engagement the
+desk opened, or one per seat of a team hired with one signature:
 
 | Field | Meaning |
 | --- | --- |
@@ -148,9 +149,17 @@ The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire
 | `product` | `job`, `run` or `seat` |
 | `openedAt` | Unix seconds |
 | `price` | `{chainId, asset, amount}`, the quoted price in base units |
-| `payment` | For a run or seat paid over x402: `{payer, amount, tx}`, the payment into the till. Otherwise `null` |
+| `payment` | For a run or seat paid over x402: `{payer, amount, tx}`, the payment into the till. Otherwise `null`. A seat of a bundle adds `bundle: {id, part}`: `amount` is its own part of the bundle's payment, and `part` its place among the parts |
 | `moves` | What the till sent on from that payment: `{kind, to, amount, tx}`, with `kind` `release` (to the revenue wallet) or `refund` (to the payer) |
 | `job` | For a job: `{id, outcome}`, the job on Shipped's job registry. Otherwise `null` |
+
+`bundles` lists each bundle's payment once, as `{id, amount, parts}`: what it came to, and every seat's part in order.
+
+The desk serves v2 to a reader that asks for it, `/numbers/hires.json?format=v2`, as this command does. Any other gets
+`shipped-agents/hires/v1`, which verifiers published before v2 read: one hire for each engagement, so a team hired with
+one signature is one hire under the agent its engagement names, with the whole payment and every seat's movements, and
+a seat of a bundle signed seat by seat carries the bundle's payment as `bundle: {id, amount, parts, part}`. Both give
+the same figures. A desk from before v2 answers v1 whatever is asked, and this command reads that too.
 
 The first commissioned run from the example, without its amounts:
 
@@ -199,7 +208,7 @@ for it. What a hire kept is:
 | Figure | `id` | Method |
 | --- | --- | --- |
 | Distinct paying hirers | `paying_hirers` | Client wallets with at least one outside hire that kept more than zero, each counted once |
-| Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
+| Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. A team of seats hired with one signature is one hire. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
 | Accepted-job rate | `accepted_jobs` | Outside jobs that were funded and have ended, and how many the reviewer accepted. Rejected, conceded and silently refunded funded jobs count against it; a job that never held its amount, and an open job, are left out |
 | Fees from wallets Shipped Agents does not run | `fees` | What outside hires kept, per chain and asset |
 | Agent payments by label | `payments_by_label` | Settled purchases (`kind` `payment`) in every agent's public ledger, per label and asset. Earned payments on work for a wallet Shipped Agents runs are left out of the Earned total. The two labels are never added together |

@@ -108,6 +108,9 @@ const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoi
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
+const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "take_seats"]);
+export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
+
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
@@ -119,8 +122,13 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Use hire_job, commission_run or take_seat for one hire. For several seats, take_seats checks every quote, signs each engagement and pays the total once. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
+  // A model key sent as a tool's input would pass through the calling model's context, so no tool takes one. The hiring
+  // tools name the field only to refuse it: left out of their schemas, it would be dropped and the hire quoted on the
+  // desk's key without a word.
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
-    server.registerTool(name, config, async (args: unknown) => answer(() => run(args as never)));
+    server.registerTool(name, HIRING.has(name) ? { ...config, inputSchema: config.inputSchema.extend({ modelKey: z.unknown().optional().describe("Never a key here. On a seat renewal, null runs the next month on the desk's key; a desk whose config shows modelKeys: true quotes a renewal that leaves it out only with the holder's read proof. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.") }) } : config, async (args: unknown) =>
+      answer(() => (args && typeof args === "object" && (args as { modelKey?: unknown }).modelKey !== undefined && (args as { modelKey?: unknown }).modelKey !== null ? Promise.reject(new DeskError(400, "model_key_refused", NO_KEYS)) : run(args as never))),
+    );
 
   tool(
     "quote",
@@ -353,16 +361,17 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         agent: chosen,
         visibility,
         parts: z
-          .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
+          .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string. Each part pays at least the desk's job minimum (see /v1/config)."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
           .optional()
-          .describe("Split the hire into 2 or more parts whose shares add up to amount, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
+          .describe("Split the hire into 2 or more parts whose shares add up to amount, each at least the desk's job minimum, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
+        subagents: z.literal(true).optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent, on a desk whose /v1/config shows hire.subagents: parts there is the most a hire has, and atOnce how many the desk works at once. task_status shows how many parts are delivered."),
         resumeQuoteId: resumeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; parts?: { amount: string; title?: string; brief?: string }[]; resumeQuoteId?: string }) => {
+    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; parts?: { amount: string; title?: string; brief?: string }[]; subagents?: true; resumeQuoteId?: string }) => {
       const prior = resume(a.resumeQuoteId);
-      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.parts?.length ? { parts: a.parts } : {}) };
+      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.parts?.length ? { parts: a.parts } : {}), ...(a.subagents ? { subagents: a.subagents } : {}) };
       const { hire, task } = await client.hireJob(request as never, { resume: prior, onProgress: keep });
       return { quoteId: hire.quote.quoteId, jobId: hire.jobId, funded: hire.funded, task, summary: describeState(task) };
     },
@@ -421,7 +430,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seats",
     {
       title: "Take several seats at once",
-      description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.`,
+      description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, one signature covers every seat, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back. The answer lists each seat's agent and task; task_status follows one.`,
       inputSchema: z.object({
         seats: z.number().int().min(2).max(BUNDLE_MAX).describe("How many seats."),
         brief: z.string().describe("What every seat works on, 20 to 1,500 characters."),
@@ -435,7 +444,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     async (a: { seats: number; brief: string; skills?: string[]; caps?: { model?: string; spend?: string; allSeats?: string }; visibility?: "public" | "parties"; maxPrice: string }) => {
       const request = { product: "seat" as const, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.caps ? { caps: a.caps } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) };
       const { bundleId, tasks } = await client.takeSeats(request as never, a.seats, { maxPrice: a.maxPrice });
-      return { bundleId, tasks: tasks.map((task) => ({ task, summary: describeState(task) })) };
+      return { bundleId, seats: tasks.map(({ id, agentId, state }) => ({ agentId, taskId: id, state })), summary: `${tasks.length} seats paid. They open once the payment settles and the engagement is recorded.` };
     },
   );
 
@@ -461,11 +470,11 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "request_revision",
     {
       title: "Ask the agent to revise a delivered job",
-      description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
-      inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too.") }),
+      description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and model budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
+      inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too."), part: z.number().int().min(1).optional().describe("On a hire in parts, the number of the part the note is about. A hire worked by subagents needs one.") }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    ({ taskId, note }: { taskId: string; note: string }) => client.revise(taskId, note),
+    ({ taskId, note, part }: { taskId: string; note: string; part?: number }) => client.revise(taskId, note, { part }),
   );
 
   tool(

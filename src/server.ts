@@ -8,7 +8,7 @@ import { getAddress, type Address, type LocalAccount, type PublicClient, type Tr
 import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
-import { attention, type Attention } from "./alerts.ts";
+import { attention, poolFunding, type Attention } from "./alerts.ts";
 import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
 import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
@@ -17,6 +17,7 @@ import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
+import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
@@ -32,7 +33,9 @@ import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
-import { claudeDriver, claudeMessages, type Driver, type MessagesApi } from "./model.ts";
+import { agentPreflight, claudeDriver, claudeMessages, clientKeyDriver, gateOf, keyGated, type Driver, type MessagesApi } from "./model.ts";
+import { watched } from "./model-gate.ts";
+import { anthropicKeyCheck, formOnlyCheck, modelKeys as openModelKeys, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
 import { deskPolicy, type Policy } from "./policy.ts";
@@ -44,6 +47,7 @@ import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts"
 import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
+import { partsNow } from "./subagents/table.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
@@ -80,10 +84,19 @@ export interface Parts {
   gas: GasBook;
   pause: Pause;
   invites: Invites;
+  /** Clients' own model keys, sealed, and the check a key passes. */
+  clientKeys: { keys: ModelKeys; check: KeyCheck };
 }
 
 export interface BootOptions {
   driver?: Driver;
+  /**
+   * The loop a hire on the client's own key runs on, reading the key through `key` for each model call. By default the
+   * model on that key; on a scripted desk, the script, with the key never sent.
+   */
+  keyed?: (key: () => string | null, model: string) => Driver;
+  /** The check a client's key passes before a quote or a change: Anthropic's models endpoint, or its form alone on a scripted desk. */
+  keyCheck?: KeyCheck;
   /** What reads a run's report before it is taken (SA_REPORT_READING); the desk's own model unless given. */
   reader?: MessagesApi;
   transport?: Transport;
@@ -117,6 +130,8 @@ export interface BootOptions {
   dstackSocket?: string;
   /** The trading venue for a network, in place of Hyperliquid's API. Tests hand in a stand-in. */
   venue?: (network: Network) => Venue;
+  /** What the desk's own Anthropic clients send their requests with. Tests only: nothing then leaves the machine. */
+  modelFetch?: typeof fetch;
 }
 
 export type Probe = () => Promise<{ ok: boolean; detail: string }>;
@@ -163,6 +178,17 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedW
   };
 }
 
+/**
+ * What /ready says needs a person, by kind only: what each one is about is for operators, at GET /v1/ops/alerts. The
+ * desk's credit is for them alone, and so is the pool's funding while an agent can take a hire at the least job price:
+ * the desk takes work then, and the alert still names the wallets to fund.
+ */
+export function attentionOf(listed: { alerts: readonly { kind: string; key: string }[]; checkedAt: number | null }, hiring: boolean) {
+  const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind) && !(hiring && poolFunding(a)));
+  if (listed.checkedAt === null) return { ok: true, detail: "Not checked yet." };
+  return open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+}
+
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
 export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
   if (config.dev) return null;
@@ -203,7 +229,10 @@ export async function boot(config: Config, options: BootOptions) {
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
-  meterSends(gas.meter);
+  // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
+  // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
+  let spent = (_wallet: Address) => {};
+  meterSends({ ...gas.meter, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const dedicated = dedicatedBoard(config.env ?? process.env);
@@ -215,13 +244,17 @@ export async function boot(config: Config, options: BootOptions) {
   const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
   const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, signDomains: config.signDomains, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
   const vault = openVault(config.dataDir, enclave.sealer);
+  // Clients' own model keys, sealed like seat secrets. Kept whatever SA_CLIENT_MODEL_KEYS says: it gates new quotes, and
+  // hires already on a client's key keep running on it.
+  const clientKeys = { keys: openModelKeys(config.dataDir, enclave.sealer), check: options.keyCheck ?? (work === "scripted" ? formOnlyCheck : anthropicKeyCheck(agentPreflight(config))) };
+  const keyed = options.keyed ?? (work === "scripted" ? (key: () => string | null) => keyGated(options.driver!, key) : (key: () => string | null, model: string) => clientKeyDriver(config, key, model));
   const cardsSet = cardSettings(env);
   const cards: CardDesk | null = cardsSet.seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer, settings: cardsSet, registry: chains.registry! }) : null;
   const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });
   const staged = stagedSkills({ db: store.db, dataDir: config.dataDir, sealer: enclave.sealer, store, skills: seatSkills });
   const usage = seatUsage({ store, books, runs: openUsage(store.db), till, settings: config.seats, log });
   const wipers: Wiper[] = [];
-  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, modelKeys: clientKeys.keys, wipers, log });
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
   const pause = openPause(store.db);
   // SA_PAUSED pauses at every start; a pause an operator set stays, with its own reason, whatever the setting says.
@@ -229,23 +262,40 @@ export async function boot(config: Config, options: BootOptions) {
     pause.pause("SA_PAUSED=1 at start");
     log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
   } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
+  // The desk's own model keys. A call on a key Anthropic refuses goes once more on the next one; with no key left, the desk
+  // pauses itself so it takes no new work, and the worker holds model work until an operator restores a key.
+  const modelKeys = config.model.apiKey
+    ? deskKeys({
+        primary: config.model.apiKey,
+        backups: config.model.backupKeys,
+        model: config.model.name,
+        // Each refusal that names a wait holds every request at the gate (src/model-gate.ts).
+        fetch: watched(gateOf(config), options.modelFetch),
+        log: (message, level) => log[level](message),
+        onOut: () => {
+          if (pause.state()) return;
+          pause.pause(KEYS_OUT);
+          log.error("desk: paused itself: no Anthropic API key can be used, so no new quote, accept or paid hire is taken until ops resume");
+        },
+      })
+    : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
-  const boardAuto = openBoardAuto({ config, enclave, pool, store, pause, log }, chains);
+  const boardAuto = openBoardAuto({ config, enclave, pool, store, books, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
-  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause, invites };
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause, invites, clientKeys };
   const running = workerSettings(env);
   const { margin, maxSeconds } = running;
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue, store.db), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -281,13 +331,13 @@ export async function boot(config: Config, options: BootOptions) {
   /** A seat message's run as it starts, through its one gate (src/seats.ts). */
   const seatGate: SeatGate = (task, started) => forWorker(seats ? seats.gate(task, started) : { spend: () => 0n, stop: () => null, release: () => {} });
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config, modelKeys?.client(4)), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config, modelKeys?.client(2))), modelKeys, clientKeys: clientKeys.keys, keyed, keyCheck: clientKeys.check });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
-  seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, log });
+  seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, modelKeys: clientKeys, limits, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(
-    ...deskWipers({ store, dataDir: config.dataDir, skills: seatSkills, vault, runs, notebook: seatNotes, mail }),
+    ...deskWipers({ store, dataDir: config.dataDir, skills: seatSkills, vault, runs, notebook: seatNotes, mail, modelKeys: clientKeys.keys }),
     seats.wiper,
     {
       name: "memory",
@@ -307,7 +357,10 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), log });
+  spent = (wallet) => {
+    if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
+  };
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -329,9 +382,7 @@ export async function boot(config: Config, options: BootOptions) {
       run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
-    const { alerts: open, checkedAt } = alerts.list();
-    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts.
-    checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+    checks.attention = attentionOf(alerts.list(), desk.capacity().agents > 0);
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }
 
@@ -341,6 +392,7 @@ export async function boot(config: Config, options: BootOptions) {
     for (const a of store.agents.list()) agents.set(`${a.kind}:${a.status}`, (agents.get(`${a.kind}:${a.status}`) ?? 0) + 1);
     return [
       { name: "tasks", help: "Tasks by product and state.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) },
+      ...(config.hire?.subagents ? [{ name: "parts", help: "Parts of hires worked by subagents, at work and waiting to start.", samples: Object.entries(partsNow(store.db)).map(([state, value]) => ({ labels: { state }, value })) }] : []),
       { name: "quotes_open", help: "Quotes open now.", samples: [{ value: store.quotes.openTotal() }] },
       { name: "till_payments", help: "Till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: t.n })) },
       { name: "till_usdg_units", help: "USDG base units of till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: Number(t.amount) })) },
@@ -350,6 +402,7 @@ export async function boot(config: Config, options: BootOptions) {
       { name: "draining", help: "1 while the desk shuts down.", samples: [{ value: lifecycle.draining ? 1 : 0 }] },
       { name: "paused", help: "1 while an operator has paused the desk: it takes no new quote, accept or paid hire.", samples: [{ value: pause.state() ? 1 : 0 }] },
       { name: "paused_since", help: "Unix seconds the pause in force began at; 0 when the desk is not paused.", samples: [{ value: pause.state()?.since ?? 0 }] },
+      { name: "resident_memory_bytes", help: "Memory the process holds.", samples: [{ value: process.memoryUsage.rss() }] },
       { name: "uptime_seconds", help: "Seconds since the process started.", samples: [{ value: Math.round(process.uptime()) }] },
     ];
   }
@@ -360,10 +413,10 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, pause }, chains);
+  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
@@ -371,6 +424,7 @@ export async function boot(config: Config, options: BootOptions) {
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
+    modelKeys: clientKeys,
     config,
     chains,
     store,
@@ -389,7 +443,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
+    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -413,7 +467,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -448,13 +502,15 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
         await booted.holdings?.tick();
         booted.staged?.sweep();
       }],
-      ["pool", () => booted.pool.keep()],
       ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
     ]),
+    // Registering or attesting a hundred agents takes minutes, and paid hires open in the desk's loop meanwhile.
+    loop([["pool", () => booted.pool.keep()]]),
     ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
+    ...(booted.modelKeys && booted.work !== "scripted" ? [loop([["model-keys", () => booted.modelKeys!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});

@@ -253,6 +253,8 @@ built-in tools are not skills, so neither appears on the chain.
 A line carries nothing the hire's public terms do not already carry.
 
 For each hire with skills, `verify ledger` reads the terms from the desk by the hash the engagement holds on chain.
+When those are the terms of a team hired with one signature (`shipped-agents/team-terms/v1`), it finds the agent's seat
+in them and reads that seat's own terms by the hash they give.
 It then gives each skill the terms name one of five results:
 
 - **checked**: a line covered by the latest checkpoint records it for that hire, at the hash the terms name.

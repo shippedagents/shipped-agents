@@ -319,7 +319,8 @@ jq -r .appCompose $E | jq -r .docker_compose_file | grep -nE 'image:|\$|env_file
 `name@sha256:<64 hex>`. `settings_measured` passes when:
 
 - the `shipped-agents` service has an `environment:` block, and `SA_DEV` is absent from it or `0`;
-- `allowed_envs` names only secrets a service takes: `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`, `SA_RPC_URL_<chainId>`,
+- `allowed_envs` names only secrets a service takes: `SA_ANTHROPIC_API_KEY`, `SA_ANTHROPIC_API_KEY_BACKUP`,
+  `SA_RPC_URL`, `SA_RPC_URL_<chainId>`,
   `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name `BLOCKED_PAYEES`) and
   `SA_BLOCKED_WALLETS` for `shipped-agents`, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`;
 - every line that holds `$` or a name `allowed_envs` lists is `NAME: ${NAME}` or `NAME: ${NAME?message}`, in the
@@ -571,13 +572,15 @@ The registry check printed nothing: the numbers name the registry set at the sta
 no engagement exists yet and there are no hires.
 
 Keep the engagements whose provider is in `providers`: they are the hires, and `/numbers/hires.json` has to list exactly
-these, with the same agent (`0x6850` is 26704, `0x6851` the seat agent 26705), client and provider. Every USDG transfer
+these, with the same agent (`0x6850` is 26704, `0x6851` the seat agent 26705), client and provider. An engagement for a
+team of seats is one hire for each seat: `$DESK/v1/terms/<termsHash>` serves its terms, which hash to the `termsHash` on
+chain and list every seat under `seats` with its `agentId` and the hash of its own terms. Every USDG transfer
 out of the till has to be a refund or a release the hires export lists:
 
 ```sh
 cast logs --rpc-url $RPC --address 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168 --from-block $FROM \
   'Transfer(address indexed from, address indexed to, uint256 value)' $TILL --json | jq -c '.[] | {tx: .transactionHash, to: .topics[2]}'
-curl -s $DESK/numbers/hires.json | jq -c '.hires[] | select(.payment) | .moves[] | {kind, to, tx}'
+curl -s "$DESK/numbers/hires.json?format=v2" | jq -c '.hires[] | select(.payment) | .moves[] | {kind, to, tx}'
 ```
 
 ```text
@@ -590,9 +593,9 @@ curl -s $DESK/numbers/hires.json | jq -c '.hires[] | select(.payment) | .moves[]
 Each payment into the till is checked the same way as a settled payment: its `tx` moves the listed amount of the price's
 asset from the payer to the till. Each listed move is a transfer of its amount from the till to its `to`, a refund
 goes back to the wallet that paid, and one transfer backs one payment or one move of one hire. The one exception is a
-seat taken in a bundle: its `payment.amount` is its own part, and `payment.bundle` lists the bundle's whole payment,
-`amount`, with every seat's part in `parts` and this seat's place among them in `part`. The parts add up to the
-amount; each seat claims exactly the part at its place, and no other seat claims it; every seat of the bundle is one
+seat taken in a bundle: its `payment.amount` is its own part, and `payment.bundle` gives the bundle's `id` and this
+seat's place in it, `part`. The entry with that `id` under `bundles`, beside `hires`, has the bundle's whole payment,
+`amount`, with every seat's part in `parts`. The parts add up to the amount; each seat claims exactly the part at its place, and no other seat claims it; every seat of the bundle is one
 client's; and one transfer of the amount from the payer to the till backs them all. A part no seat claims is one whose
 engagement was never recorded, and its money went back to the payer.
 

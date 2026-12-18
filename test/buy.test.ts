@@ -99,12 +99,12 @@ function mockLaso(o: LasoOptions = {}) {
   return { handler, seen, calls, charges, cards, paidCalls: () => calls.filter((c) => c === "GET laso.finance/get-card").length };
 }
 
-function cardWorld(laso: Pick<ReturnType<typeof mockLaso>, "handler">, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy, vault }: { env?: NodeJS.ProcessEnv; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy; vault?: { reveal: (agentId: string, skill: string, name: string) => string | null } } = {}) {
+function cardWorld(laso: Pick<ReturnType<typeof mockLaso>, "handler">, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy, vault, part }: { env?: NodeJS.ProcessEnv; part?: string; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy; vault?: { reveal: (agentId: string, skill: string, name: string) => string | null } } = {}) {
   const wallet = privateKeyToAccount(generatePrivateKey());
   const chains = fakeChains(new Set(), { chains: [{ id: BASE, balance: 0n }] });
   const settings = { ...cardSettings({ SA_CARD_SELLER: "laso", SA_CARD_WAIT_SECONDS: "1", ...env }), pollMs: 40 };
   const cards = desk ?? cardDesk({ account: wallet, chains, dataDir: dir, sealer: sealer(new Uint8Array(32).fill(9)), settings, registry: chains.registry });
-  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(policy ? { policy } : {}), ...(vault ? { seat: agentId, vault } : {}) }, { transport: laso.handler, dir, book });
+  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(part ? { part } : {}), ...(policy ? { policy } : {}), ...(vault ? { seat: agentId, vault } : {}) }, { transport: laso.handler, dir, book });
   return { ...world, cards, wallet, dir };
 }
 
@@ -184,6 +184,21 @@ test("card details and a seat's secret are written down as the agent wrote them:
   const report = renderRun(seat.t.lines(), [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [2] } }));
   assert.deepEqual(leaks("rendered report", report), []);
   assert.match(report.body, /answered 200, not quoted: the request carried card details\./);
+});
+
+test("a card bought for one part of a hire is no other part's: it cannot use it, read it or see it", async () => {
+  const laso = mockLaso();
+  const first = cardWorld(laso, { part: "1.1" });
+  const { cardId } = (output(await first.call("buy_card", buy)) as unknown as Bought).card!;
+  const second = cardWorld(laso, { desk: first.cards, part: "1.2" });
+  const charge = { url: "https://api.merchant.test/v1/charges", method: "POST", body: JSON.stringify({ number: `{{card:${cardId}:number}}` }), purpose: "Pay for the month of hosting", skill: "acme-cloud" };
+  assert.equal((await second.call("http_request", charge)).ok, false);
+  assert.equal(output(await second.call("card_status", { cardId })).error, "card_unknown");
+  assert.deepEqual(first.cards.held({ agentId: "7", client: hirer, part: "1.2" }), []);
+  assert.deepEqual(first.cards.held({ agentId: "7", client: hirer }), [], "nor any other job's of the same client");
+  assert.equal(first.cards.held({ agentId: "7", client: hirer, part: "1.1" }).length, 1);
+  assert.equal(JSON.stringify(first.cards.scrubber({ agentId: "7", client: hirer, part: "1.2" })({ text: NUMBER })).includes(NUMBER), false, "its number is still scrubbed from what any part brings back");
+  assert.equal((await first.call("http_request", charge)).ok, true);
 });
 
 test("a card is used by reference toward its merchant only, and comes back redacted", async () => {

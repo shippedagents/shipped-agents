@@ -65,11 +65,21 @@ export interface RunState {
   cacheRead?: number;
   costNanos?: number;
   context?: number;
+  /**
+   * Under a model budget, what the next request reads is sized from the last metered one: the tokens it read and its
+   * reply wrote (and the reply again at the prompt count when the runtime changed it), and the index after the reply,
+   * from which on messages are counted at the prompt count (\`promptBytes\`, src/prices.ts).
+   */
+  sized?: { tokens: number; messages: number };
   /** Runtime notices already given, so a resumed run does not repeat them. */
   notices: string[];
   /** Turns the model has had since it was told to deliver now. */
   finalTurns: number;
   startedAt: number;
+  /** Since when the run waits for something of the desk's own, such as a model key. The wait is not time the run had. */
+  heldAt?: number;
+  /** Waits for a client's model key that Anthropic limits: the tries since a request last went through, and all of them in seconds. */
+  limited?: { tries: number; waited: number };
   /** The request as the first turn built it. A resumed run sends exactly this, whatever changed on disk meanwhile. */
   request?: FrozenRequest;
   /** MCP servers taken out of the request for the rest of the run, and why. */
@@ -254,6 +264,8 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
      * unread. False when a reading of it was already started: it is not run again.
      */
     startReading: (taskId: string, delivery: Hash, at = now()) => Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, null, ?) on conflict do nothing").run(taskId, delivery, at).changes) === 1,
+    /** Forgets a reading started here that never reached the model, so the report is read when it is delivered again. */
+    dropReading: (taskId: string, delivery: Hash) => void db.prepare("delete from report_readings where task_id = ? and delivery = ? and reading is null").run(taskId, delivery),
     /** Stores the result of a reading this process started. False when there is no started reading of it to finish. */
     storeReading(taskId: string, delivery: Hash, reading: unknown): boolean {
       const sealed = sealer.seal(Buffer.from(JSON.stringify(reading)), `run:${taskId}:reading:${delivery}`);
@@ -307,24 +319,27 @@ const dollars = (nanos: number) => (nanos / 1e9).toFixed(6);
 
 /**
  * Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. A turn
- * charged at an estimate, because the model's usage could not be read, counts in every total but a seat's bill:
- * `usageBetween`, which bills a seat's holder, leaves it out.
+ * marked estimated, because the model's usage could not be read or went past what its request was held at, counts in
+ * every total but a seat's bill: `usageBetween`, which bills a seat's holder, leaves it out.
  */
 export function openUsage(db: DatabaseSync) {
   db.exec(SCHEMA);
-  if (!(db.prepare("pragma table_info(run_usage)").all() as { name: string }[]).some((c) => c.name === "estimated")) db.exec("alter table run_usage add column estimated integer not null default 0");
+  const columns = (db.prepare("pragma table_info(run_usage)").all() as { name: string }[]).map((c) => c.name);
+  if (!columns.includes("estimated")) db.exec("alter table run_usage add column estimated integer not null default 0");
+  // A turn on the client's own model key: its provider bills the client, so no invoice counts it. Caps still do.
+  if (!columns.includes("own_key")) db.exec("alter table run_usage add column own_key integer not null default 0");
   const total = (where: string, ...args: (string | number)[]): UsageTotal => {
     const r = db.prepare(`select count(*) as turns, coalesce(sum(input), 0) as input, coalesce(sum(output), 0) as output, coalesce(sum(cache_read), 0) as cache_read, coalesce(sum(cache_write_5m + cache_write_1h), 0) as cache_write, coalesce(sum(web_searches), 0) as web_searches, coalesce(sum(web_fetches), 0) as web_fetches, coalesce(sum(cost_nanos), 0) as cost from run_usage where ${where}`).get(...args) as Record<string, number>;
     return { turns: r.turns!, input: r.input!, output: r.output!, cacheRead: r.cache_read!, cacheWrite: r.cache_write!, webSearches: r.web_searches!, webFetches: r.web_fetches!, costUsd: dollars(r.cost!), costNanos: r.cost! };
   };
-  function record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
-    return db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0).changes;
+  function record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now(), ownKey = false) {
+    return db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated, own_key) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0, ownKey ? 1 : 0).changes;
   }
   const reserved = (where: string, ...args: (string | number)[]) => (db.prepare(`select coalesce(sum(cost_nanos), 0) as cost from model_reservations where ${where}`).get(...args) as { cost: number }).cost;
   const consumed = (u: UsageTotal) => u.costNanos + u.webSearches * SEARCH_NANOS;
   return {
     /** A request that never returns keeps its allowance, including after a restart; it is never a customer charge. */
-    reserve(taskId: string, agentId: string, costNanos: number, at = now()) {
+    reserve(taskId: string, agentId: string, costNanos: number, at = now(), ownKey = false) {
       if (!Number.isSafeInteger(costNanos) || costNanos <= 0) throw new Error("A model reservation is a positive whole number of nanodollars.");
       const id = randomUUID();
       db.prepare("insert into model_reservations (id, task_id, agent_id, at, cost_nanos) values (?, ?, ?, ?, ?)").run(id, taskId, agentId, at, costNanos);
@@ -332,7 +347,7 @@ export function openUsage(db: DatabaseSync) {
       let released = false;
       const settle = (turn: number, used: TurnUsage) => {
         if (released) throw new Error("The model reservation was already settled.");
-        if (!record(taskId, agentId, turn, used, at)) throw new Error("The reserved turn was already metered.");
+        if (!record(taskId, agentId, turn, used, at, ownKey)) throw new Error("The reserved turn was already metered.");
         if (!db.prepare("delete from model_reservations where id = ?").run(id).changes) throw new Error("The model reservation was already settled.");
       };
       // A request the service refused before it started was never charged, so its hold goes without a usage row.
@@ -350,7 +365,8 @@ export function openUsage(db: DatabaseSync) {
       return consumed(total(window, agentId, from, to)) + held;
     },
     record,
-    usageFor: (taskId: string) => total("task_id = ?", taskId),
+    /** A task's model use: all of it, or only what ran on the desk's key or on the client's. */
+    usageFor: (taskId: string, key?: "desk" | "client") => (key ? total("task_id = ? and own_key = ?", taskId, key === "client" ? 1 : 0) : total("task_id = ?", taskId)),
     /**
      * What a reading of a report used, beside the run's own turns: the operator's costs count it, the run's token
      * ceilings do not.
@@ -361,8 +377,12 @@ export function openUsage(db: DatabaseSync) {
     },
     checkUsageFor: (taskId: string) => db.prepare("select reading, model, input, output, cache_read as cacheRead, cache_write as cacheWrite, cost_nanos as costNanos, estimated from check_usage where task_id = ? order by reading").all(taskId) as { reading: number; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costNanos: number; estimated: number }[],
     usageForAgent: (agentId: string, since: number) => total("agent_id = ? and at >= ?", agentId, since),
-    /** From `from` up to but not including `to`, summed in one query so the cost is not rounded twice. */
-    usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ? and estimated = 0", agentId, from, to),
+    /**
+     * From `from` up to but not including `to`, summed in one query so the cost is not rounded twice: what the desk
+     * bills, by default, or with `key` the use on that key alone, as caps count it.
+     */
+    usageBetween: (agentId: string, from: number, to: number, key: "billed" | "client" | "all" = "billed") =>
+      total(`agent_id = ? and at >= ? and at < ? and estimated = 0${key === "billed" ? " and own_key = 0" : key === "client" ? " and own_key = 1" : ""}`, agentId, from, to),
     turnsFor: (taskId: string) => db.prepare("select * from run_usage where task_id = ? order by turn").all(taskId),
   };
 }
@@ -430,7 +450,9 @@ const FOLD = `These are earlier exchanges between a client and the agent that ho
  * its budget the oldest exchanges are folded into one summary, by the model when `summarize` is given and by trimming
  * each to a line otherwise. The next run starts with it, fenced off from the new instruction.
  */
-export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settings = memorySettings(), now: clock = now }: { summarize?: (instructions: string, text: string) => Promise<string>; settings?: ReturnType<typeof memorySettings>; now?: () => number } = {}) {
+type Summarize = (instructions: string, text: string) => Promise<string>;
+
+export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settings = memorySettings(), now: clock = now }: { summarize?: Summarize; settings?: ReturnType<typeof memorySettings>; now?: () => number } = {}) {
   db.exec(MEMORY_SCHEMA);
   const label = (seat: string, n: number) => `seat-memory:${seat}:${n}`;
   const entries = (seat: string) =>
@@ -451,7 +473,7 @@ export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settin
       .map((entry) => (entry.kind === "summary" ? entry.text : `- ${stamp(entry.exchange.at)}: ${cut(entry.exchange.instruction.replace(/\s+/g, " "), 200)} Outcome: ${cut(entry.exchange.summary.replace(/\s+/g, " "), 200)}`))
       .join("\n");
 
-  async function fold(seat: string) {
+  async function fold(seat: string, summarizer = summarize) {
     const list = entries(seat);
     if (size(list) <= settings.chars) return;
     const exchanges = list.filter((l) => l.entry.kind === "exchange");
@@ -460,8 +482,8 @@ export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settin
     const folded = list.filter((l) => l.n < keepFrom);
     const source = folded.map((l) => l.entry);
     let text: string | null = null;
-    if (summarize) {
-      text = await summarize(FOLD, source.map(render).join("\n\n")).catch(() => null);
+    if (summarizer) {
+      text = await summarizer(FOLD, source.map(render).join("\n\n")).catch(() => null);
       if (text !== null && !text.trim()) text = null;
     }
     text = cut((text ?? gist(source)).trim(), settings.folded);
@@ -486,15 +508,18 @@ export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settin
   };
 
   return {
-    /** Adds one exchange, once per task, and folds the oldest into the summary when the memory is over budget. */
-    record(holding: Holding, exchange: Exchange): Promise<void> {
+    /**
+     * Adds one exchange, once per task, and folds the oldest into the summary when the memory is over budget: with
+     * `summarizer` in place of the memory's own, or by trimming when it is null.
+     */
+    record(holding: Holding, exchange: Exchange, summarizer?: Summarize | null): Promise<void> {
       const seat = holdingKey(holding);
       return serial(seat, async () => {
         if (Number(db.prepare("insert or ignore into seat_memory_seen (seat, task_id) values (?, ?)").run(seat, exchange.taskId).changes) === 0) return;
         const n = Number((db.prepare("select coalesce(max(n), 0) as n from seat_memory where seat = ?").get(seat) as { n: number }).n) + 1;
         const clean: Exchange = { ...exchange, instruction: cut(exchange.instruction.trim(), settings.instruction), summary: cut(exchange.summary.trim(), settings.summary), stuck: exchange.stuck.slice(0, 10).map((s) => cut(s, 300)) };
         put(seat, n, { kind: "exchange", exchange: clean }, clock());
-        await fold(seat);
+        await fold(seat, summarizer === undefined ? summarize : (summarizer ?? undefined));
       });
     },
 

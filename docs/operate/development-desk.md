@@ -133,7 +133,7 @@ npm run cli -- ops funding
     },
     {
       "address": "0x460892CdA8f48FcE851a4A997c3cc479AE74106d",
-      "amount": "0.00005",
+      "amount": "0.0000144",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "new seat agent: registers itself on ERC-8004"
@@ -143,7 +143,7 @@ npm run cli -- ops funding
 ```
 
 Until these needs are met, `/ready` also fails its `attention` check, "Needs a person: funding.", and
-`npm run cli -- ops alerts` lists one `funding` alert per need ([Alerts](operations.md#alerts)). Give each of those
+`npm run cli -- ops alerts` lists them as `funding` alerts ([Alerts](operations.md#alerts)). Give each of those
 wallets 0.01 ETH on the fork:
 
 ```sh
@@ -353,7 +353,7 @@ otherwise, with each check's result:
 | `model` | `SA_ANTHROPIC_API_KEY` is set; otherwise its detail says the desk takes no work |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
-| `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)) |
+| `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)). The pool's funding counts only while no agent can take a hire at the least job price |
 | `shutdown` | listed only while the desk shuts down, and failing |
 | `restore` | listed only while a desk started with `SA_RESTORE=1` waits for a backup, and failing ([Restore a backup](operations.md#restore-a-backup)) |
 

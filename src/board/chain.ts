@@ -114,10 +114,16 @@ export function boardIdentity(chains: Chains, pool: AgentPool, s: Pick<BoardIden
 }
 
 /**
+ * What a board wallet keeps for desk work beside a board bond: fixed, as a dedicated board agent's reserve, or read at
+ * each check, as a pool agent's funded desk jobs.
+ */
+export type BoardFloor = Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds"> | (() => Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">);
+
+/**
  * The writes and balance reads of one worker wallet on the board. `bond` is the job's exact bond: the approval never
  * allows more, so an acceptance sent twice cannot lock a second bond.
  */
-export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) {
   const { reads } = chains;
   const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
 
@@ -143,18 +149,20 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
       reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
       reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
     ]);
-    const jobs = poolGas(floor.bonds, fee);
+    const { bondFloor, bonds } = typeof floor === "function" ? floor() : floor;
+    // At least one job's gas stays for desk work, so the agent can still open the next hire it is quoted.
+    const jobs = poolGas(bonds > 1n ? bonds : 1n, fee);
     const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
-    requireBoard(fee > 0n && balance >= floor.bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
+    requireBoard(fee > 0n && balance >= bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
   }
 
   /**
-   * Where a transaction with no receipt stands: "held" while a node has it or another transaction waits at its nonce,
-   * "passed" once another transaction took its nonce, so it can never land, and "free" while nothing waits at its nonce,
-   * as after a broadcast that never reached the node.
+   * Where a transaction with no receipt stands: "held" while the desk's node has it or another transaction waits at its
+   * nonce, "passed" once another transaction took its nonce, so it can never land, and "free" while nothing waits at its
+   * nonce, as after a broadcast that never reached the node. Without its nonce, only whether the node has it.
    */
-  async function standing(hash: Hash, nonce: number): Promise<"held" | "passed" | "free"> {
+  async function standing(hash: Hash, nonce?: number): Promise<"held" | "passed" | "free"> {
     // Counted before the lookup, so a transaction of ours that lands in between is found by it.
     const [mined, pending] = await Promise.all([
       reads.getTransactionCount({ address: wallet, blockTag: "latest" }),
@@ -165,6 +173,7 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
       throw error;
     });
     if (known) return "held";
+    if (nonce === undefined) return "free";
     if (mined > nonce) return "passed";
     return pending <= nonce ? "free" : "held";
   }
@@ -190,7 +199,7 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
 
 export type BoardWallet = ReturnType<typeof boardWallet>;
 
-export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: BoardFloor) {
   const { reads } = chains;
   const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
   const bond = BigInt(s.rewardMicro / 20);

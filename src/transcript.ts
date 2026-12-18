@@ -1,5 +1,5 @@
 import { closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, readFileSync, truncateSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { zeroHash, type Hash } from "viem";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { verifyLines, type Line, type Step } from "./lines.ts";
@@ -96,6 +96,16 @@ export function transcript(path: string, { now = () => Math.floor(Date.now() / 1
     lines: () => lines as readonly Line[],
     head: (): Hash => lines.at(-1)?.hash ?? zeroHash,
   };
+}
+
+/** A stored transcript's lines, or its first `count`, as a JSON array as they were written, or null when there is none. */
+export function transcriptText(dataDir: string, key: string, count?: number): string | null {
+  try {
+    return `[${readFileSync(join(dataDir, "transcripts", `${key}.jsonl`), "utf8").trimEnd().split("\n", count).join(",")}]`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 }
 
 export type Transcript = ReturnType<typeof transcript>;

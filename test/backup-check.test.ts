@@ -12,7 +12,9 @@ import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { sha256Hex } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
 import { silent } from "../src/log.ts";
+import { modelKeys } from "../src/modelkeys.ts";
 import { opsMain } from "../src/operator.ts";
+import { restore } from "../src/seal.ts";
 import { openStore } from "../src/store.ts";
 import { decode, encode } from "./simulator/attestation.ts";
 import { pinsFor, tdxAttest } from "./record-world.ts";
@@ -49,6 +51,14 @@ async function fixture(t: TestContext) {
   };
   return { check, request, snapshot, store, dataDir, scratch, accounts, enclave, key };
 }
+
+test("a backup never holds a client's model key", async (t) => {
+  const { snapshot, dataDir, scratch, enclave } = await fixture(t);
+  modelKeys(dataDir, enclave.sealer).put({ kind: "seat", id: "14" }, `sk-ant-api03-${"k".repeat(90)}`);
+  const { files } = await restore([await snapshot()], join(scratch, "copy"), enclave.sealer);
+  assert.ok(files.some((name) => name.startsWith("keys/")), "the desk's own keys are in it");
+  assert.deepEqual(files.filter((name) => name.startsWith("model-keys")), []);
+});
 
 test("a restore check authenticates the copy, compares its wallets and binds the quote to the request and release", async (t) => {
   const { check, request, snapshot, scratch, store, accounts } = await fixture(t);

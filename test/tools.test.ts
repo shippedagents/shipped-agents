@@ -385,6 +385,19 @@ test("wallet_status shows what is left under every cap and what is still open", 
   assert.equal(robinhood!.gas, "0.001 ETH");
 });
 
+test("a hire's part sees its own payments and what it may still pay, and no other part's", async () => {
+  const shop = mockSeller([offer({ amount: "1000000" })], null);
+  const world = context({}, { seller: shop });
+  for (const [n, purpose] of ["The first part's words", "The second part's words"].entries()) await world.call("http_request", { url: "https://api.acme.test/rows", purpose, skill: "acme-data" }, `toolu_${n + 1}`);
+  const part = context({ part: "1.2", policy: { ...world.ctx.policy, allowance: { left: 3n * 10n ** 18n, from: 0, part: true, counts: (e) => e.call === "toolu_2" } } }, { dir: world.dir, book: world.book });
+  part.ctx.reads.getBalance = async () => 10n ** 15n;
+  part.ctx.reads.readContract = (async () => 7_000_000n) as never;
+  const status = output(await part.call("wallet_status", {})) as { waiting: { purpose: string }[]; part: { note: string }; seat?: unknown };
+  assert.deepEqual(status.waiting.map((w) => w.purpose), ["The second part's words"]);
+  assert.equal(status.part.note, "What you may still pay for this part, in any stablecoin and in cards together.");
+  assert.ok(!("seat" in status), "a hire's part is no seat");
+});
+
 test("time_left reads the run's clock and budget", async () => {
   const at = 1_000_000;
   const budget: Budget = { deadline: at + 7_200, cutoff: at + 6_300, wrapUpAt: at + 5_000, turns: { used: 3, limit: 40 }, input: { used: 1_000, limit: 4_000_000 }, output: { used: 500, limit: 200_000 } };

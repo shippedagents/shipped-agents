@@ -49,7 +49,7 @@ test("a desk without the hire settings quotes, publishes and bonds exactly as be
 
 test("the minimum holds for a hire of one part and for one in parts, and says so plainly", () => {
   const config = loadConfig({ ...BASE, ...HIRES });
-  assert.deepEqual(config.hire, { min: 100n * USDG, partsPerAgent: 10 });
+  assert.deepEqual(config.hire, { min: 100n * USDG, partsPerAgent: 10, subagents: null });
   assert.deepEqual((publicView(config) as Record<string, unknown>).hire, { min: "100000000", partsPerAgent: 10 });
   const message = /^A job hire on this desk is at least 100 USDG, whether one agent works it or it is split into parts\. Ask for 100 USDG or more\. Nothing was quoted\.$/;
   assert.throws(() => buildQuote(job({ amount: "99.99" }), ctxOf(config)), refused("below_hire_minimum", message));
@@ -184,6 +184,39 @@ test("all or none: a hire in parts is signed once and funded in one payment of t
   assert.deepEqual(none.calls, []);
 });
 
+test("a hire worked by subagents is still signed once and funded once, and the client signs no quote that differs on them", async () => {
+  const env = { ...HIRES, SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250" };
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const jobs = fakeJobs();
+  const lines: string[] = [];
+  const hundred = equalParts("500", 100).map((amount) => ({ amount }));
+  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: fakeDesk({ env }).fetch, jobs: jobs.jobs, limit: "1000", maxWait: 5, confirm: (step) => (lines.push(...step.lines), true) });
+  const { hire } = await shipped.hireJob(hireOf(signer.address, { amount: "500", parts: hundred, subagents: true }));
+  assert.equal(signer.signed.length, 1, "one signature for a hundred parts");
+  assert.deepEqual(jobs.calls, ["check 77 500000000", "fund 77 500000000 500000000"]);
+  assert.equal(hire.quote.private!.subagents, true);
+  assert.ok(lines.includes("Parts 1 to 100: Weekly gas report, 5 USDG each, from the hire's brief."), "and one line for a hundred parts alike");
+  assert.match(lines.join("\n"), /The hire is one job in 100 parts: you sign once and fund once\. Each part is worked by a subagent of its own, at the same time as the others as far as the desk has room\. Agent 12 certifies each one and answers for the whole hire, in one report with a section for each part, and your reviewer/);
+
+  for (const asked of [true, undefined]) {
+    const desk = fakeDesk({ env });
+    desk.tamper.view = (v, q) => {
+      const { subagents: _, ...rest } = v.private as Record<string, unknown>;
+      const part = asked ? rest : { ...rest, subagents: true };
+      const terms = { ...v.terms, private: keccak256(stringToBytes(canonical(part))) };
+      const document = canonical(terms);
+      const termsHash = keccak256(stringToBytes(document));
+      desk.tamper.document = () => document;
+      q.termsHash = termsHash;
+      return { ...v, private: part, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as unknown as typeof v;
+    };
+    const none = fakeJobs();
+    const careful = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: none.jobs, limit: "1000", maxWait: 5 });
+    await assert.rejects(careful.hireJob(hireOf(signer.address, { parts: three, ...(asked ? { subagents: true } : {}) })), (e: unknown) => e instanceof CheckFailed && (asked ? /the quote has one agent work them in turn/ : /which you did not ask for/).test(e.message));
+    assert.deepEqual(none.calls, []);
+  }
+});
+
 test("the client refuses a quote whose parts or bond are not what it asked for, before signing", async () => {
   const cases: [string, (v: import("../src/hiring.ts").QuoteView) => Record<string, unknown>, "terms" | "review" | "request"][] = [
     ["parts moved between shares", (v) => ({ private: { ...v.private!, parts: [{ ...v.private!.parts![0]!, amount: "30000000" }, { ...v.private!.parts![1]!, amount: "40000000" }, v.private!.parts![2]!] } }), "request"],
@@ -221,6 +254,21 @@ test("the web form splits the price, holds the minimum and says what the bond is
   assert.deepEqual(split.parts.map((p) => p.amount), ["33.333334", "33.333333", "33.333333"]);
   assert.deepEqual(checkJob(split, { config, client, now: at }), {});
   assert.deepEqual(spread({ ...split, amount: "120" }).parts.map((p) => p.amount), ["40", "40", "40"], "an equal split follows the price");
+  assert.ok(!("subagents" in jobRequest(split, client, [], config)), "a desk that works parts in turn is asked for nothing more");
+  assert.match(checkJob(withParts({ ...base, amount: "100" }, 11), { config, client, now: at }).parts ?? "", /One agent works at most 10 parts/);
+
+  // Where the desk works parts at once, a split hire asks for it, and takes as many parts as the desk says.
+  const together = { ...(config as object), hire: { min: "100000000", partsPerAgent: 10, subagents: { atOnce: 10, parts: 100, partMin: "5000000" } } } as never;
+  const hundred = withParts({ ...base, amount: "500" }, 100);
+  assert.deepEqual(checkJob(hundred, { config: together, client, now: at }), {});
+  assert.equal(checkJob({ ...hundred, deadline: at + 9 * 3_600 }, { config: together, client, now: at }).deadline, "The desk works up to 10 parts at once. Give 100 parts at least 10 hours.");
+  const asked = jobRequest(hundred, client, [], together);
+  assert.deepEqual([asked.parts!.length, asked.subagents], [100, true]);
+  assert.ok(!("subagents" in jobRequest({ ...base, amount: "500" }, client, [], together)), "a hire of one part is one agent's");
+  assert.match(checkJob(withParts({ ...base, amount: "1000" }, 101), { config: together, client, now: at }).parts ?? "", /A hire on this desk has at most 100 parts/);
+  const council = { ...withParts({ ...base, amount: "500" }, 11), reviewer: "council" as const };
+  assert.ok(!("subagents" in jobRequest(council, client, [], together)), "the council does not review these hires yet");
+  assert.match(checkJob(council, { config: { ...(together as object), council: true } as never, client, now: at }).parts ?? "", /With Shipped's council as the reviewer, one agent works every part, and it works at most 10 parts/);
   const custom = { ...split, split: "custom" as const, parts: split.parts.map((p, i) => ({ ...p, amount: ["50", "30", "10"][i]! })) };
   assert.equal(checkJob(custom, { config, client, now: at }).parts, "The parts come to 90 USDG and the price is 100 USDG. Make them add up.");
   assert.equal(checkJob(withParts({ ...base, amount: "100" }, 11), { config, client, now: at }).parts, "One agent works at most 10 parts in a hire on this desk.");
@@ -278,7 +326,7 @@ test("capacity: a quote goes only to an agent that can take the hire now, says h
 test("hires in parts need room for two parts, and one agent works at most ten", () => {
   // A fixed job price of 100 with a 100 minimum leaves no second part: the desk does not start with it.
   assert.throws(() => loadConfig({ ...BASE, SA_PRICE_JOB_MIN: "100", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "100" }), /SA_HIRE_MIN takes hires in parts, and SA_PRICE_JOB_MAX of 100 USDG holds only 1 part at the 100 USDG SA_PRICE_JOB_MIN\. Set SA_PRICE_JOB_MIN to the least a part pays, and SA_PRICE_JOB_MAX to at least twice that and at least SA_HIRE_MIN\./);
-  assert.deepEqual(loadConfig({ ...BASE, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "100" }).hire, { min: 100n * USDG, partsPerAgent: 10 }, "parts of 5 or more, hires of 100 or more");
+  assert.deepEqual(loadConfig({ ...BASE, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "100" }).hire, { min: 100n * USDG, partsPerAgent: 10, subagents: null }, "parts of 5 or more, hires of 100 or more");
   assert.throws(() => loadConfig({ ...BASE, ...HIRES, SA_HIRE_PARTS_PER_AGENT: "11" }), /SA_HIRE_PARTS_PER_AGENT is a whole number from 2 to 10\./);
   assert.throws(() => loadConfig({ ...BASE, ...HIRES, SA_HIRE_PARTS_PER_AGENT: "1" }), /SA_HIRE_PARTS_PER_AGENT is a whole number from 2 to 10\./);
   assert.equal(loadConfig({ ...BASE, ...HIRES, SA_PRICE_JOB_MAX: "100000" }).hire!.partsPerAgent, 10, "never more than ten, however many fit");
@@ -295,6 +343,10 @@ test("a job accepted before the bond cap was set still posts the bond its signed
   assert.doesNotThrow(() => checkBond(policy, bond(BigInt(signed)), self, { today: [] }), "the cap lowers new quotes' bonds, not the one this job signed");
   assert.throws(() => checkBond(policy, bond(100n * USDG + 1n), self), /over_bond_cap|over the/, "still at most the share of the largest job");
   assert.equal(bondDay(policy), 50n * USDG, "unset, a day of bonds is the USDG day cap or one capped bond, whichever is more");
+  const tight = deskPolicy(loadConfig({ ...BASE, ...HIRES, SA_BOND_DAY: "10" }));
+  assert.equal(bondDay(tight), 10n * USDG);
+  assert.doesNotThrow(() => checkBond(tight, bond(BigInt(signed)), self, { today: [] }), "a day holds the one bond a job signed before the cap, over the day's figure");
+  assert.throws(() => checkBond(tight, bond(BigInt(signed)), self, { today: [{ amount: 10n * USDG, freesAt: 1 }] }), /all the bonds it may lock in a day/, "and only that one: other bonds that day still count");
   assert.equal(bondDay(deskPolicy(loadConfig({ ...BASE, ...HIRES, SA_CAPS: JSON.stringify([{ chainId: after.chainId, asset: USDG_TOKEN, symbol: "USDG", decimals: 6, perPayment: "1000000", perJob: "2000000", perDay: "3000000" }]) }))), 10n * USDG, "one capped bond, not one uncapped");
 });
 
@@ -310,4 +362,19 @@ test("a hire signed before the desk raised its minimum or set its bond cap resum
   const check = (signed: boolean) => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed });
   assert.throws(() => check(false), (e: unknown) => e instanceof CheckFailed && e.check === "review", "a new quote is held to the cap");
   assert.doesNotThrow(() => check(true), "a signed one is held to the terms it signed");
+});
+
+test("a hire signed on a desk that takes no bond resumes", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_WORKER_BOND_BPS: "0" } });
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", maxWait: 5 });
+  const request = hireOf(signer.address, { amount: "200" });
+  const view = await shipped.quote(request);
+  assert.equal(view.terms.review!.workerBond, "0");
+  const document = await (await desk.fetch(view.termsURI)).text();
+  const config = loadConfig({ ...BASE, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_WORKER_BOND_BPS: "0", SA_CHAIN_ID: "4663" });
+  const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG_TOKEN, config: publicView(config) as never };
+  const check = (signed: boolean) => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed });
+  assert.doesNotThrow(() => check(false));
+  assert.doesNotThrow(() => check(true), "a zero bond is the published bond, signed or not");
 });

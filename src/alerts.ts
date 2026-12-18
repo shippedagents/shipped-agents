@@ -1,16 +1,18 @@
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { formatUnits } from "viem";
 import type { AgentPool } from "./agents.ts";
 import { formatTime } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import type { Mail } from "./email.ts";
 import type { Need } from "./funding.ts";
 import { scrub, type Logger } from "./log.ts";
+import type { KeyAlert } from "./deskkey.ts";
 import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job" | "stop_failing";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -18,6 +20,8 @@ export interface Alert {
   key: string;
   detail: string;
   since: number;
+  /** For agents' wallets short of one token on one chain, how many: they are one alert. */
+  wallets?: number;
 }
 
 /** Passes of one loop that fail in a row before it needs a person: a minute at the loops' pace. */
@@ -32,11 +36,21 @@ const ROTATION_STOPPED = 900;
 const CHECKPOINT_FAILURES = 3;
 /** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
 const FUNDING_EVERY = 600;
-/** Webhook events kept in the store for another try while the receiver is down, a restart included. */
-const PENDING = 100;
+/** A funding alert for several wallets is sent again when the wallets in it change, at most this often. */
+const FUNDING_AGAIN = 600;
+/** Alerts about a client's money that has not moved as decided. */
+const MONEY = new Set<string>(["movement_stuck", "job_made_good", "concede_failing"] satisfies AlertKind[]);
+/**
+ * Webhook events kept in the store for another try while the receiver is down, a restart included. When one sort is
+ * full, its own oldest go: however many wallets need funding, no alert about a client's money is lost for them.
+ */
+const PENDING = { money: 1_000, funding: 100, other: 100 };
+const sortOf = (kind: string): keyof typeof PENDING => (kind === "funding" ? "funding" : MONEY.has(kind) ? "money" : "other");
 const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
 /** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
 const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
+/** Which wallets each alert for several was last sent for, and when, so a restart neither repeats nor forgets a change. */
+const TOLD = "create table if not exists alert_told (key text primary key, wallets text not null, at integer not null)";
 
 /**
  * Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. A raised
@@ -53,15 +67,40 @@ export function dropWaitingEvents(db: DatabaseSync): number {
   return Number(db.prepare("delete from alert_events").run().changes);
 }
 
+/** Whether an alert asks for funds for the pool's agents, which take jobs and runs, as `fundingAlerts` keys them. */
+export const poolFunding = (alert: { kind: string; key: string }) => alert.kind === "funding" && alert.key.endsWith(":pool");
+
+/**
+ * Funding needs as alerts. The desk's wallet and the card wallet each have their own. Agents of one kind short of one
+ * token on one chain share one: a hire of a hundred seats, or a rise in what gas costs, is one thing to act on.
+ */
+function fundingAlerts(needs: readonly Need[], since: (key: string) => number, members: Map<string, string>): Alert[] {
+  const groups = Map.groupBy(needs, (n) => `funding:${n.chain}:${n.token}:${n.agent === undefined ? n.address : n.agent === "seat" ? "seats" : "pool"}`);
+  return [...groups].map(([key, list]) => {
+    const [n] = list as [Need];
+    if (n.agent !== undefined) members.set(key, [...new Set(list.map((x) => x.address.toLowerCase()))].sort().join(","));
+    const unread = list.filter((x) => x.units === null).length;
+    const total = formatUnits(list.reduce((sum, x) => sum + BigInt(x.units ?? 0), 0n), n.decimals);
+    const detail =
+      list.length > 1
+        ? `${list.length} ${n.agent} agents' wallets hold too little ${n.token} on ${n.chain}: send ${total} ${n.token} in all${unread ? `, and ${plural(unread, "balance")} could not be read` : ""}. Run ops funding for each wallet and its amount.`
+        : n.amount === null
+          ? `${n.why}: its ${n.token} on ${n.chain} could not be read.`
+          : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`;
+    return { kind: "funding", key, detail, since: since(key), ...(n.agent === undefined ? {} : { wallets: list.length }) };
+  });
+}
+
 /**
  * The one place that decides what needs a person: stuck seat releases, a loop that keeps failing, till movements that
  * do not reach the chain, paused seat mail, funding floors not met or a job's agent short of gas, indexer lag,
  * attestations and checkpoints that keep failing, wallet rotations left unfinished, scheduled backups that stopped,
- * and clients an agent paid back, or still owes, for a job that settled before its bond. Each pass compares what holds now with what held before: a new
+ * the desk's model on a later key, on its last or out of keys, and clients an agent paid back, or still owes, for a job that
+ * settled before its bond. Each pass compares what holds now with what held before: a new
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
-export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], board = () => [], trading = () => [], paused = () => null, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], board = () => [], trading = () => [], paused = () => null, model = () => [], log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
   store: Store;
   till: Pick<Till, "stuck">;
@@ -82,6 +121,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   trading?: () => { kind: "stop_failing"; key: string; detail: string; since: number }[];
   /** The operator's pause (src/pause.ts), raised for as long as it lasts so it cannot be forgotten. */
   paused?: () => { since: number; reason: string } | null;
+  /** The desk's model keys (src/deskkey.ts): on the backup, none left, or one refused. */
+  model?: () => KeyAlert[];
   log: Logger;
   send?: typeof fetch;
   now?: () => number;
@@ -91,6 +132,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   const started = now();
   store.db.exec(EVENTS);
   store.db.exec(RAISED);
+  store.db.exec(TOLD);
   // A condition raised before a restart that cleared meanwhile is sent as cleared; one that still holds is not raised again.
   let raised = new Map((store.db.prepare("select alert from alert_raised").all() as { alert: string }[]).map((r) => JSON.parse(r.alert) as Alert).map((a) => [a.key, a]));
   let needs: { at: number; list: Need[] } | null = null;
@@ -122,14 +164,14 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       const prior = needs?.list ?? [];
       needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
     }
-    for (const n of needs.list) {
-      const key = `funding:${n.chain}:${n.token}:${n.address}`;
-      alerts.push({ kind: "funding", key, detail: n.amount === null ? `${n.why}: its ${n.token} on ${n.chain} could not be read.` : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`, since: raised.get(key)?.since ?? needs.at });
-    }
+    const read = needs.at;
+    members.clear();
+    alerts.push(...fundingAlerts(needs.list, (key) => raised.get(key)?.since ?? read, members));
     for (const j of jobs()) alerts.push(j);
     for (const w of workrooms()) alerts.push(w);
     for (const b of board()) alerts.push({ ...b, since: raised.get(b.key)?.since ?? b.since });
     for (const t of trading()) alerts.push(t);
+    for (const m of model()) alerts.push(m);
     const lag = await indexer?.().catch(() => ({ ok: false, detail: "The indexer's lag could not be read." }));
     if (lag && !lag.ok) alerts.push({ kind: "indexer_lag", key: "indexer", detail: lag.detail, since: raised.get("indexer")?.since ?? at });
     for (const [agentId, c] of checkpoints) {
@@ -166,19 +208,51 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     if (state === "raised") log.warn(`alert: ${alert.kind}`, { key: alert.key, detail: alert.detail, since: alert.since });
     else log.info(`alert cleared: ${alert.kind}`, { key: alert.key });
     if (!config.alerts.webhook) return;
-    const { n } = store.db.prepare("select count(*) as n from alert_events").get() as { n: number };
-    if (n >= PENDING) log.warn("alerts: webhook events dropped while it was down", { dropped: Number(store.db.prepare("delete from alert_events where id in (select id from alert_events order by id limit ?)").run(n - PENDING + 1).changes) });
+    const sort = sortOf(alert.kind);
+    const same = (store.db.prepare("select id, json_extract(body, '$.alert.kind') as kind from alert_events order by id").all() as { id: number; kind: string }[]).filter((e) => sortOf(e.kind) === sort);
+    const over = same.slice(0, Math.max(0, same.length - PENDING[sort] + 1));
+    for (const { id } of over) store.db.prepare("delete from alert_events where id = ?").run(id);
+    if (over.length) log.warn("alerts: webhook events dropped while it was down", { dropped: over.length, sort });
     store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
   }
 
+  /** The wallets short in each alert for several, as the last pass found them. */
+  const members = new Map<string, string>();
+  const tell = (key: string) => store.db.prepare("insert into alert_told (key, wallets, at) values (?, ?, ?) on conflict (key) do update set wallets = excluded.wallets, at = excluded.at").run(key, members.get(key)!, now());
+  /**
+   * Whether an alert for several wallets now names other wallets than it was last sent for, long enough ago to send it
+   * again: some short then may be met and others short now. One raised before its wallets were kept is taken as sent for
+   * those it names now.
+   */
+  function changed({ key }: Alert) {
+    const short = members.get(key);
+    if (short === undefined) return false;
+    const last = store.db.prepare("select wallets, at from alert_told where key = ?").get(key) as { wallets: string; at: number } | undefined;
+    if (!last) {
+      tell(key);
+      return false;
+    }
+    return last.wallets !== short && now() - last.at >= FUNDING_AGAIN;
+  }
+
   let passing: Promise<void> = Promise.resolve();
+  /** A recheck waiting for the pass before it: however many are asked for meanwhile, one pass reads the needs again. */
+  let rechecking: Promise<void> | null = null;
   function pass(): Promise<void> {
     const next = passing.catch(() => {}).then(async () => {
       try {
         const found = new Map((await current()).map((a) => [a.key, a]));
         store.tx(() => {
-          for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
-          for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+          for (const [key, alert] of found) {
+            if (raised.has(key) && !changed(alert)) continue;
+            event("raised", alert);
+            if (members.has(key)) tell(key);
+          }
+          for (const [key, alert] of raised) {
+            if (found.has(key)) continue;
+            event("cleared", alert);
+            store.db.prepare("delete from alert_told where key = ?").run(key);
+          }
           store.db.exec("delete from alert_raised");
           for (const [key, alert] of found) store.db.prepare("insert into alert_raised (key, alert) values (?, ?)").run(key, JSON.stringify(alert));
         });
@@ -213,8 +287,13 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
      * are read again and a pass runs now, rather than at the next scheduled read.
      */
     recheck() {
-      needs = null;
-      return pass();
+      if (rechecking) return rechecking;
+      rechecking = passing.catch(() => {}).then(() => {
+        rechecking = null;
+        needs = null;
+        return pass();
+      });
+      return rechecking;
     },
     /** What needed a person at the last pass. */
     list: () => ({ alerts: [...raised.values()], checkedAt }),

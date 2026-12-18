@@ -88,6 +88,11 @@ publishes in `/v1/config`. The terms and private part the desk serves for it mus
 A renewal cannot raise a cap you did not ask to raise, whatever the seat's status says. Asked for without the proof, a
 renewal quote carries the caps its request names, or the desk's, and says so in `notices`.
 
+Version 0.1.0 of the packages on npm cannot check the renewal of a seat hired in a team, so the desk answers it with 409
+`client_outdated`. Update the package, or name both `caps.model` and `caps.spend` in the request. A client of your own
+that reads a [team's terms](seat.md#several-seats-at-once) says so with the header
+`X-Team-Terms: shipped-agents/team-terms/v1` and gets the quote.
+
 ### Lower a cap during the month
 
 You can lower a seat's caps for the rest of its month, and your wallet's cap across its seats, with one signature and
@@ -187,7 +192,9 @@ npm run -s cli -- seat usage 26705 | jq '{months: [.months[] | {start, end, mode
 The full statement gives, for each month, the model's `turns`, `inputTokens`, `outputTokens`, `cost`, `charge`, `cap`
 and `percent`, and the spending `items`, `cost`, `charge`, `cap` and `percent`; then the `bills` paid with each month,
 each with its itemised `usage`; what is `unbilled` since the last bill, the `credit` left from top-ups, every top-up,
-and the `notices`. Only the seat's holder reads it. Amounts are USDG units: 1 USDG is `1000000`.
+and the `notices`. Only the seat's holder reads it. Amounts are USDG units: 1 USDG is `1000000`. A month on your own
+Anthropic API key adds `model.ownKey`: the turns on your key and their cost at list prices, which Anthropic bills you
+and no bill here includes ([Run a hire on your own model key](model-key.md#what-you-pay)).
 
 #### Library
 

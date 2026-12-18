@@ -9,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { zeroAddress } from "viem";
 import { USDG } from "../src/chain.ts";
+import { ModelKeysOut } from "../src/deskkey.ts";
 import { NATIVE, type Policy } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
 import { changeFor, createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
@@ -106,6 +107,13 @@ test("a malformed review cannot retry without enough allowance for a second requ
   const run = setup([malformed, answer()], { modelCapNanos: 6_000_000_000 });
   assert.equal((await run.screen.screen(terms())).code, "screen_budget");
   assert.equal(run.requests.length, 1);
+});
+
+test("a review no desk key could pay for was never sent, so its hold on the budget goes", async () => {
+  const run = setup([() => Promise.reject(new ModelKeysOut()), answer()], { modelCapNanos: 6_000_000_000 });
+  assert.equal((await run.screen.screen(terms())).code, "screen_unavailable");
+  assert.equal((run.db.prepare("select count(*) as n from screen_budget").get() as { n: number }).n, 0);
+  assert.equal((await run.screen.screen(terms())).decision, "take", "the budget is whole for the next review");
 });
 
 test("missing and invalid review usage retain the full reservation", async () => {
@@ -421,6 +429,31 @@ test("model reviews are limited per client wallet; cached verdicts and rule decl
   assert.deepEqual([limited.decision, limited.code], ["retry", "screen_limit"]);
   assert.equal((await run.screen.screen(terms({ brief: briefs[2], client: "0x00000000000000000000000000000000000000c2" }))).decision, "take");
   assert.equal(run.requests.length, 3);
+});
+
+test("a hire worked by subagents is screened whole: its client pays a review for each piece, and one with no room for it reads none", async () => {
+  const pieces = (hire: string, n = 3) => Array.from({ length: n }, (_, i) => terms({ brief: `${BRIEF} Piece ${i + 1} of ${hire}.`, subagents: true }));
+  const run = setup(Array.from({ length: 8 }, () => answer()), { perClientHour: 5, perHour: 6 });
+  const first = pieces("the first hire");
+  assert.equal((await run.screen.screen(first[0]!, first)).decision, "take");
+  assert.equal(run.requests.length, 3, "every piece is read");
+  assert.equal((await run.screen.screen(first[0]!, first)).by, "cache", "and asked again, none is");
+  const second = pieces("the second hire");
+  const refused = await run.screen.screen(second[0]!, second);
+  assert.deepEqual([refused.decision, refused.code, run.requests.length], ["retry", "screen_limit", 3], "three more are over the five a client has in an hour");
+  // What one wallet spends is its own: the desk still has room for another client.
+  const other = pieces("another client's hire").map((t) => ({ ...t, client: "0x00000000000000000000000000000000000000c2" as const }));
+  assert.equal((await run.screen.screen(other[0]!, other)).decision, "take");
+  assert.equal(run.requests.length, 6);
+
+  const long = pieces("a hire over the hour", 6);
+  assert.equal((await run.screen.screen(long[0]!, long)).code, "too_long", "one that could never fit is told so, and not to wait");
+
+  const bad = setup([answer(), answer({ decision: "decline", category: "too_broad", reason: "Part 12 is too broad for one run." }), answer()]);
+  const verdict = await bad.screen.screen(first[0]!, first);
+  assert.deepEqual([verdict.decision, verdict.reason], ["decline", "Part 12 is too broad for one run."], "one part refused refuses the hire");
+  const ruled = setup([]);
+  assert.equal((await ruled.screen.screen(first[0]!, [...first, terms({ brief: "Call the bank about my card.", subagents: true })])).code, "no_phone", "and what the rules refuse costs no review");
 });
 
 test("two screens of one brief at once make one review", async () => {

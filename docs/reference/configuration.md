@@ -43,7 +43,7 @@ The **Kind** column says where a setting comes from in a release:
   the operators and the proxies.
 - At any time the desk does not start when a setting has a value it does not take, and the message names the setting:
   `SA_CAPS`, `SA_LIMITS` and `SA_SIGN_DOMAINS` that are not JSON of their shape, or that have a field they do not know, `SA_TOPUP_MIN`
-  above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` or `SA_POOL_AGENTS` above 25, among others.
+  above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` or `SA_POOL_AGENTS` above 100, among others.
 
 ## What the desk publishes
 
@@ -93,6 +93,10 @@ dollars.
 | `SA_HIRE_BOND_CAP` | Desk, measured | none | The most the agent's bond on one job is, in USDG: the bond is SA_WORKER_BOND_BPS of the price, up to this. Unset, the bond is that share of the price whatever the price. | `src/config.ts` |
 | `SA_HIRE_MIN` | Desk, measured | none | The least a job hire comes to, in USDG, whether one agent works it or it is split into parts. Setting it lets a client split a hire into parts, each with its own brief and share of the price, within one job. SA_PRICE_JOB_MIN is then the least a part pays, and SA_PRICE_JOB_MAX is at least SA_HIRE_MIN and holds at least two parts. Unset, a job pays from SA_PRICE_JOB_MIN and is not split. | `src/config.ts` |
 | `SA_HIRE_PARTS_PER_AGENT` | Desk, measured | none | How many parts one agent works in a hire, from 2 to 10, with SA_HIRE_MIN only. One agent works every part, so this is the most parts a hire has. Each part pays at least SA_PRICE_JOB_MIN, so this many parts at that price fit in SA_PRICE_JOB_MAX. Unset, 10, or as many as fit if fewer. | `src/config.ts` |
+| `SA_SUBAGENTS` | Desk, measured | `0` | How many parts of hires the desk works at once, from 0 to 100, each by a subagent of its hire's agent, with SA_HIRE_MIN only. The rest wait to start. 0, the default, has one agent work a hire's parts in turn. Set it from the desk's own model limits and memory. The desk does not start with it unless SA_TASK_MODEL_CAP, SA_TASK_MODEL_SHARE_BPS and SA_HIRE_MODEL_CAP are set too. A hire keeps what it was quoted with until it ends. | `src/config.ts` |
+| `SA_SUBAGENT_PARTS` | Desk, measured | none | The most parts a hire has when subagents work them, from 2 to 100. Each part pays at least SA_PRICE_JOB_MIN. Unset, 100, or as many as fit in SA_PRICE_JOB_MAX or SA_HIRE_MODEL_CAP if fewer. | `src/config.ts` |
+| `SA_SUBAGENT_OUTPUT_TOKENS` | Desk, measured | `16000` | The most output tokens one of a subagent's model requests may produce, from 4096 and at most SA_MAX_TOKENS_PER_TURN. A part's share of its price has to hold one request of work and two to deliver after it at this size, so a smaller value lets a part pay less. | `src/config.ts` |
+| `SA_HIRE_MODEL_CAP` | Desk, measured | none | The most one hire's parts may use in model together, in USDG, required with SA_SUBAGENTS. Each part has its own share of its own price, up to SA_TASK_MODEL_CAP. When they come to more than this, every part keeps what it needs to work and deliver, and what each has beyond that is cut alike. | `src/config.ts` |
 | `SA_BOND_DAY` | Desk, measured | none | The most an agent locks in bonds over a rolling day, in USDG, counting the bonds promised to its jobs accepted and not bonded yet. Unset, it is the USDG perDay in SA_CAPS or one bond on the largest job, whichever is more. The desk does not start with a value below one bond on the largest job. | `src/config.ts` |
 | `SA_MIN_WORK_SECONDS` | Desk, measured | `2700` | The least time to a job's deadline at which its agent still takes it, in seconds: a job funded later is given up with nothing posted. By default the shortest deadline the desk quotes, an hour, less SA_DEADLINE_MARGIN_SECONDS, or the least it may be if that is more. At least SA_DEADLINE_MARGIN_SECONDS plus SA_FUND_BY_GRACE_SECONDS plus 300, and at most 604800, seven days. | `src/config.ts` |
 | `SA_REVIEW_WINDOW` | Desk, measured | `259200` | How long a reviewer has after a job's deadline, in seconds: from 3600, an hour, to 2592000, thirty days. | `src/config.ts` |
@@ -107,8 +111,8 @@ dollars.
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and while `SA_BOND_DAY` is unset USDG's `perDay` also bounds the bonds an agent locks in a day. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
-| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 25. | `src/config.ts`, `ops/scripted-desk.ts` |
-| `SA_POOL_AGENTS` | Desk, measured | `1` | Pool agents kept registered for jobs and runs, besides a dedicated board agent, at most 25. Each runs one task at a time and needs its own gas and bonds, so this is how many jobs can be under way at once. New work goes to the least busy one. | `src/config.ts` |
+| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 100. | `src/config.ts`, `ops/scripted-desk.ts` |
+| `SA_POOL_AGENTS` | Desk, measured | `1` | Pool agents kept registered for jobs and runs, besides a dedicated board agent, at most 100. Each runs one task at a time and needs its own gas and bonds, so this is how many jobs can be under way at once. New work goes to the least busy one. | `src/config.ts` |
 | `SA_MAX_SEATS` | Desk, measured | none | Total seats the desk may provision, including hired and reserved agents. Retirement frees a place. | `src/config.ts` |
 | `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it. It may be empty: an agent may then pay any payee its caps allow. | `src/config.ts`, `src/evidence.ts` |
 | `SA_BLOCKED_WALLETS` | Desk, secret | none | Wallets the desk takes no work from, comma-separated: refused as the client at quote, accept and payment, and as a named reviewer at quote, with nothing recorded on chain. Never written to any output. Outside development mode the desk does not start without it: set it empty to block none. A release sets it to the EVM addresses on the US Treasury's SDN list, which npm run -s blocked-wallets prints (ops/blocked-wallets.ts). | `src/config.ts`, `src/evidence.ts` |
@@ -128,15 +132,21 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts`, `ops/sweep.ts` |
+| `SA_ANTHROPIC_API_KEY_BACKUP` | Desk, secret | none | The Anthropic API keys after the first: one, or up to four separated by commas, used in their order. A model call goes out on the earliest key that can be used, and one Anthropic refuses for credit goes once more on the next. A key out of credit is tried again once a day. Empty for none. | `src/config.ts`, `src/evidence.ts` |
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
+| `SA_CLIENT_MODEL_KEYS` | Desk, measured | `0` | 1 lets a client run its hire on its own Anthropic API key, and Anthropic bills that hire's model use to the client. 0 refuses a quote that brings a key; hires already on a client's key keep it. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
 | `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take, from 1 to 200. | `src/config.ts` |
-| `SA_MAX_TOKENS_PER_TURN` | Desk, measured | `64000` | The most output tokens one model turn may produce. | `src/model.ts` |
-| `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model.ts` |
-| `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model.ts` |
-| `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model.ts` |
-| `SA_TASK_MODEL_CAP` | Desk, measured | none | Optional USDG ceiling for a task. Each model call first reserves a full context and its output. Requires report reading and editing off. Uses local tools only, without server compaction, remote MCP or fallback. | `src/config.ts` |
-| `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model.ts` |
+| `SA_MAX_TOKENS_PER_TURN` | Desk, measured | `64000` | The most output tokens one model turn may produce. | `src/model-settings.ts` |
+| `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model-settings.ts` |
+| `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model-settings.ts` |
+| `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model-settings.ts` |
+| `SA_TASK_MODEL_CAP` | Desk, measured | none | Optional USDG ceiling for a task. Each model call first reserves the most it can cost: what it reads, bounded before it is sent, and its full output. The desk does not start with a ceiling under one request of work and two to deliver after it at SA_MAX_TOKENS_PER_TURN, and does not quote a job or run whose brief and skills need more than its budget. Requires report reading and editing off. Uses local tools only, without server compaction, remote MCP or fallback. | `src/config.ts` |
+| `SA_TASK_MODEL_SHARE_BPS` | Desk, measured | none | Cost control for jobs, in basis points from 1 to 10000: bounds each job's model spend by its price, with SA_TASK_MODEL_CAP as the ceiling. Runs, seats and jobs on a client's own model key keep SA_TASK_MODEL_CAP, and board jobs their own model limits. The desk does not start with a value that leaves the smallest job it takes too little for one model request of work and two to deliver after it. Unset, every task has SA_TASK_MODEL_CAP. | `src/config.ts` |
+| `SA_MODEL_RPM` | Desk, measured | `4000` | What the model provider allows the desk's organisation in a minute, as its Console shows: requests, input tokens not read from its cache, and output tokens. With SA_SUBAGENTS, every model request waits until the minute has room for it under nine tenths of these, and a refusal that names a wait holds them all back that long. Not read without it. | `src/model-gate.ts` |
+| `SA_MODEL_ITPM` | Desk, measured | `2000000` | See the code that reads it. | `src/model-gate.ts` |
+| `SA_MODEL_OTPM` | Desk, measured | `400000` | See the code that reads it. | `src/model-gate.ts` |
+| `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model-settings.ts` |
 
 ### Workroom
 

@@ -4,7 +4,7 @@ import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToU
 import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
-import { DELIVERY_V2 } from "./delivery.ts";
+import { DELIVERY_V2, DELIVERY_V3 } from "./delivery.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
@@ -68,7 +68,7 @@ export interface Terms {
    * A job's step one: v2 shows the reviewer the capped outline and first ten cut stuck points, with addresses removed.
    * Absent from jobs quoted before it, whose step one stays v1.
    */
-  stepOne?: typeof DELIVERY_V2;
+  stepOne?: typeof DELIVERY_V2 | typeof DELIVERY_V3;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -97,6 +97,10 @@ export interface Terms {
   checks?: Check[];
   /** A job hire's parts, from the private part. Absent from a hire of one part. */
   parts?: HirePart[];
+  /** The parts are worked at the same time, each by a subagent of its own. */
+  subagents?: true;
+  /** The hire runs on the client's own model key, from the private part. Absent when it runs on the desk's. */
+  model?: ClientModel;
   issuedAt: number;
   validUntil: number;
 }
@@ -146,7 +150,7 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "trading"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -171,6 +175,10 @@ export interface PrivateTerms {
   trading?: Mandate;
   /** A job hire's parts. Absent from a hire of one part, so a single job hashes as it did. */
   parts?: HirePart[];
+  /** Absent from a hire whose parts one agent works in turn, so it hashes as it did. */
+  subagents?: true;
+  /** The hire runs on the client's own key. Absent when it runs on the desk's. */
+  model?: ClientModel;
 }
 
 /** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
@@ -178,6 +186,13 @@ export interface HirePart {
   amount: string;
   title: string | null;
   brief: string | null;
+}
+
+/** A hire on the client's own model key: the provider, and the model the agent runs. */
+export interface ClientModel {
+  provider: "anthropic";
+  key: "client";
+  name: string;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -194,7 +209,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.trading ? { trading: part.trading } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}) };
 }
 
 /**
@@ -310,11 +325,20 @@ export function priceOf(request: QuoteRequest, config: Config): bigint {
  * minimum, together exactly the price, and no more than one agent works in a hire. Null for a hire of one part.
  */
 export function partsOf(request: QuoteRequest, price: bigint, config: Pick<Config, "hire" | "prices">): HirePart[] | null {
-  if (request.product !== "job" || request.parts === undefined) return null;
+  if (request.product !== "job") return null;
+  const together = request.subagents === true;
+  if (request.parts === undefined) {
+    if (together) throw new QuoteError("bad_parts", "Subagents each work one part of a hire. List the parts, or leave subagents out.");
+    return null;
+  }
   if (!config.hire) throw new QuoteError("parts_unavailable", "This desk does not split a hire into parts. Leave parts out and hire one job.");
   if (request.workroom === true) throw new QuoteError("bad_parts", "A hire with a workroom is one part. Leave parts out, or ask without a workroom.");
+  const subagents = config.hire.subagents;
+  if (together && !subagents) throw new QuoteError("subagents_unavailable", "This desk works a hire's parts in turn. Leave subagents out.");
+  if (together && request.reviewer === "council") throw new QuoteError("subagents_unavailable", "Shipped's council does not review hires worked by subagents yet. Name another wallet of yours as the reviewer, or leave subagents out.");
+  if (together && request.parts.length > subagents!.parts) throw new QuoteError("too_many_parts", `A hire on this desk has at most ${subagents!.parts} parts, and this one has ${request.parts.length}. Nothing was quoted.`);
   const most = config.hire.partsPerAgent;
-  if (request.parts.length > most) throw new QuoteError("too_many_parts", `One agent works every part of a hire on this desk, so a hire has at most ${most} parts, and this one has ${request.parts.length}. Ask for ${most} parts or fewer. Nothing was quoted.`);
+  if (!together && request.parts.length > most) throw new QuoteError("too_many_parts", `One agent works every part of a hire on this desk, so a hire has at most ${most} parts, and this one has ${request.parts.length}. Ask for ${most} parts or fewer${subagents ? ", or ask with subagents: true" : ""}. Nothing was quoted.`);
   const shares = request.parts.map((p, n) => {
     const share = usdgToUnits(p.amount, `parts.${n}.amount`);
     if (share < config.prices.jobMin) throw new QuoteError("bad_parts", `Part ${n + 1} is ${usdgText(share)} USDG, and each part is at least ${usdgText(config.prices.jobMin)} USDG. Nothing was quoted.`);
@@ -346,8 +370,32 @@ export function workBrief(terms: Pick<Terms, "title" | "brief" | "parts" | "pric
   return lines.join("\n");
 }
 
-/** The most of a brief the desk's screen reads at once, as src/screen.ts declines a longer one. */
-const SCREEN_READS = 10_000;
+/** The least hours a job leaves the desk: one, and one for each time a hire worked by subagents fills the desk's room for parts. */
+const hoursFor = (request: { parts?: readonly unknown[]; subagents?: true }, config: Pick<Config, "hire">) => (request.subagents && request.parts && config.hire?.subagents ? Math.ceil(request.parts.length / config.hire.subagents.atOnce) : 1);
+
+/**
+ * A hire's terms as the subagent that works part `n` (from 1) reads them: the part's own title, price and brief, beside
+ * the hire's. The parts are worked at the same time and none sees another, so a part without a brief of its own is told
+ * which share of the hire's brief is its.
+ */
+export function partTerms(terms: Terms, n: number): Terms {
+  const { parts, subagents: _, ...whole } = terms;
+  const part = parts![n - 1]!;
+  const of = parts!.length;
+  const brief = [
+    `This is part ${n} of ${of} of a hire titled "${terms.title}". Other agents work the other parts at the same time, and none of you sees another's work. Do this part alone, completely, and leave the others to them. Your result becomes one section of a single report under the title the desk gives it, so open with the result and start headings of your own at the second level (##).`,
+    `The hire's brief:\n${terms.brief}`,
+    part.brief
+      ? `Your part${part.title ? `, "${part.title}"` : ""}:\n${part.brief}`
+      : `Your part${part.title ? `, "${part.title}"` : ""}: share ${n} of ${of} of the hire's brief. Where the brief lists things to cover, split its list in order into ${of} shares and take share ${n}; where it does not, divide the subject the way its wording suggests, in order, and take share ${n}. Say at the start which share you took.`,
+  ].join("\n\n");
+  return { ...whole, title: part.title ?? terms.title, brief, price: { ...terms.price, amount: part.amount } };
+}
+
+/** The most of a brief the desk's screen reads at once: it declines a longer one. */
+export const SCREEN_READS = 10_000;
+/** The same for a hire worked by subagents, so a hundred parts with briefs of their own take a handful of reviews. */
+export const SCREEN_READS_PARTS = 40_000;
 
 /**
  * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
@@ -360,14 +408,14 @@ export function screenPieces(terms: Terms): Terms[] {
 }
 
 /** The brief the agent reads of a hire in parts, cut into pieces the screen reads whole, the parts numbered throughout. */
-export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price">): string[] {
+export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price" | "subagents">): string[] {
   const parts = terms.parts;
   if (!parts?.length) return [terms.brief];
   const pieces: string[] = [];
   let from = 0;
   while (from < parts.length) {
     let to = from + 1;
-    while (to < parts.length && workBrief(terms, from, to + 1).length <= SCREEN_READS) to++;
+    while (to < parts.length && workBrief(terms, from, to + 1).length <= (terms.subagents ? SCREEN_READS_PARTS : SCREEN_READS)) to++;
     pieces.push(workBrief(terms, from, to));
     from = to;
   }
@@ -386,7 +434,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -398,6 +446,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX) : 0;
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
+    const hours = hoursFor(request, config);
+    if (request.deadline < now + hours * MIN_JOB_LEAD) throw new QuoteError("bad_deadline", `The desk works up to ${config.hire!.subagents!.atOnce} parts at once, so a hire of ${request.parts!.length} is due at least ${hours} hours from now. Nothing was quoted.`);
     if (request.deadline - config.minWorkSeconds - checksTime < now + FUND_WINDOW) {
       const lead = Math.ceil((config.minWorkSeconds + checksTime + FUND_WINDOW) / 60);
       if (checksTime) throw new QuoteError("bad_deadline", `A job with these acceptance checks is due at least ${lead} minutes from now. The checks may take up to ${Math.ceil(checksTime / 60)} minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`);
@@ -442,6 +492,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
     ...(ctx.trading ? { trading: ctx.trading } : {}),
     ...(split ? { parts: split } : {}),
+    ...(split && request.product === "job" && request.subagents ? { subagents: true as const } : {}),
+    ...(ctx.model ? { model: { provider: ctx.model.provider, key: ctx.model.key, name: ctx.model.name } } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,
@@ -459,7 +511,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    ...(request.product === "job" ? { stepOne: DELIVERY_V2 } : {}),
+    ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V3 : DELIVERY_V2 } : {}),
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,

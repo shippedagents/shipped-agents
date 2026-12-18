@@ -259,6 +259,15 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     },
 
     /**
+     * The system-prompt text of the skills a job or a run with `terms` loads, as `load` would give it, without recording
+     * anything: what sizes its first request at the quote.
+     */
+    preview(terms: Pick<Terms, "product" | "catalog">): string {
+      if (terms.product === "job" && terms.catalog) return loadSkills({ dataDir, builtinDir, catalog: terms.catalog.flatMap((pin) => pinned(pin, true) ?? []), policy }).prompt;
+      return loadSkills({ dataDir, builtinDir, index: catalog.live(), policy }).prompt;
+    },
+
+    /**
      * Why a job cannot start with the catalog skills its terms name, in words for its client, or null when every one
      * still loads at its version.
      */

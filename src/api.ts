@@ -4,33 +4,35 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
 import { formatUnits, getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
-import { COUNCIL, usdgToUnits } from "@shippedcalls/sdk";
+import { COUNCIL, usdgToUnits, hashJson } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
-import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS } from "./signing.ts";
+import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS, taskMessage } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
-import { bundleLimit } from "./bundles.ts";
+import { bundleCost, bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
-import type { Desk } from "./desk.ts";
+import { pendingSettlement, type Consent, type Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
-import { acceptedView, capacitySchema, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
-import { jobBond, messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
+import { jobBond, messageFromJson, privateHire, publicTermsOf, termsOf as termsOfRow, type PrivateTerms } from "./quote.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
+import { keyInUse, keyProblem, keyRemovalBody, keyWait, modelKeyBody, takeKeyCheck, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
+import { keyLatest, workerSettings } from "./worker.ts";
 import type { Holdings } from "./lifecycle.ts";
 import { bundleSignatures, openapi, signatureBody } from "./openapi.ts";
 import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
@@ -40,12 +42,15 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
 import { HttpError, signatures } from "./skills/signed.ts";
-import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
+import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, partNamed, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
 import { firstEvidence } from "./runs.ts";
 import { formatTime } from "./client/checks.ts";
+import { partKey, progressOf } from "./subagents/table.ts";
+import { transcriptText } from "./transcript.ts";
 import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { roster } from "./roster.ts";
+import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
 import type { Trading } from "./trading/seat.ts";
@@ -151,9 +156,11 @@ export interface ApiDeps {
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
   trading?: Pick<Trading, "settings" | "skill"> | null;
+  /** Clients' own model keys and the check Anthropic answers on one. Null on a desk that runs none. */
+  modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -170,7 +177,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const reads = chains.reads as PublicClient;
   const revisions = openRevisions(store.db);
   const margin = deadlineMargin(config.env ?? process.env);
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) } };
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) }, parts: (taskId) => progressOf(store.db, taskId) };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
@@ -190,7 +197,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       },
     );
   const signatureOf = async (c: Context): Promise<Hex> => (await json(c, signatureBody)).signature as Hex;
-  const signaturesOf = async (c: Context): Promise<Hex[]> => (await json(c, bundleSignatures)).signatures as Hex[];
+  const consentOf = async (c: Context): Promise<Consent> => {
+    const body = await json(c, bundleSignatures);
+    return ("signature" in body ? body.signature : body.signatures) as Consent;
+  };
   const bundleId = (c: Context) => {
     const id = c.req.param("id") ?? "";
     if (!UUID.test(id)) throw new DeskError(404, "unknown_bundle", "No bundle has that id. Ask for one first.");
@@ -200,7 +210,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const bundleView = (bundleId: string) => {
     const { bundle, quotes } = desk.bundleOf(bundleId);
     const tasks = desk.bundleTasks(bundleId);
-    return { bundleId: bundle.id, client: getAddress(bundle.client as Address), total: bundle.total, expiresAt: bundle.expires_at, paid: bundle.payment !== null, seats: quotes.map((quoteId, n) => ({ quoteId, task: tasks[n] ? taskView(tasks[n]!, sources) : null })) };
+    return { bundleId: bundle.id, client: getAddress(bundle.client as Address), total: bundle.total, expiresAt: bundle.expires_at, paid: bundle.payment !== null, engagementId: bundle.engagement_id, seats: quotes.map((quoteId, n) => ({ quoteId, task: tasks[n] ? taskView(tasks[n]!, sources) : null })) };
   };
   const quoteId = (c: Context) => {
     const id = c.req.param("id") ?? "";
@@ -255,7 +265,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const allowed = cors({
     origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-client-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-client-session", TEAM_TERMS_HEADER, "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
     exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
     maxAge: 600,
   });
@@ -314,7 +324,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // is already paid answers with its seats, so a retry never pays twice.
   app.post("/v1/bundles/:id/pay", async (c, next) => {
     if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
-    const prior = await desk.bundlePayable(bundleId(c), await signaturesOf(c));
+    const prior = await desk.bundlePayable(bundleId(c), await consentOf(c));
     if (prior) return c.json({ tasks: prior.map((t) => taskView(t, sources)) }, 200);
     await next();
   });
@@ -342,10 +352,30 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     await next();
   });
 
+  /**
+   * What a client is told when its payment was taken and did not settle. While the transaction waits for its receipt the
+   * money may still arrive, and the hire with it, so the client follows it and does not pay again. After any other
+   * failure the chain showed no payment and what it would have bought is free again; a transaction already sent can still
+   * land, and then the money goes back.
+   */
+  const unsettled = (follow: (path: string) => string, what: "quote" | "bundle" | "top-up") => async ({ path }: { path: string }, failure: { errorReason?: string }) => {
+    const pending = pendingSettlement(failure.errorReason);
+    const body = pending
+      ? { error: "settlement_pending", detail: `The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow ${config.publicUrl}${follow(path)} until it shows the outcome. If it never settles, nothing is charged.` }
+      : { error: "payment_not_settled", detail: `The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new ${what} to pay again.` };
+    return { contentType: "application/json", body };
+  };
+
   if (facilitator && config.revenueWallet) {
     const server = resourceServer(chains, facilitator)
       .onAfterSettle(async ({ paymentPayload, result }) => desk.settled(paymentPayload.payload, result))
-      .onSettleFailure(async ({ paymentPayload, error }) => desk.settleFailed(paymentPayload.payload, error.message))
+      .onSettleFailure(async ({ paymentPayload, requirements, error }) => {
+        // The money arrived although settlement reported a failure: the hire goes on, so the client is answered as paid.
+        const transaction = await desk.settleFailed(paymentPayload.payload, error.message);
+        if (!transaction) return;
+        const payer = (paymentPayload.payload as { authorization?: { from?: string } }).authorization?.from;
+        return { recovered: true as const, result: { success: true, transaction, network: requirements.network, ...(payer ? { payer } : {}) } };
+      })
       .onVerifiedPaymentCanceled(async ({ paymentPayload, reason }) => desk.canceled(paymentPayload.payload, reason));
     app.use(
       paymentMiddleware(
@@ -364,6 +394,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/quotes/${path.split("/")[3]}`, "quote"),
           },
           "POST /v1/bundles/*/pay": {
             accepts: {
@@ -378,6 +409,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: a bundle of monthly seats, as quoted, one payment for all of them.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/bundles/${path.split("/")[3]}`, "bundle"),
           },
           "POST /v1/seats/*/topups/*/pay": {
             accepts: {
@@ -393,6 +425,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: usage paid in advance for a seat you hold.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/seats/${path.split("/")[3]}/usage`, "top-up"),
           },
         },
         server,
@@ -473,7 +506,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
-    return c.json(quoteView(desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body) }), config), 201);
+    return c.json(quoteView(await desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body), readsTeams: c.req.header(TEAM_TERMS_HEADER) === TEAM_TERMS }), config), 201);
   });
 
   /**
@@ -515,9 +548,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.get("/v1/terms/:hash", (c) => {
     const hash = c.req.param("hash");
-    const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
-    if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
-    return c.body(row.terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+    const terms = HASH.test(hash) ? (store.quotes.byTermsHash(hash)?.terms ?? desk.teamTerms(hash)) : null;
+    if (!terms) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
+    return c.body(terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
   });
 
   // What the client of v2 terms wrote: to anyone when the hire is public, else to the client and the reviewer.
@@ -545,11 +578,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     // Checked first, so a request the desk refuses spends nothing more of the address's quote limit.
     const { seats } = desk.bundleAsked(body);
-    if (seats > config.limits.quoteIp.burst) throw new DeskError(400, "bad_request", `This desk allows at most ${config.limits.quoteIp.burst} quotes at once. Ask for fewer seats.`);
-    const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, seats);
-    if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
-    const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
-    return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)) }, 201);
+    const cost = Math.min(bundleCost(seats), Math.floor(config.limits.quoteIp.burst));
+    const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, cost);
+    if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${cost}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+    const { bundle, quotes, team } = await desk.quoteBundle(body, callerOf(c));
+    return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)), team: { terms: team.terms, termsHash: team.termsHash, termsURI: team.termsURI, typedData: plain(team.typedData) } }, 201);
   });
 
   app.get("/v1/bundles/:id", (c) => c.json(bundleView(bundleId(c))));
@@ -558,7 +591,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const header = c.req.header("PAYMENT-SIGNATURE") ?? c.req.header("X-PAYMENT");
     if (!header) throw new DeskError(402, "payment_required", "Pay over x402.");
     const payment = decodePaymentSignatureHeader(header);
-    const tasks = await desk.holdBundle(bundleId(c), await signaturesOf(c), payment.payload);
+    const tasks = await desk.holdBundle(bundleId(c), await consentOf(c), payment.payload);
     return c.json({ tasks: tasks.map((t) => taskView(t, sources)) }, 202);
   });
 
@@ -607,7 +640,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   /** A v2 preview quotes the agent, so even a public job's preview stays private until release. */
   async function forParties(c: Context, task: TaskRow, body: string, what?: string, stepOne = false) {
     const terms = desk.termsOf(task);
-    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne === DELIVERY_V2 && sealedWhy(task, terms, config.publicUrl) !== null);
+    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne !== undefined && sealedWhy(task, terms, config.publicUrl) !== null);
     // Shipped's council rules on step one: its members read it with their own keys, and nothing more.
     const member = stepOne && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
     if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}), ...(member ? { member } : {}) });
@@ -619,6 +652,43 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
     unsealed(task);
     return forParties(c, task, task.report);
+  });
+
+  // Every delivered part's work log, by its number, one part at a time: a check of the whole report reads them all.
+  app.get("/v1/tasks/:id/parts/transcripts", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The parts' work logs come with the report, which is not ready yet. Follow the task until it is delivered.");
+    const listed = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).subagents?.parts.flatMap((e) => (e.state === "delivered" ? [e] : []));
+    if (!listed) throw new DeskError(404, "no_part", "This task's hire was not worked by subagents, so it has no parts' work logs.");
+    unsealed(task);
+    const head = await forParties(c, task, "", "the work logs of this task's parts");
+    const encoder = new TextEncoder();
+    let next = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const entry = listed[next];
+        if (!entry) {
+          controller.enqueue(encoder.encode(listed.length ? "}" : "{}"));
+          return controller.close();
+        }
+        controller.enqueue(encoder.encode(`${next++ ? "," : "{"}"${entry.part}":${transcriptText(config.dataDir, partKey(task.id, entry.part, entry.tries), entry.record.lines) ?? "[]"}`));
+      },
+    });
+    return c.body(body, 200, Object.fromEntries(head.headers));
+  });
+
+  // One part's own work log, for a hire worked by subagents: the report's manifest names each one by its head.
+  app.get("/v1/tasks/:id/parts/:part/transcript", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "A part's work log comes with the report, which is not ready yet. Follow the task until it is delivered.");
+    const part = Number(c.req.param("part"));
+    const entry = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).subagents?.parts.find((e) => e.part === part);
+    if (entry?.state !== "delivered") throw new DeskError(404, "no_part", "This task's report lists no delivered part with that number.");
+    unsealed(task);
+    // As far as the part's subagent signed it: a revision that brought no delivery adds lines after those.
+    const lines = transcriptText(config.dataDir, partKey(task.id, part, entry.tries), entry.record.lines);
+    if (lines === null) throw new DeskError(404, "not_found", "This part has no work log.");
+    return forParties(c, task, lines, "this part's work log");
   });
 
   // What a workroom hire delivered from /work/out, as the one tar its report names by sha256: under the report's rule.
@@ -716,6 +786,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const reviewer = terms.review?.reviewer;
     const role = wallet === getAddress(task.client) ? "client" : reviewer && reviewer !== "council" && wallet === getAddress(reviewer) ? "reviewer" : null;
     if (!role) throw new DeskError(403, "not_a_party", "Only the job's client and its reviewer wallet can ask for a revision.");
+    if (terms.subagents) {
+      const part = partNamed(body.note);
+      if (part === null || part < 1 || part > terms.parts!.length) throw new DeskError(400, "name_the_part", `Each part of this hire is worked by its own subagent, so a note is about one of them. Start it with the part's number, 1 to ${terms.parts!.length}, such as "Part 3: ".`);
+    }
     const n = list.length + 1;
     try {
       await signedOnce.check(wallet, revisionMessage(task.id, n, config.publicUrl, body.at, body.note), body.at, body.signature);
@@ -727,6 +801,73 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!revisions.ask({ task_id: task.id, n, wallet, role, note: body.note, signed_at: body.at, signature: body.signature })) throw new DeskError(409, "revision_under_way", "Another note was taken for this job just now. Read the job's revisions and send again if it still needs one.");
     log.info("desk: revision asked", { task: task.id, n, by: role });
     return c.json(revisionsOf(task), 201, PRIVATE_HEADERS);
+  });
+
+  /**
+   * A job's or a run's client replaces or removes the Anthropic API key it runs on, signed by the client wallet. Taken
+   * while the hire can still make model calls: a run until it ends, a job until it is ruled on, revisions included. Asked
+   * only once the client's signature holds (`byClient`), so nobody else learns whether a hire runs on its own key.
+   */
+  const keyedTask = (task: TaskRow) => {
+    if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is set on the seat: PUT ${config.publicUrl}/v1/seats/${task.agent_id}/model-key.`);
+    const model = termsOfRow(store.quotes.get(task.quote_id)!).model;
+    if (!model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
+    if (!keyInUse(task)) throw new DeskError(409, "hire_ended", "This hire makes no more model calls, so its key is gone already.");
+    return { task, model, keys: modelKeys };
+  };
+  const byClient = async (task: TaskRow, body: { at: number; signature: string }, hash: string) => {
+    try {
+      await signedOnce.check(getAddress(task.client as Address), taskMessage(task.id, config.publicUrl, body.at, hash), body.at, body.signature);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      throw new DeskError(error.status, error.code, error.code === "bad_signature" ? `The signature is not the client's over this request. Sign the lines "Shipped Agents task ${task.id}", "Desk ${config.publicUrl}", the unix time and the request's content hash with ${getAddress(task.client as Address)} (personal_sign).` : error.message);
+    }
+  };
+
+  /**
+   * The key a job or a run on the client's own key runs on, as its client alone reads it with a read proof: when it was
+   * stored and checked, and, after a restore left it behind, until when the hire waits for a new one. Never the key.
+   */
+  app.get("/v1/tasks/:id/model-key", async (c) => {
+    const task = taskOf(c);
+    await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: [getAddress(task.client as Address)], headers: c.req.raw.headers, now: now(), what: "this hire's model key" });
+    const terms = termsOfRow(store.quotes.get(task.quote_id)!);
+    if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is read with the seat: GET ${config.publicUrl}/v1/seats/${task.agent_id}.`);
+    if (!terms.model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
+    const scope = { kind: "quote" as const, id: task.quote_id };
+    const info = modelKeys.keys.info(scope);
+    const gone = info ? null : modelKeys.keys.gone(scope);
+    const until = keyInUse(task) ? keyWait(gone, keyLatest(terms, task.state, workerSettings(config.env).margin), now()) : null;
+    const stopped = modelKeys.keys.stopOf(scope);
+    return c.json({ modelKey: { storedAt: info?.storedAt ?? null, checkedAt: info?.checkedAt ?? null, removed: gone === "removed", waitsUntil: until, stopped: stopped === "missing" ? "lost" : stopped } }, 200, PRIVATE_HEADERS);
+  });
+
+  app.put("/v1/tasks/:id/model-key", async (c) => {
+    const task = taskOf(c);
+    const body = await json(c, modelKeyBody);
+    await byClient(task, body, hashJson({ action: "model-key.put", key: body.key }));
+    const { model, keys } = keyedTask(task);
+    const problem = keyProblem(body.key);
+    if (problem) throw new DeskError(400, "model_key_refused", `${problem} The hire's key was not changed.`);
+    takeKeyCheck(limits, config.limits, { wallet: task.client }, "The hire's key was not changed.");
+    const verdict = await keys.check(body.key, model.name);
+    if (!verdict.ok) throw new DeskError(verdict.code === "model_key_unchecked" ? 503 : 400, verdict.code, `${verdict.detail} The hire's key was not changed.`, verdict.retryAfter);
+    const stored = keys.keys.put({ kind: "quote", id: task.quote_id }, body.key);
+    log.info("desk: a client stored its model key", { task: task.id });
+    return c.json({ modelKey: stored }, 200, PRIVATE_HEADERS);
+  });
+
+  app.post("/v1/tasks/:id/model-key/delete", async (c) => {
+    const task = taskOf(c);
+    const body = await json(c, keyRemovalBody);
+    await byClient(task, body, hashJson({ action: "model-key.delete" }));
+    const { keys } = keyedTask(task);
+    if (!keys.keys.remove({ kind: "quote", id: task.quote_id })) throw new DeskError(404, "no_model_key", "This hire holds no model key.");
+    log.info("desk: a client removed its model key", { task: task.id });
+    const detail = task.product === "job"
+      ? "The key is deleted. If the agent is working, it stops at its next model call and delivers what it has, marked as stopped, for your reviewer to rule on. If it has not posted its bond yet, it gives the job up and your payment is credited back to you."
+      : "The key is deleted. If the agent is working, it stops at its next model call, the run fails, and your payment goes back to the wallet that paid.";
+    return c.json({ removed: true as const, detail }, 200, PRIVATE_HEADERS);
   });
 
   app.get("/v1/tasks/:id/envelope", (c) => {

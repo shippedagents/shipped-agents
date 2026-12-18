@@ -1,5 +1,5 @@
 // The fork rehearsal in groups, each in a process of its own on a fresh fork at the latest block. A public Robinhood
-// Chain endpoint serves the state of a forked block for about ten minutes, and all thirty-six scenarios on one fork take
+// Chain endpoint serves the state of a forked block for about ten minutes, and all thirty-nine scenarios on one fork take
 // three minutes on a good day and over fifteen on a slow one; a group finishes well inside that window.
 //
 //   node --disable-warning=ExperimentalWarning ops/rehearse-groups.ts [--one-fork] [--only <name>,<name>] [--list] [--out <file>]
@@ -40,8 +40,10 @@ export const GROUPS: readonly (readonly string[])[] = [
   ["job-invalid-early", "job-third-party-bond", "job-accepted-early"],
   ["job-council-silence", "job-made-good"],
   ["silence-splits", "job-conceded"],
+  ["team-hired"],
   ["seat-race", "seat-topup", "seat-renewed"],
   ["seat-renewal-cancelled", "seat-lapsed"],
+  ["hire-in-parts"],
   ["private-words", "rotation-while-hired"],
 ];
 

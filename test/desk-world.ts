@@ -31,6 +31,7 @@ import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
 import { limiter } from "../src/limits.ts";
 import { logger } from "../src/log.ts";
 import { metrics } from "../src/metrics.ts";
+import { formOnlyCheck, modelKeys as openModelKeys, type KeyCheck } from "../src/modelkeys.ts";
 import { notebook } from "../src/notes.ts";
 import { deskPolicy } from "../src/policy.ts";
 import { engagementTypedData } from "../src/registry.ts";
@@ -42,6 +43,7 @@ import { seatSkills as openSeatSkills } from "../src/skills/seat.ts";
 import { openStore, type AgentKind } from "../src/store.ts";
 import { seatUsage } from "../src/usage.ts";
 import { localFacilitator } from "../src/x402.ts";
+import type { FacilitatorClient } from "@x402/core/server";
 import { openTrading, venuesFor } from "../src/trading/seat.ts";
 import type { Network } from "../src/trading/mandate.ts";
 import type { Venue } from "../src/trading/venue.ts";
@@ -67,7 +69,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck }: { facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -169,12 +171,14 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const policy = deskPolicy(config, chains.registry);
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
+  // Clients' own model keys, as the desk keeps them; the check stands in for Anthropic's, so nothing is sent.
+  const modelKeys = { keys: openModelKeys(dataDir, enclave.sealer), check: keyCheck };
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });
   const staged = stagedSkills({ db: store.db, dataDir, sealer: enclave.sealer, store, skills: seatSkills });
   const runUsage = openUsage(store.db);
   const usage = seatUsage({ store, books, runs: runUsage, till, settings: config.seats, log });
   const wipers: Wiper[] = [];
-  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
+  const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, modelKeys: modelKeys.keys, wipers, log });
   const pause = openPause(store.db);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
@@ -185,7 +189,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
   if (trading) wipers.push(trading.wiper);
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];
@@ -203,9 +207,9 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
       seats.wake(holding, wake);
     },
   });
-  const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, log });
+  const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
-  wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
+  wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail, modelKeys: modelKeys.keys }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
   const interim = new Map<string, string>();
   const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], paused: () => pause.state(), log });
@@ -214,6 +218,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const featured = openFeatured({ db: store.db, store, terms: (task) => deskApi.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: featuredCheck ?? readerCheck({ fetch: (input, init) => fetcher()(input, init), publicUrl: config.publicUrl, chainId: 31337, rpc: w.url, registry: w.registry }) });
   const app = createApi({
     files,
+    modelKeys,
     config,
     chains,
     store,
@@ -228,7 +233,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     seatSkills,
     staged,
     mail,
-    facilitator: localFacilitator(chains, desk),
+    facilitator: facilitator(localFacilitator(chains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
     advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
     limits,
@@ -309,6 +314,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     woken: () => woken,
     catalog,
     vault,
+    modelKeys,
     seatSkills,
     staged,
     runUsage,

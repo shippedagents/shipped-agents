@@ -8,11 +8,13 @@ import { sealedWhy } from "./release.ts";
 import { paymentView, type PaymentRow } from "./settlement.ts";
 import type { AcceptedView, QuoteView, TaskView, fundSchema } from "./shapes.ts";
 import type { Store, TaskRow } from "./store.ts";
+import type { Progress } from "./subagents/table.ts";
 import type { z } from "zod";
 
 export * from "./shapes.ts";
 
-const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
+/** A value as JSON carries it, with integers as decimal strings. */
+export const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 
 /** A quote as the API answers it. `private` is the part of v2 terms only its readers get, or null. */
 export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "typedData" | "notices"> & { private: PrivateTerms | null }, config: Config): QuoteView {
@@ -36,6 +38,8 @@ export interface Sources {
   /** What the desk says about the chain it records hires on, for a hire still being recorded; null when nothing is wrong. */
   chainNotice?: () => string | null;
   /** A job's revision notes, the desk's margin before a deadline, and where its first evidence went, for the task's revisions. */
+  /** How far the parts of a hire worked by subagents are; null for any other task. */
+  parts?: (taskId: string) => Progress | null;
   revisions?: { list: (taskId: string) => RevisionRow[]; margin: number; first: (taskId: string) => { uri: string | null } | null };
 }
 
@@ -64,12 +68,13 @@ function fundOf(task: TaskRow, terms: PublicTerms): z.infer<typeof fundSchema> |
   };
 }
 
-export function taskView(task: TaskRow, { config, store, payments, chainNotice, revisions }: Sources): TaskView {
+export function taskView(task: TaskRow, { config, store, payments, chainNotice, revisions, parts }: Sources): TaskView {
   const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
   const row = store.quotes.get(base.quote_id)!;
   const terms = publicTermsOf(row);
   const payment = payments?.(task.id).at(-1);
   const at = `${config.publicUrl}/v1/tasks/${task.id}`;
+  const progress = task.product === "job" ? parts?.(task.id) : null;
   return {
     id: task.id,
     product: task.product,
@@ -88,6 +93,7 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice, 
     sealed: sealedWhy(task, terms, config.publicUrl),
     payment: payment ? paymentView(payment) : null,
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
+    ...(progress ? { parts: progress } : {}),
     fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,
     outcome: task.product === "job" ? (task.outcome ?? null) : null,
     ...(revisions ? { revisions: revisionsOf(task, terms, at, revisions, partsIn(row.private)) } : {}),

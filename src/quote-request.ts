@@ -71,7 +71,7 @@ export type AskedCaps = z.infer<typeof caps>;
 const parts = z
   .array(
     z.strictObject({
-      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG. The parts' shares add up to amount."),
+      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG, at least prices.jobMin. The parts' shares add up to amount."),
       title: z.string().min(3, "Write a part's title in 3 to 96 characters.").max(96, "Write a part's title in 3 to 96 characters.").optional().describe("The part's own title. Left out, the part takes the hire's."),
       brief: z.string().min(20, "Write a part's brief in 20 to 1,500 characters.").max(1500, "Write a part's brief in 20 to 1,500 characters.").optional().describe("What this part delivers. Left out, the part works from the hire's brief."),
     }),
@@ -79,6 +79,10 @@ const parts = z
   .min(2, "A hire in parts has 2 parts or more. For one part, leave parts out.")
   .optional()
   .describe("Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.");
+
+const KEY_DESCRIPTION = "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.";
+/** The client's own Anthropic API key. Never stored with the quote or echoed: sealed apart, by the quote's id. */
+const modelKey = z.string().max(512, "Paste the API key alone.").optional().describe(KEY_DESCRIPTION);
 
 export const seatQuoteRequest = z.strictObject({
   product: z.literal("seat"),
@@ -100,6 +104,12 @@ export const seatQuoteRequest = z.strictObject({
   /** Attaches the trade skill: the agent trades the client's own account within this mandate. */
   trading: mandateRequest.optional(),
   figure,
+  modelKey: z
+    .string()
+    .max(512, "Paste the API key alone.")
+    .nullable()
+    .optional()
+    .describe(`${KEY_DESCRIPTION} On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.`),
 });
 
 export const quoteRequest = z.discriminatedUnion("product", [
@@ -122,6 +132,8 @@ export const quoteRequest = z.discriminatedUnion("product", [
     inputs,
     checks,
     parts,
+    subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
+    modelKey,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -137,6 +149,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     inputs,
     // Named here only to be refused with the reason: a run has no reviewer to weigh them.
     checks,
+    modelKey,
   }),
   seatQuoteRequest,
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
