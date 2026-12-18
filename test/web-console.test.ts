@@ -279,6 +279,11 @@ test("the job price uses the whole hire minimum without changing the price of a 
   const fixed = { prices, hire: { ...hire, min: prices.jobMax } };
   assert.equal(jobPrice(fixed), "500 USDG");
   assert.equal(withFixedPrice(job({ amount: "" }), fixed).job.amount, "500");
+  const parts = ["a", "b"].map(title => ({ title, brief: "", amount: "" }));
+  const equal = withFixedPrice(job({ amount: "", parts }), fixed);
+  assert.deepEqual(equal.job.parts.map(p => p.amount), ["250", "250"]);
+  const custom = job({ amount: "", parts, split: "custom" });
+  assert.equal(withFixedPrice(custom, fixed).job.parts, parts);
   assert.equal(withFixedPrice(job({ amount: "20" }), fixed).job.amount, "20");
   assert.equal(prices.jobMin, "5000000");
 });

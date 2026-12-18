@@ -817,11 +817,13 @@ function FoldedParts({ n, children }: { n: number; children: ComponentChildren }
  * agent delivers one report with a section for each. The line under it says how many agents can take it now.
  */
 function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; most: number; atOnce: number | null; partMin: string }) {
-  const { anon } = useApp();
+  const { anon, config } = useApp();
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const amount = job.amount.trim();
+  const total = unitsOf(amount);
+  const inRange = total !== null && total >= BigInt(jobMinimum(config)) && total <= BigInt(config.prices.jobMax);
   useEffect(() => {
-    if (!/^\d+(\.\d{1,6})?$/.test(amount)) return setCapacity(null);
+    if (!inRange) return setCapacity(null);
     let live = true;
     const timer = setTimeout(() => {
       anon.capacity(amount).then(
@@ -833,7 +835,7 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
       live = false;
       clearTimeout(timer);
     };
-  }, [anon, amount]);
+  }, [anon, amount, inRange]);
   const n = job.parts.length;
   const sizes = (atOnce === null ? [1, 2, 3, 5, 10] : [1, 2, 5, 10, 25, 50, 100]).filter((k) => k <= most);
   return (
@@ -895,7 +897,7 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
           </FoldedParts>
         </>
       )}
-      {capacity && (
+      {inRange && capacity && capacity.amount === String(total) && (
         <p class="field-hint" aria-live="polite">
           {capacity.agents === 0
             ? `None of this desk's ${capacity.of} agents can take a hire of ${usdg(capacity.amount)} now. Nothing is queued: ask again later, or for a smaller price.`

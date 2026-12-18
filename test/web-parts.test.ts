@@ -24,6 +24,12 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     await page.getByRole("radio", { name: /^A job .*100 USDG to 500 USDG/ }).waitFor();
     await openStep(page, "terms");
     await page.getByText("Split the work into up to 100 parts of at least 5 USDG each. You sign and fund once. Each part is worked by a subagent of its own, up to 25 at the same time across the desk.").waitFor();
+    const amount = page.locator("#c-amount");
+    const capacity = page.getByText(/can take a hire of 500 USDG now/);
+    await capacity.waitFor();
+    await amount.fill("5");
+    await capacity.waitFor({ state: "hidden" });
+    await amount.fill("500");
     await page.getByRole("button", { name: "100 parts" }).click();
     const list = page.locator("#step-terms-body details.fold");
     await list.getByText("Titles and briefs of the 100 parts").waitFor();

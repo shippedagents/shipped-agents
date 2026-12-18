@@ -5,7 +5,7 @@
 import { formatUnits, type Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
-import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
+import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, spread, type Errors, type JobForm, type RunForm } from "./hire.ts";
 import { dateTime, jobMinimum, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
@@ -83,7 +83,7 @@ export function withFixedPrice(build: Build, config: Pick<DeskConfig, "prices" |
   if (build.product !== "job" || build.job.amount || build.quoteId) return build;
   const min = jobMinimum(config);
   if (!min || min !== config.prices.jobMax) return build;
-  return { ...build, job: { ...build.job, amount: formatUnits(BigInt(min), 6) } };
+  return { ...build, job: spread({ ...build.job, amount: formatUnits(BigInt(min), 6) }) };
 }
 
 /** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
