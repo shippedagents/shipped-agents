@@ -126,6 +126,7 @@ server signs, it drops `accept_job`.
 | `trading` | object | no | Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client. |
 | `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
+| `modelKey` | any | no | Never a key here. On a seat renewal, null runs the next month on the desk's key; a desk whose config shows modelKeys: true quotes a renewal that leaves it out only with the holder's read proof. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library. |
 
 ### `task_status`
 

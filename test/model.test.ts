@@ -9,7 +9,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { busyWait, inputBound, loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, startInput, workNanos, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { agentPreflight, busyWait, clientKeyApi, inputBound, keyedMessages, loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, startInput, workNanos, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { ClientKeyError, ClientKeyWait } from "../src/modelkeys.ts";
 import { verifyLines } from "../src/lines.ts";
 import { boundedUsageOf, FRAMING, leastBudget, MIN_OUTPUT, past, promptBytes, requestBound, SEARCH_NANOS, textBytes, Unmetered, usageOf, workingNanos, worstUsage, type TurnUsage } from "../src/prices.ts";
 import { openUsage, type RunState } from "../src/runs.ts";
@@ -71,8 +72,9 @@ function tools() {
   return { specs, ran, recovered, delivered: () => delivered };
 }
 
-function setup(replies: Parameters<typeof stub>[0], extra: { limits?: RunLimits; checkpoint?: ReturnType<typeof memory>; now?: () => number; signal?: AbortSignal; research?: boolean; tx?: Transcript } = {}) {
-  const { api, requests } = stub(replies);
+function setup(replies: Parameters<typeof stub>[0], extra: { limits?: RunLimits; checkpoint?: ReturnType<typeof memory>; now?: () => number; signal?: AbortSignal; research?: boolean; tx?: Transcript; key?: string } = {}) {
+  const { api: plain, requests } = stub(replies);
+  const api = extra.key ? keyedMessages(() => extra.key!, () => plain) : plain;
   const t = tools();
   const tx = extra.tx ?? transcript(join(temp(), "t.jsonl"));
   const checkpoint = extra.checkpoint ?? memory();
@@ -261,6 +263,104 @@ test("a bounded request refused for load until the cutoff stops at the deadline 
   assert.ok(clock < 10_000, "it never waits past the cutoff");
   assert.equal(room.held(), 0);
   assert.equal(room.budget.remaining(), 24_000_000_000);
+});
+
+test("on a client's key a request refused for load ends the pass: the run is kept as it was, waits off its worker, and stops as limited once its waits come to their cap", async () => {
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  const done: Reply = { content: [use("d", "deliver", { summary: "Done." })], usage: usage(1_000, 100), stop_reason: "tool_use" };
+  const held = allowance(24_000_000_000);
+  let clock = 2_000;
+  const run = setup([refused(429, "7"), refused(529), done], { limits: limits({ budget: { ...held.budget, total: 24_000_000_000 } }), now: () => clock, key });
+  const go = () => run.go({ onTurn: held.record, wait: async () => assert.fail("no wait in the loop") }).then((outcome) => outcome.stop, (error: unknown) => error);
+  const first = await go();
+  assert.ok(first instanceof ClientKeyWait && first.seconds === 7, "as long as Anthropic asks");
+  assert.deepEqual([held.held(), run.checkpoint.peek()!.limited, run.checkpoint.peek()!.finalTurns], [0, { tries: 1, waited: 7 }, 0]);
+  const second = await go();
+  assert.ok(second instanceof ClientKeyWait && second.seconds >= 1 && second.seconds <= 2, "then longer each time");
+  assert.equal(await go(), "delivered");
+  assert.equal(run.requests.length, 3);
+  assert.deepEqual(run.tx.lines().filter((l) => l.type === "end").map((l) => l.detail), ["The desk paused this run here.", "The agent delivered the result."], "its record says no more than that");
+
+  const stubborn = setup(Array.from({ length: 400 }, () => refused(429, "120")), { limits: limits({ cutoff: 1_000_000 }), now: () => clock, key });
+  let waited = 0;
+  for (;;) {
+    const error = await stubborn.go({ onTurn: () => {} }).catch((e: unknown) => e);
+    if (error instanceof ClientKeyWait) {
+      waited += error.seconds;
+      clock += error.seconds;
+      continue;
+    }
+    assert.ok(error instanceof ClientKeyError && error.why === "limited");
+    break;
+  }
+  assert.equal(waited, 1_800, "half an hour in all");
+  clock = 9_990;
+  const late = await setup([refused(429, "60")], { limits: limits(), now: () => clock, key }).go({ onTurn: () => {} }).catch((e: unknown) => e);
+  assert.ok(late instanceof ClientKeyError && late.why === "limited", "and never past the run's cutoff");
+
+  // A key refused, or removed as its request goes out: nothing was answered, so nothing stays held either.
+  const before = held.budget.remaining();
+  const dead = setup([() => Promise.reject(new Anthropic.AuthenticationError(401, undefined, "invalid x-api-key", new Headers()))], { limits: limits({ budget: { ...held.budget, total: 24_000_000_000 } }), now: () => 2_000, key });
+  assert.ok(await dead.go({ onTurn: held.record }).catch((error: unknown) => error) instanceof ClientKeyError);
+  assert.deepEqual([held.held(), held.budget.remaining()], [0, before]);
+});
+
+test("a client's key is checked against the request its hire will send: the server tools, compaction and their betas only where the desk sets no task cap", async () => {
+  const shapeOf = (taskCostNanos: number | null) => agentPreflight({ model: { apiKey: null, backupKeys: [], name: settings.model, effort: "high", maxIterations: 40 }, taskCostNanos, env: {} })(settings.model) as unknown as MessageCreateParamsBase;
+  for (const cap of [null, 24_000_000_000]) {
+    const run = setup([{ content: [use("d", "deliver", { summary: "Done." })], usage: usage(100, 20), stop_reason: "tool_use" }], { limits: limits(cap === null ? {} : { budget: allowance(cap).budget }), now: () => 2_000, research: cap === null });
+    await run.go();
+    const sent = run.requests[0]!;
+    const shape = shapeOf(cap);
+    assert.deepEqual(shape.betas, sent.betas);
+    assert.deepEqual([shape.thinking, shape.output_config], [sent.thinking, sent.output_config]);
+    const server = (p: MessageCreateParamsBase) => p.tools!.filter((t) => "type" in t && t.type !== "custom" && t.type !== undefined).map((t) => (t as { type: string }).type);
+    assert.deepEqual(server(shape), server(sent));
+    assert.deepEqual(shape.context_management === undefined, sent.context_management === undefined);
+  }
+});
+
+test("one busy answer on a client's key is one request: the run waits it out, and the SDK tries only a failed connection or server again", async () => {
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  const sent: { key: string | null; agent: string | null }[] = [];
+  const error = (status: number, type: string, after = {}) => new Response(JSON.stringify({ type: "error", error: { type, message: type } }), { status, headers: { "content-type": "application/json", ...after } });
+  const reply = (content: object) => new Response([
+    ["message_start", { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: settings.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1 } } }],
+    ["content_block_start", { type: "content_block_start", index: 0, content_block: content }],
+    ["content_block_stop", { type: "content_block_stop", index: 0 }],
+    ["message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 20 } }],
+    ["message_stop", { type: "message_stop" }],
+  ].map(([event, data]) => `event: ${event as string}\ndata: ${JSON.stringify(data)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+  let answers: (() => Response)[] = [];
+  const fetch = (async (_url: unknown, init?: RequestInit) => {
+    const headers = new Headers(init?.headers);
+    sent.push({ key: headers.get("x-api-key") ?? (headers.get("authorization") ?? "").replace("Bearer ", ""), agent: headers.get("user-agent") });
+    return answers.shift()!();
+  }) as typeof globalThis.fetch;
+  const driver = loopDriver(keyedMessages(() => key, (apiKey) => clientKeyApi(apiKey, fetch)), settings);
+  let delivered = false;
+  const waits: number[] = [];
+  const go = () => driver.run({ system: "RULES", prompt: "Do the work.", tools: [], transcript: transcript(join(temp(), "t.jsonl")), research: false, limits: limits(), now: () => 2_000, delivered: () => delivered, wait: async (seconds) => void waits.push(seconds), onTurn: () => void (delivered = true) });
+
+  // Anthropic asks for another try, as it does when busy. That try is the run's, after its wait, and no other.
+  answers = [() => error(429, "rate_limit_error", { "x-should-retry": "true", "retry-after": "7" })];
+  await assert.rejects(go(), (e: unknown) => e instanceof ClientKeyWait && e.seconds === 7);
+  answers = [() => error(529, "overloaded_error", { "x-should-retry": "true" })];
+  await assert.rejects(go(), ClientKeyWait);
+  assert.equal(sent.length, 2);
+  assert.ok(sent.every((s) => s.key === key && /^Anthropic\/JS /.test(s.agent ?? "")), "as the SDK sends it, on the client's key");
+
+  delivered = false;
+  sent.length = waits.length = 0;
+  answers = [() => error(500, "api_error"), () => reply({ type: "text", text: "Done." })];
+  await go();
+  assert.deepEqual([sent.length, waits.length], [2, 0], "a server error is the SDK's to try again");
+
+  // A seat's notes are folded outside a run, with one short wait of their own.
+  sent.length = 0;
+  answers = [() => error(429, "rate_limit_error", { "x-should-retry": "true" }), () => reply({ type: "text", text: "Notes." })];
+  await driver.summarize!("Fold.", "Notes.");
+  assert.equal(sent.length, 2);
 });
 
 test("a spent monthly limit is not retried", async () => {

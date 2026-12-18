@@ -99,6 +99,8 @@ export interface Terms {
   parts?: HirePart[];
   /** The parts are worked at the same time, each by a subagent of its own. */
   subagents?: true;
+  /** The hire runs on the client's own model key, from the private part. Absent when it runs on the desk's. */
+  model?: ClientModel;
   issuedAt: number;
   validUntil: number;
 }
@@ -148,7 +150,7 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -175,6 +177,8 @@ export interface PrivateTerms {
   parts?: HirePart[];
   /** Absent from a hire whose parts one agent works in turn, so it hashes as it did. */
   subagents?: true;
+  /** The hire runs on the client's own key. Absent when it runs on the desk's. */
+  model?: ClientModel;
 }
 
 /** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
@@ -182,6 +186,13 @@ export interface HirePart {
   amount: string;
   title: string | null;
   brief: string | null;
+}
+
+/** A hire on the client's own model key: the provider, and the model the agent runs. */
+export interface ClientModel {
+  provider: "anthropic";
+  key: "client";
+  name: string;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -198,7 +209,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}) };
 }
 
 /**
@@ -423,7 +434,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -482,6 +493,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(ctx.trading ? { trading: ctx.trading } : {}),
     ...(split ? { parts: split } : {}),
     ...(split && request.product === "job" && request.subagents ? { subagents: true as const } : {}),
+    ...(ctx.model ? { model: { provider: ctx.model.provider, key: ctx.model.key, name: ctx.model.name } } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

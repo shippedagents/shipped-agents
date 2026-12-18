@@ -143,6 +143,25 @@ All notable changes to this project are recorded here. The format follows
   `model_keys_out` and holds work under way, report readings included, without failing it or counting the wait as its
   time. `ops model-key` shows the keys by position and tries one again; `ops resume` is refused until one works. The
   public `/ready` and the reports say nothing of it.
+- A hire can run on the client's own Anthropic API key, on a desk that sets `SA_CLIENT_MODEL_KEYS=1`. The client sends
+  `modelKey` with the quote (the web app's hire page, `--model-key-env` or `--model-key-file` on the CLI, or the
+  library); before it quotes, the desk checks it with Anthropic's models endpoint and a token count of a request in the
+  agents' shape, seals it apart from the quote, and uses it for the agent's model calls alone. Anthropic bills that use
+  to the client: a seat's renewals bill none, a job's or a run's price is unchanged, and a seat's model cap still
+  applies. The desk takes API keys only (`sk-ant-api` and `sk-ant-usr`) and refuses subscription sign-in tokens, session
+  keys and Admin keys. The client replaces or removes the key with a signed request (`model-key replace` and `model-key
+  remove`); removal stops the agent at its next model call, and a hire whose key Anthropic limits waits off its worker,
+  half an hour in all at most. An unsigned quote hears only that a key was not taken; the reason goes to signed
+  requests. Nothing public says that a hire ran on the client's key: a hire stopped for its key reads like any other
+  stopped hire, and its client reads why with a read proof (`modelKey.stopped`). Every key route checks the signature or
+  read proof first, and answers anyone else alike. Key checks have their own rate limits, by address for unsigned
+  requests (`keyIp`) and by wallet for signed ones (`keyClient`). A renewal that leaves `modelKey` out needs the
+  holder's read proof, the same refusal for every seat without it, and keeps the seat's key, checked again at payment.
+  A public hire runs on the desk's model, and a key sent with one is refused before it is checked
+  (`model_key_public`). A 0.1.0 client renewing a seat that keeps its key hears `client_outdated`. A job or a run on the client's key works within
+  `SA_TASK_MODEL_CAP`, whatever its price, and goes on while the desk's own keys are out of credit. No backup holds a
+  client's key, so after a restore its hire waits a day for a new one. The MCP servers and A2A take no key. Brief
+  screening, report reading and editing stay on the desk's key.
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for

@@ -293,7 +293,31 @@ const HIRE_FLAGS = {
   max: { type: "string" },
   resume: { type: "string" },
   wait: { type: "boolean" },
+  "model-key-env": { type: "string" },
+  "model-key-file": { type: "string" },
 } as const satisfies ParseArgsConfig["options"];
+
+/**
+ * A client's own Anthropic API key, from an environment variable or a file and never from a flag's value, which shell
+ * history and the process list would keep. Undefined when neither is given.
+ */
+function keyFrom(io: Io, env: string | undefined, file: string | undefined, flags = "--model-key-env and --model-key-file"): string | undefined {
+  if (env !== undefined && file !== undefined) throw new Usage(`Pass one of ${flags}.`);
+  if (env !== undefined) {
+    const value = io.env[env]?.trim();
+    if (!value) throw new Usage(`The environment variable ${env} is not set. Export your Anthropic API key in it first.`);
+    return value;
+  }
+  if (file === undefined) return undefined;
+  try {
+    const value = readFileSync(file, "utf8").trim();
+    if (!value) throw new Usage(`${file} is empty. Put your Anthropic API key in it, alone.`);
+    return value;
+  } catch (error) {
+    if (error instanceof Usage) throw error;
+    throw new Usage(`${file}: ${(error as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : "could not be read"}.`);
+  }
+}
 
 /** A workroom hire's files, read from disk: what the quote lists of each, and the bytes sent once the hire is signed. */
 function inputFiles(paths: string[]) {
@@ -377,11 +401,14 @@ function mandateFile(path: string): MandateRequest {
 
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, subagents: { type: "boolean" }, trade: { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, subagents: { type: "boolean" }, trade: { type: "string" }, "desk-key": { type: "boolean" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined || values.subagents)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
   const prior = resumed(io, values.resume);
+  const modelKey = keyFrom(io, values["model-key-env"], values["model-key-file"]);
+  if (values["desk-key"] && (product !== "seat" || !values.renew || modelKey !== undefined)) throw new Usage("--desk-key goes with hire seat --renew, without a model key: the next month runs on the desk's key.");
+  const keyed: { modelKey?: string } = modelKey !== undefined ? { modelKey } : {};
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
   if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
@@ -399,7 +426,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const client = await clientFor(values, ctx, { needsWallet: true });
   const me = await client.address();
   if (values.agent !== undefined && !/^\d{1,20}$/.test(values.agent)) throw new Usage("--agent is an agent's id, a number such as 26705. GET /v1/agents lists them.");
-  const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")), ...(values.agent ? { agent: values.agent } : {}) };
+  const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")), ...(values.agent ? { agent: values.agent } : {}), ...keyed };
   const save = saver(io);
   const print = progressPrinter(io, save);
   let funded = false;
@@ -413,7 +440,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
     print(p);
   };
   let request: QuoteInput;
-  if (prior) request = prior.request;
+  if (prior) request = { ...prior.request, ...keyed } as QuoteInput;
   else if (product === "job") {
     const title = await need(io, values.title, "--title", "Title, 3 to 96 characters: ", (a) => {
       if (a.length < 3 || a.length > 96) throw new Error("Write the title in 3 to 96 characters.");
@@ -457,6 +484,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...(values.renew ? { agentId: values.renew } : {}),
       ...(Object.keys(caps).length ? { caps } : {}),
       ...(values.trade ? { trading: mandateFile(values.trade) } : {}),
+      ...(values["desk-key"] ? { modelKey: null } : {}),
     };
   }
   if (values.trade && product !== "seat") throw new Usage("--trade goes with hire seat: a trading mandate is part of a seat's terms.");
@@ -782,6 +810,31 @@ async function revise(argv: string[], ctx: Context): Promise<number> {
   return EXIT.ok;
 }
 
+async function modelKeyCommand(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { seat: { type: "string" }, task: { type: "string" }, "key-env": { type: "string" }, "key-file": { type: "string" } });
+  const [action, ...rest] = positionals;
+  if (values.help || (action !== "replace" && action !== "remove")) return help(io, "model-key", values.help ? EXIT.ok : EXIT.usage);
+  if (rest.length) throw new Usage(`model-key ${action} takes flags only; ${rest[0]} is not one.`);
+  if ((values.seat === undefined) === (values.task === undefined)) throw new Usage("Name the hire with --seat <agentId> or --task <taskId>.");
+  if (values.seat !== undefined && !/^\d{1,20}$/.test(values.seat)) throw new Usage("--seat is a seat's agent id, a number such as 26705.");
+  const hire = values.seat !== undefined ? { seat: values.seat } : { task: values.task! };
+  const key = keyFrom(io, values["key-env"], values["key-file"], "--key-env and --key-file");
+  if (action === "replace" && key === undefined) throw new Usage("Pass the new key with --key-env <NAME> or --key-file <path>.");
+  if (action === "remove" && key !== undefined) throw new Usage("model-key remove takes no key.");
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  if (action === "replace") {
+    const answer = await client.modelKey.replace(hire, key!);
+    if (values.json) json(io, answer);
+    else io.out(`The new key is stored and Anthropic accepted it. The agent uses it from its next model call.`);
+    return EXIT.ok;
+  }
+  const answer = await client.modelKey.remove(hire);
+  if (values.json) json(io, answer);
+  else io.out(answer.detail);
+  return EXIT.ok;
+}
+
 async function readText(io: Io, positional: string[], file: string | undefined, what: string): Promise<string> {
   if (file) return readFileSync(file === "-" ? 0 : file, "utf8");
   const text = positional.join(" ");
@@ -1091,6 +1144,12 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --subagents           Work the parts at the same time, each by a subagent of its own under the hire's one agent.
                         Only where /v1/config shows hire.subagents, which says how many parts a hire may have and how
                         many the desk works at once. The report carries the agent's signed list of them.
+  --model-key-env <NAME>
+                        Run the hire on your own Anthropic API key, read from the environment variable NAME.
+                        Anthropic bills the model use to your account. Only where the desk's config shows
+                        modelKeys: true. Anthropic API keys only: a Claude subscription's sign-in is refused.
+  --model-key-file <path>
+                        The same, with the key read from a file that holds it alone.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.
@@ -1122,6 +1181,12 @@ fails. Missing flags are asked for in a terminal.
                         in /work/out. The run is private to you.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
+  --model-key-env <NAME>
+                        Run the hire on your own Anthropic API key, read from the environment variable NAME.
+                        Anthropic bills the model use to your account. Only where the desk's config shows
+                        modelKeys: true. Anthropic API keys only: a Claude subscription's sign-in is refused.
+  --model-key-file <path>
+                        The same, with the key read from a file that holds it alone.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
                         hire brings.
@@ -1163,6 +1228,14 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
+  --model-key-env <NAME>
+                        Run the seat on your own Anthropic API key, read from the environment variable NAME.
+                        Anthropic bills the model use to your account, and
+                        renewals bill none. A renewal without a key flag keeps the key the seat holds. Only where the desk's config shows
+                        modelKeys: true. Anthropic API keys only: a Claude subscription's sign-in is refused.
+  --model-key-file <path>
+                        The same, with the key read from a file that holds it alone.
+  --desk-key            With --renew: run the next month on the desk's key, which bills model use on your renewals.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
   --wait                Wait until the seat is active.
@@ -1254,6 +1327,27 @@ transaction and moves no money.
 Example:
   ${CLI} revise 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b "Give the source for each seller's monthly volume."`,
     run: revise,
+  },
+  "model-key": {
+    summary: "Replace or remove the Anthropic API key a hire runs on.",
+    usage: `Usage: ${CLI} model-key replace (--seat <agentId> | --task <taskId>) (--key-env <NAME> | --key-file <path>)
+       ${CLI} model-key remove (--seat <agentId> | --task <taskId>)
+
+For a hire that runs on your own Anthropic API key. replace checks the new key with Anthropic, seals it on the desk
+and uses it from the agent's next model call. remove deletes the key, and the agent stops at its next model call: a
+seat takes no message until you store a key again, a run fails and your payment goes back, and a job's agent delivers
+what it has, marked as stopped, for your reviewer to rule on, or gives the job up and your payment is credited back
+if it has not posted its bond yet. Signed by the wallet that holds the seat, or the client of the job or the run.
+
+  --seat <agentId>      The seat, by its agent id.
+  --task <taskId>       The job or the run, by its task id.
+  --key-env <NAME>      Read the new key from the environment variable NAME.
+  --key-file <path>     Read the new key from a file that holds it alone.
+
+Example:
+  export ANTHROPIC_API_KEY=sk-ant-api03-...
+  ${CLI} model-key replace --seat 26705 --key-env ANTHROPIC_API_KEY`,
+    run: modelKeyCommand,
   },
   withdraw: {
     summary: "Withdraw a refund Shipped's registry holds for your wallet.",
@@ -1385,7 +1479,7 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
 const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "list", "report", "revise", "accept", "reject", "withdraw", "invite"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "list", "report", "revise", "accept", "reject", "withdraw", "invite", "model-key"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}

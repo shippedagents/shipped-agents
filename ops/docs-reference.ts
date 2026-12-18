@@ -64,6 +64,7 @@ const CLI_COMMANDS: [string, string[]][] = [
   ["reject", ["reject"]],
   ["withdraw", ["withdraw"]],
   ["invite", ["invite"]],
+  ["model-key", ["model-key"]],
   ["seat", ["seat"]],
   ["catalog", ["catalog"]],
   ["agents", ["agents"]],
@@ -221,6 +222,7 @@ const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized"
 
 /** The routes each file's refusals come from. A file that throws and is not listed stops the generator. */
 const ROUTES: Record<string, string> = {
+  "src/a2a.ts": "`/a2a`",
   "src/access.ts": "Signed requests: private reports, seat reads, `/v1/ops`",
   "src/backup-check.ts": "`POST /v1/ops/backup/verify`",
   "src/backup.ts": "`POST /v1/ops/restore` on a desk waiting for a backup",
@@ -239,6 +241,7 @@ const ROUTES: Record<string, string> = {
   "src/hiring.ts": "`/v1/tasks`",
   "src/lifecycle.ts": "`/v1/seats`, renewal quotes, `/v1/ops`",
   "src/mcp.ts": "`/mcp`",
+  "src/modelkeys.ts": "`POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key",
   "src/operator.ts": "`/v1/ops`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
@@ -262,7 +265,7 @@ const ROUTES: Record<string, string> = {
 const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
   stale_signature: "`POST /v1/invites/redeem`",
-  bad_signature: "`POST /v1/invites/redeem`, `POST /v1/tasks/{taskId}/revisions`",
+  bad_signature: "`POST /v1/invites/redeem`, `POST /v1/tasks/{taskId}/revisions`, `/v1/tasks/{taskId}/model-key`",
   invite_refused: "`POST /v1/invites/redeem`",
   // The desk always opens its invite list; only a test's desk can lack one.
   unavailable: null,
@@ -285,6 +288,11 @@ const API_ROUTES: Record<string, string | null> = {
   too_late: "`POST /v1/tasks/{taskId}/revisions`",
   revisions_used: "`POST /v1/tasks/{taskId}/revisions`",
   revision_under_way: "`POST /v1/tasks/{taskId}/revisions`",
+  wrong_route: "`/v1/tasks/{taskId}/model-key` for a seat's task",
+  not_on_own_key: "`/v1/tasks/{taskId}/model-key`",
+  hire_ended: "`/v1/tasks/{taskId}/model-key`",
+  model_key_refused: "`PUT /v1/tasks/{taskId}/model-key`",
+  no_model_key: "`POST /v1/tasks/{taskId}/model-key/delete`",
   payment_required: null,
   payments_off: "x402 pay routes",
   rate_limited: "Any route but `/health` and `/ready`",
@@ -475,6 +483,8 @@ function errorsBlock(): string {
     `| \`briefIp\` | Model reviews of draft briefs one network address causes at \`POST /v1/briefs/check\`; past it the fixed rules answer alone | ${DEFAULT_LIMITS.briefIp.burst} | ${DEFAULT_LIMITS.briefIp.perMinute} a minute |`,
     `| \`briefClient\` | Model reviews of draft briefs that name one wallet, from anywhere | ${DEFAULT_LIMITS.briefClient.burst} | ${DEFAULT_LIMITS.briefClient.perMinute} a minute |`,
     `| \`briefAll\` | Model reviews of draft briefs for every client together, apart from the reviews signing causes | ${DEFAULT_LIMITS.briefAll.burst} | ${DEFAULT_LIMITS.briefAll.perMinute} a minute |`,
+    `| \`keyIp\` | Checks with Anthropic of clients' own model keys that requests nobody signed cause from one network address, such as quotes | ${DEFAULT_LIMITS.keyIp.burst} | ${DEFAULT_LIMITS.keyIp.perMinute} a minute |`,
+    `| \`keyClient\` | Checks with Anthropic of clients' own model keys that one wallet signs for, from anywhere: renewals and key changes | ${DEFAULT_LIMITS.keyClient.burst} | ${DEFAULT_LIMITS.keyClient.perMinute} a minute |`,
     `| \`openQuotes\` | Quotes for one client wallet that one network address may hold open at once | ${DEFAULT_LIMITS.openQuotes} | |`,
     `| \`silences\` | Jobs a wallet left unfunded, or whose work the reviewer wallet it named rejected or left without a ruling, after which it gets no new quotes | ${DEFAULT_LIMITS.silences} | |`,
   ].join("\n");

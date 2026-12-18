@@ -31,3 +31,12 @@ test("a brief a part's share would hold, which the hire's cap leaves no room for
   assert.equal(priced.status, 400);
   assert.match(((await priced.json()) as { detail: string }).detail, /^Part 1's brief and the skills it names are more than its share of the price covers\. Raise its share/, "a share that would not hold it alone says so");
 });
+
+test("a hire worked by subagents runs on the desk's model key, so one asked on the client's own is refused before its key is read", async () => {
+  const reviewer = await d.client();
+  const client = await d.client(100n * 1_000_000n);
+  const asked = await d.post("/v1/quotes", { product: "job", client: client.address, reviewer: reviewer.address, amount: "20", title: "Seller profiles", brief: "Profile each seller with its sources.", deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, parts: [{ amount: "10" }, { amount: "10" }], subagents: true, modelKey: `sk-ant-api03-${"k".repeat(90)}AA` });
+  assert.equal(asked.status, 400);
+  assert.deepEqual(await asked.json(), { error: "subagents_unavailable", detail: "A hire worked by subagents runs on the desk's model key. Leave modelKey out, or leave subagents out to have one agent work the parts in turn. Nothing was quoted." });
+});
+

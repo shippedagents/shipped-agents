@@ -109,6 +109,8 @@ export interface Words {
   parts?: { amount: string; title: string | null; brief: string | null }[];
   /** The parts are worked at the same time, each by a subagent of its own. */
   subagents?: true;
+  /** The hire runs on the client's own model key, with this model; undefined when it runs on the desk's. */
+  model?: { provider: "anthropic"; key: "client"; name: string };
 }
 
 /**
@@ -123,7 +125,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}) };
 }
 
 /**
@@ -138,7 +140,7 @@ export interface CatalogEntry {
   skill: { version: string; hash: string };
 }
 
-export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog, current }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[]; current?: SeatCapsView | null }): EngagementMessage {
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog, current, keySent = false, ownKey = false }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[]; current?: SeatCapsView | null; keySent?: boolean; ownKey?: boolean }): EngagementMessage {
   const terms = quote.terms;
 
   if (keccak256(stringToBytes(document)) !== quote.termsHash) fail("terms", "The terms the desk serves do not hash to the quote's termsHash. Nothing was signed; ask for a new quote.");
@@ -165,6 +167,15 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const renewing = request.product === "seat" && request.agentId !== undefined;
   const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { version?: unknown }).version));
   if (renewing ? !drawn(terms.figure) : canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
+  // Whose key the model runs on: the client's when it sent one, the desk's when it did not. A renewal that leaves it out
+  // keeps the seat's, either way. A saved hire keeps only that a key was sent (`keySent`), never the key.
+  const sent = typeof request.modelKey === "string" || keySent;
+  if (sent && !words.model) fail("request", "You sent a model key and the quote runs on the desk's key. Nothing was signed.");
+  // A seat on its own key that a renewal would move to the desk's, though the request never asked for that: the quote was
+  // asked without the holder's read proof, and the desk did not keep the seat's key.
+  if (renewing && ownKey && request.modelKey === undefined && !words.model) fail("request", "Your seat runs on your own model key, and this renewal quote moves it to the desk's key, which you did not ask for. Nothing was signed. Ask again with the seat's read proof to keep your key, or with modelKey set to null to move the seat to the desk's key.");
+  if (words.model && !sent && (request.modelKey === null || !renewing)) fail("request", "The quote runs on your own model key, which you did not send. Nothing was signed.");
+  if (words.model && (words.model.provider !== "anthropic" || words.model.name !== facts.config.model)) fail("request", `The quote runs your key on ${words.model.name}, and the desk publishes ${facts.config.model} as its model. Nothing was signed.`);
   if (request.product !== "seat") {
     const asked = request.workroom === true;
     if ((terms.workroom === true) !== asked) fail("request", asked ? "You asked for a workroom and the quote has none. Nothing was signed." : "The quote puts the work in a workroom, which you did not ask for. Nothing was signed.");

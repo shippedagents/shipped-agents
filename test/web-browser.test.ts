@@ -871,6 +871,88 @@ it("seat console states: renew while the seat can continue, take back only a pai
   await context.close();
 });
 
+it("a renewal asked for in the web app carries the holder's read proof, so its quote keeps the seat's own caps and model key", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const seatId = world.store.tasks.get(id)!.agent_id;
+  const asked: Record<string, string>[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) asked.push(request.headers());
+  });
+  await page.goto(`${DESK}/hire?renew=${seatId}`);
+  await heading(page, `Renew seat ${seatId}`);
+  await openStep(page, "brief");
+  await page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+  await openStep(page, "review");
+  await page.getByRole("button", { name: /^(Get a quote|Ask for a new quote)$/ }).click();
+  await until(() => asked.length > 0, "the renewal's quote request", 20_000);
+  assert.equal(asked[0]!["x-wallet"]?.toLowerCase(), client.account.address.toLowerCase(), "signed as the seat's holder");
+  assert.ok(asked[0]!["x-wallet-signature"], "with the holder's read proof");
+  // The month is not over yet, so the desk asks the holder to come back: the answer is the desk's, not a quote on its key.
+  await page.getByText(/Renewal opens 7 days before that\./).waitFor({ timeout: 20_000 });
+  await context.close();
+
+  // A tab where no wallet is connected yet: the click connects first, and the renewal goes with the proof all the same.
+  world.config.clientKeys = true;
+  const fresh = await world.open({ wallet: client });
+  try {
+    const sent: Record<string, string>[] = [];
+    fresh.page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) sent.push(request.headers());
+    });
+    await fresh.page.goto(`${DESK}/hire?renew=${seatId}`);
+    await heading(fresh.page, `Renew seat ${seatId}`);
+    await openStep(fresh.page, "brief");
+    await fresh.page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+    await openStep(fresh.page, "review");
+    await fresh.page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+    await pickWallet(fresh.page);
+    await fresh.page.getByText(/Renewal opens 7 days before that\./).waitFor({ timeout: 20_000 });
+    assert.equal(sent.length, 1, "one request, after the wallet connected");
+    assert.equal(sent[0]!["x-wallet"]?.toLowerCase(), client.account.address.toLowerCase(), "the first click's renewal carries the holder's read proof");
+    const shown = (await fresh.page.locator("main").textContent()) ?? "";
+    assert.doesNotMatch(shown, /X-Wallet|modelKey|signature_required/, "no request words on the page");
+  } finally {
+    world.config.clientKeys = false;
+    await fresh.context.close();
+  }
+});
+
+it("a public job or run runs on the desk's model: the hire page says so in place of the key field and sends no key", async () => {
+  world.config.clientKeys = true;
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  try {
+    const bodies: Record<string, unknown>[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) bodies.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+    });
+    await fillRun(page);
+    const note = page.getByText("A hire anyone with its link can read runs on the desk's model. To use your own Anthropic API key, choose Only you under who can read it.");
+    const field = page.getByLabel(/Your Anthropic API key/);
+    await openStep(page, "review");
+    await field.fill(`sk-ant-api03-${"k".repeat(90)}`);
+    assert.equal(await note.count(), 0, "a hire for its parties takes the key");
+    await openStep(page, "terms");
+    await page.locator('input[name="c-run-visibility"]').nth(1).check();
+    await openStep(page, "review");
+    await note.waitFor();
+    assert.equal(await field.count(), 0, "the key field gives way to the note");
+    await getQuote(page);
+    assert.equal(bodies.length, 1);
+    assert.deepEqual([bodies[0]!.visibility, "modelKey" in bodies[0]!], ["public", false], "the public run was asked for without the key");
+  } finally {
+    world.config.clientKeys = false;
+    await context.close();
+  }
+});
+
 it("seat skills: an upload and a catalog pick load and come off again, and folders the checker or the desk refuses install nothing", async () => {
   await listProduct(world, "seat-prices");
   const client = await world.wallet({ usdgUnits: 10_000_000n });

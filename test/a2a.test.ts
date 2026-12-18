@@ -139,6 +139,19 @@ test("anything else gets told how to ask for a quote", async () => {
   }
 });
 
+test("a message that carries a model key is refused, and the key goes no further", async () => {
+  const { send, desk } = setup();
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  const { result } = await send("SendMessage", [{ data: { ...job(), modelKey: key } }]);
+  assert.match(result.message.parts[0].text, /^A message takes no model key: .* ask for its quote from the web app, the CLI or the client library\./);
+  assert.equal(JSON.stringify(result).includes(key), false);
+  assert.equal(desk.quotes.size, 0, "nothing was quoted");
+  assert.match(result.message.parts[0].text, /A seat renewal may set modelKey to null to run the next month on the desk's key\./);
+  // null names no key: a seat renewal that asks for the desk's key goes on to the desk.
+  const renewal = await send("SendMessage", [{ data: { product: "seat", client: buyer.address, brief: "Keep notes on new x402 sellers.", agentId: "12", modelKey: null } }]);
+  assert.doesNotMatch(JSON.stringify(renewal.result), /takes no model key/);
+});
+
 test("a refused quote request says why", async () => {
   const { send } = setup();
   const bad = await send("SendMessage", [{ data: { ...job(), amount: "ten" } }]);

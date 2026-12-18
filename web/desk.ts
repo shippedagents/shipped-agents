@@ -128,7 +128,8 @@ export function session({ origin, config, settings, provider, account, confirm }
   };
   return {
     account,
-    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, runCheck, clientSessions: sessions, ...(jobs ? { jobs } : {}) }),
+    // The hiring flow signs its reads as the reader does, so a read on a proof the reader was just given opens no prompt.
+    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, reads: { wallet: reads.wallet, now: () => reads.now() }, confirm, maxWait: 30, runCheck, clientSessions: sessions, ...(jobs ? { jobs } : {}) }),
     reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30, seatSessions: sessions, runCheck }),
     expireReads: reads.expire,
     readsFresh: (agentId) => reads.fresh() || (agentId !== undefined && sessionFor(agentId) !== null),

@@ -170,8 +170,12 @@ export const privateTermsSchema = z
       .optional()
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
     trading: mandateSchema.optional().describe("A seat month's trading mandate, with the trade skill it attaches: the agent trades the client's own account on the venue within it, and the desk signs nothing outside it. Absent from every other hire, and from seats that do not trade."),
+    model: z
+      .strictObject({ provider: z.literal("anthropic"), key: z.literal("client"), name: z.string().min(1).max(100) })
+      .optional()
+      .describe("The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key."),
   })
-  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private.");
+  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private.");
 
 /**
  * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills, caps and a trading
