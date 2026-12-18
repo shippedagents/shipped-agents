@@ -297,7 +297,7 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), pinned });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), pinned });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

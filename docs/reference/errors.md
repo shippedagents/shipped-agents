@@ -192,7 +192,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `invite_refused` | This invite code cannot be used. Ask the person who sent it for a new one. | `POST /v1/invites/redeem` |
 | `not_a_party` | Only … can read …. (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/terms/{hash}/private`, `POST /v1/tasks/{taskId}/revisions` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
-| `not_invited` | Shipped Agents is in private beta. Request access at …. Nothing was recorded or charged. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only |
+| `not_invited` | The invitation for this private job is no longer active. Nothing was charged. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/seats` |
@@ -232,7 +232,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | … Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | … Nothing was signed. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 2 more) | `/v1/ops/holdings` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `board_hold` | Only a job that needs the operator can be closed. (and 27 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `/v1/ops` |
@@ -303,7 +303,9 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `route_refused` | The pinned route refused the buy in a simulation: … (and 1 more) | `/v1/ops/holdings` |
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `signer_changed` | The agent can no longer sign the message in this quote. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skill_changed` | This quote names the catalog skill …, which the desk no longer offers. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `skill_unavailable` | The skill needed to send this signed message is missing or has changed. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skills_not_staged` | The desk has not received the files of your …, which this seat's terms name. Nothing was charged. Send … files, then pay again. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_late` | The desk takes notes until …, so the agent has time to work before the deadline, …. Rule on step one as it stands. | `POST /v1/tasks/{taskId}/revisions` |
 | `too_many` | A seat keeps at most … secrets. Delete one first. | `/v1/seats/{agentId}/secrets` |

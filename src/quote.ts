@@ -103,6 +103,7 @@ export interface Terms {
   model?: ClientModel;
   /** The one message the agent's wallet signs for its client in this job, from the private part. Absent otherwise. */
   signs?: Signs;
+  invitedSingle?: true;
   issuedAt: number;
   validUntil: number;
 }
@@ -181,6 +182,7 @@ export interface PrivateTerms {
   subagents?: true;
   /** The hire runs on the client's own key. Absent when it runs on the desk's. */
   model?: ClientModel;
+  invitedSingle?: true;
   /** The one message the agent's wallet signs for its client in this job. Absent from every other hire. */
   signs?: Signs;
 }
@@ -190,6 +192,7 @@ export interface PrivateTerms {
  * separator and type hash a verifier recomputes, and how many such messages the wallet signs in a UTC week.
  */
 export interface Signs {
+  skillHash?: Hash;
   signer: Address;
   domain: Hash;
   type: Hash;
@@ -224,7 +227,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.invitedSingle ? { invitedSingle: true } : {}), ...(part.signs ? { signs: part.signs } : {}) };
 }
 
 /**
@@ -510,6 +513,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(split ? { parts: split } : {}),
     ...(split && request.product === "job" && request.subagents ? { subagents: true as const } : {}),
     ...(ctx.model ? { model: { provider: ctx.model.provider, key: ctx.model.key, name: ctx.model.name } } : {}),
+    ...(ctx.single && config.invitedSingleJobs && config.hire && price < config.hire.min && request.product === "job" && visibilityOf(request) === "parties" && !split && !request.subagents ? { invitedSingle: true as const } : {}),
     ...(ctx.signs && request.product === "job" ? { signs: ctx.signs } : {}),
   };
   const terms: PublicTerms = {

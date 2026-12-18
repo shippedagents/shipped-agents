@@ -1499,7 +1499,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         book,
         products: products(),
         skills: config.pinnedSigning.length ? pinnedHosts(set.active, config.pinnedSigning, pinnedSign) : set.active,
-        signingPins: pool.dedicated ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
+        signingPins: pool.dedicated || pinnedSign?.skill ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
         ...(pinnedSign ? { pinned: pinnedSigner({ pin: pinnedSign, db: store.db, tx: store.tx, account: agent.account, taskId: task.id, log, now }) } : {}),
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],

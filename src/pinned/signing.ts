@@ -19,7 +19,7 @@ import { describePinned, integerBounds, type FieldRule, type SigningPin } from "
 const SCHEMA = `
 create table if not exists pinned_signed (
   agent_id text not null, digest text not null, task_id text not null, week text not null,
-  primary_type text not null, fresh text not null, at integer not null,
+  primary_type text not null, fresh text not null, at integer not null, filled integer not null default 0,
   primary key (agent_id, digest)
 );
 create index if not exists pinned_signed_week on pinned_signed(agent_id, week);
@@ -33,6 +33,7 @@ export interface SignedRow {
   primary_type: string;
   fresh: string;
   at: number;
+  filled: number;
 }
 
 const PLACEHOLDER = /\{\{signature:(0x[0-9a-fA-F]{64})\}\}/g;
@@ -55,9 +56,10 @@ export function pinnedFor(pins: readonly SigningPin[], { task, terms, agentId, w
   if (task.product !== "job" || terms.product !== "job" || !privateHire(terms) || terms.parts?.length || terms.subagents || task.funded_at === null) return null;
   if (task.agent_id !== agentId || terms.agentId !== agentId || !isAddressEqual(terms.agentWallet, wallet)) return null;
   if (!isAddressEqual(task.client as Address, terms.client)) return null;
-  // The client signed for exactly this: the terms name the wallet, the domain, the type and the weekly limit.
   const signs = terms.signs;
-  if (!signs || !isAddressEqual(signs.signer, wallet) || signs.perWeek !== pin.perWeek || signs.domain.toLowerCase() !== domainSeparator({ domain: pin.domain }).toLowerCase() || signs.type.toLowerCase() !== keccak256(stringToBytes(pin.encodeType)).toLowerCase()) return null;
+  if (!signs || !isAddressEqual(signs.signer, wallet) || signs.perWeek !== pin.perWeek) return null;
+  if (signs.skillHash?.toLowerCase() !== pin.skill?.hash) return null;
+  if (signs.domain.toLowerCase() !== domainSeparator({ domain: pin.domain }).toLowerCase() || signs.type.toLowerCase() !== keccak256(stringToBytes(pin.encodeType)).toLowerCase()) return null;
   return pin.payers.some((p) => isAddressEqual(p, terms.client)) ? pin : null;
 }
 
@@ -189,11 +191,14 @@ export const digestOf = (pin: SigningPin, message: Record<string, unknown>): Hex
 /** The record of what each pinned wallet signed: digests only. */
 export function signedJournal(db: DatabaseSync) {
   db.exec(SCHEMA);
+  // Old rows may already have left the desk, so keep redacting all of them after an upgrade.
+  if (!db.prepare("select 1 from pragma_table_info('pinned_signed') where name = 'filled'").get()) db.exec("alter table pinned_signed add column filled integer not null default 1");
   return {
     get: (agentId: string, digest: Hex) => db.prepare("select * from pinned_signed where agent_id = ? and digest = ?").get(agentId, digest.toLowerCase()) as SignedRow | undefined,
     list: (agentId?: string) => (agentId ? db.prepare("select * from pinned_signed where agent_id = ? order by at").all(agentId) : db.prepare("select * from pinned_signed order by at").all()) as unknown as SignedRow[],
     week: (agentId: string, week: string) => db.prepare("select * from pinned_signed where agent_id = ? and week = ? order by at").all(agentId, week) as unknown as SignedRow[],
-    add: (row: SignedRow) => void db.prepare("insert into pinned_signed (agent_id, digest, task_id, week, primary_type, fresh, at) values (?, ?, ?, ?, ?, ?, ?)").run(row.agent_id, row.digest.toLowerCase(), row.task_id, row.week, row.primary_type, row.fresh, row.at),
+    add: (row: SignedRow) => void db.prepare("insert into pinned_signed (agent_id, digest, task_id, week, primary_type, fresh, at, filled) values (?, ?, ?, ?, ?, ?, ?, ?)").run(row.agent_id, row.digest.toLowerCase(), row.task_id, row.week, row.primary_type, row.fresh, row.at, row.filled),
+    markFilled: (agentId: string, digest: Hex) => void db.prepare("update pinned_signed set filled = 1 where agent_id = ? and digest = ?").run(agentId, digest),
   };
 }
 
@@ -204,8 +209,10 @@ export const hasJournal = (db: DatabaseSync) => db.prepare("select 1 from sqlite
 
 export interface PinnedSigning {
   tool: ToolSpec;
+  /** If set, only this skill may send a signature, on a host both the skill and the message allow. */
+  skill?: SigningPin["skill"];
   /** A request's body with each placeholder for a digest this task signed filled in, and what takes every signature of the task back out of its answer. */
-  fill: (host: string, headers: Record<string, string>, body: string | null) => Promise<{ body: string | null; redact: (value: unknown) => unknown }>;
+  fill: (host: string, headers: Record<string, string>, body: string | null, skillHash?: string) => Promise<{ body: string | null; redact: (value: unknown) => unknown }>;
 }
 
 /** The pinned signing tool and its placeholders for one run of one task. `tx` runs its work in one store transaction. */
@@ -229,7 +236,7 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
       const used = journal.list(pin.agentId).map((r) => JSON.parse(r.fresh) as Record<string, string>);
       const repeat = Object.entries(fresh).find(([path, value]) => used.some((u) => u[path] === value));
       if (repeat) throw new ToolError("not_fresh", `${repeat[0]} is ${repeat[1]}, which your wallet signed before. Choose a value it has never signed. Nothing was signed.`);
-      const added: SignedRow = { agent_id: pin.agentId, digest, task_id: taskId, week, primary_type: pin.primaryType, fresh: JSON.stringify(fresh), at };
+      const added: SignedRow = { agent_id: pin.agentId, digest, task_id: taskId, week, primary_type: pin.primaryType, fresh: JSON.stringify(fresh), at, filled: 0 };
       journal.add(added);
       return added;
     });
@@ -266,7 +273,8 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
   async function scrubber() {
     // Hex is matched in either case; base64 exactly, as written.
     const pairs: [RegExp | string, string][] = [];
-    for (const row of journal.list(pin.agentId).filter((r) => r.task_id === taskId)) {
+    // An ordinary read cannot trigger signing a digest whose placeholder has never been used.
+    for (const row of journal.list(pin.agentId).filter((r) => r.task_id === taskId && r.filled)) {
       const signature = await signatureOf(row.digest);
       const parts = parseSignature(signature);
       const { r, yParityAndS } = signatureToCompactSignature(parts);
@@ -284,19 +292,23 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
     return redact;
   }
 
-  async function fill(host: string, headers: Record<string, string>, body: string | null) {
+  const skill = pin.skill && { hash: pin.skill.hash, hosts: pin.skill.hosts.filter((host) => pin.hosts.includes(host)) };
+
+  async function fill(host: string, headers: Record<string, string>, body: string | null, skillHash?: string) {
     if (Object.values(headers).some((v) => new RegExp(PLACEHOLDER.source).test(v))) throw new PolicyError("signature_in_header", "Put the signature's placeholder in the request's body. Nothing was sent.");
     const digests = [...new Set([...(body ?? "").matchAll(PLACEHOLDER)].map((m) => m[1]!.toLowerCase() as Hex))];
     if (digests.length && !pin.hosts.includes(host)) throw new PolicyError("signature_host", `A signature goes only to ${pin.hosts.join(" or ")}. Nothing was sent.`);
+    if (digests.length && skill && (skillHash?.toLowerCase() !== skill.hash || !skill.hosts.includes(host))) throw new PolicyError("signature_skill", "Only the pinned skill may send this signature to one of its declared hosts. Nothing was sent.");
     for (const digest of digests) {
       const row = journal.get(pin.agentId, digest);
       if (!row || row.task_id !== taskId) throw new PolicyError("signature_unknown", `No message with digest ${digest} was signed in this task. Sign it with sign_pinned_message first. Nothing was sent.`);
       await signatureOf(digest);
+      if (!row.filled) journal.markFilled(pin.agentId, digest);
     }
     if (digests.length) log(`pinned: agent ${pin.agentId} sends the signature of ${digests.join(", ")} to ${host} for task ${taskId}`);
     const filled = digests.length ? body!.replace(PLACEHOLDER, (_, digest: string) => signatures.get(digest.toLowerCase() as Hex)!) : body;
     return { body: filled, redact: await scrubber() };
   }
 
-  return { tool, fill };
+  return { tool, skill, fill };
 }

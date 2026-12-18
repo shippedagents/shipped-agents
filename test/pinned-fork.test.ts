@@ -218,7 +218,7 @@ test("the pinned message the agent signs recovers to its wallet through the chai
   const message = { ...vector.typedData.message, holder: account.address.toLowerCase(), week: utcWeek(at), time: at, nonce: "18446744073709551615" };
   const signed = (await signer.tool.run({ message } as never)) as { digest: Hex; signature: string };
   const host = pin!.hosts[0]!;
-  const { body } = await signer.fill(host, {}, JSON.stringify({ ...message, signature: signed.signature }));
+  const { body } = await signer.fill(host, {}, JSON.stringify({ ...message, signature: signed.signature }), pin!.skill?.hash);
   const signature = (JSON.parse(body!) as { signature: Hex }).signature;
   // The verifier's own definition of the message hashes to the same digest the desk recorded.
   const definition = { ...vector.typedData, message: { ...message, time: BigInt(at), nonce: BigInt(message.nonce) } } as unknown as TypedDataDefinition;

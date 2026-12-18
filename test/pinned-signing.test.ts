@@ -187,6 +187,19 @@ test("only a private, funded job of one part, hired by a payer the setting names
   assert.equal(of({ signs: { ...signs, perWeek: 2 } }), null);
 });
 
+test("the skill in the signing pin must match the signed job, including when either omits it", () => {
+  const hash = `0x${"cd".repeat(32)}` as Hex;
+  const pin = pinFor({ skill: { hash, hosts: ["api.example.test"] } });
+  const job = (skillHash?: Hex) => ({
+    task, terms: terms({ signs: { ...signsOf(pin), skillHash } }), agentId: "7", wallet: account.address, part: false,
+  });
+  assert.equal(pinnedFor([pin], job(hash)), pin);
+  assert.equal(pinnedFor([pin], job(`0x${"CD".repeat(32)}`)), pin);
+  assert.equal(pinnedFor([pin], job(`0x${"ef".repeat(32)}`)), null);
+  assert.equal(pinnedFor([pin], job()), null);
+  assert.equal(pinnedFor([pinFor()], job(hash)), null);
+});
+
 test("a skill a pinned message names reaches the declared hosts in that message's jobs alone, and no host anywhere else", () => {
   const hash = `0x${"cd".repeat(32)}`;
   const pin = pinFor({ skill: { hash, hosts: ["api.lines.test"] } });
@@ -197,6 +210,79 @@ test("a skill a pinned message names reaches the declared hosts in that message'
   assert.deepEqual([...closedSkills(skills, [pin], null)], ["weekly"]);
   assert.deepEqual([...closedSkills(skills, [pin], pin)], []);
   assert.deepEqual([...closedSkills(skills, [pinFor()], null)], []);
+});
+
+test("a pinned skill must be fully loaded from the measured image or the catalog version in the signed job", () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const hosts = ["api.acme.test"];
+  const { signed: pinned } = signer({ hosts, skill: { hash, hosts } });
+  const product = { id: dataSkill.name, version: 3, owner: hirer };
+  const catalog = { ...dataSkill, hash, product, source: "catalog" as const, mode: "full" as const };
+  const signed = { id: product.id, version: product.version, hash };
+  const offers = (skills: typeof dataSkill[], signingPins?: typeof signed[]) =>
+    context({ account, skills, pinned, signingPins }).tools.some((t) => t.name === "sign_pinned_message");
+
+  assert.ok(offers([catalog], [signed]));
+  assert.ok(offers([{ ...catalog, builtIn: true, source: "built-in", product: null }], []));
+  assert.ok(!offers([], [signed]));
+  assert.ok(!offers([catalog]));
+  assert.ok(!offers([catalog], [{ ...signed, id: "another" }]));
+  assert.ok(!offers([catalog], [{ ...signed, version: 2 }]));
+  assert.ok(!offers([catalog], [{ ...signed, hash: `0x${"ef".repeat(32)}` }]));
+  assert.ok(!offers([{ ...catalog, mode: "index" }], [signed]));
+  assert.ok(!offers([{ ...catalog, source: "upload" }], [signed]));
+  assert.ok(!offers([{ ...catalog, hash: `0x${"ef".repeat(32)}` }], [signed]));
+  assert.ok(!offers([{ ...catalog, hosts: ["other.test"] }], [signed]));
+});
+
+test("an ordinary read cannot sign an unused placeholder, and an earlier submission stays redacted after restart", async () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const host = "api.example.test";
+  const { signed, store, pin, make } = signer({ skill: { hash, hosts: [host] } });
+  const { signature } = (await signed.tool.run({ message: message() } as never)) as { signature: string };
+  const guarded = pinnedSigner({
+    pin, db: store.db, tx: store.tx, taskId: "task-1",
+    account: { ...account, sign: async () => assert.fail("an unrelated call attempted to sign") },
+  });
+  const body = JSON.stringify({ signature });
+  await guarded.fill(host, {}, null);
+  await assert.rejects(guarded.fill(host, {}, body, `0x${"ef".repeat(32)}`), { code: "signature_skill" });
+  const filled = await signed.fill(host, {}, body, hash);
+  const restart = await make("task-1").fill(host, {}, null);
+  assert.doesNotMatch(JSON.stringify(restart.redact(filled.body)), /0x[0-9a-f]{130}/);
+});
+
+test("a second skill sharing the pinned host cannot send a signature", async () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const hosts = ["api.acme.test"];
+  const { signed: pinned } = signer({ hosts, skill: { hash, hosts } });
+  const active = { ...dataSkill, builtIn: true, source: "built-in" as const, mode: "full" as const, hash };
+  const other = { ...dataSkill, name: "other", hash: `0x${"ef".repeat(32)}` };
+  const sent: string[] = [];
+  const transport = async (request: Request) => {
+    sent.push(await request.text());
+    return Response.json({ ok: true });
+  };
+  const w = context({ account, skills: [active, other], pinned }, { transport });
+  const signed = await w.call("sign_pinned_message", { message: message() });
+  assert.ok(signed.ok, JSON.stringify(signed.output));
+  const body = JSON.stringify({ signature: output(signed).signature });
+  const request = { url: "https://api.acme.test/submit", method: "POST", body, purpose: "Submit signed results" };
+  await assert.rejects(pinned.fill("api.acme.test", {}, body), { code: "signature_skill" });
+  assert.equal(output(await w.call("http_request", request)).error, "skill_needed");
+  assert.equal(output(await w.call("http_request", { ...request, skill: other.name })).error, "signature_skill");
+  assert.deepEqual(sent, []);
+  const answer = await w.call("http_request", { ...request, skill: active.name });
+  assert.ok(answer.ok, JSON.stringify(answer.output));
+  assert.equal(sent.length, 1);
+  assert.match(JSON.parse(sent[0]!).signature, /^0x[0-9a-f]{130}$/);
+
+  const product = { id: dataSkill.name, owner: hirer, version: 3 };
+  const skills = [{ ...dataSkill, hash, product, source: "catalog" as const, mode: "full" as const }];
+  const catalog = (version: number) => context({ account, skills, pinned, signingPins: [{ id: product.id, version, hash }] }, { transport });
+  assert.equal(output(await catalog(2).call("http_request", request)).error, "signature_skill");
+  assert.ok((await catalog(3).call("http_request", request)).ok);
+  assert.deepEqual(sent, [sent[0], sent[0]]);
 });
 
 test("a task with a pinned message is offered it in place of sign_typed_data, and its signature reaches the pinned host alone, never the record", async () => {

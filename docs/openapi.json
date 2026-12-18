@@ -2539,6 +2539,11 @@
                               ],
                               "additionalProperties": false
                             },
+                            "invitedSingle": {
+                              "description": "The desk granted this invited payer a private single-job price.",
+                              "type": "boolean",
+                              "const": true
+                            },
                             "signs": {
                               "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
                               "type": "object",
@@ -2559,6 +2564,10 @@
                                   "type": "integer",
                                   "minimum": 1,
                                   "maximum": 7
+                                },
+                                "skillHash": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$"
                                 }
                               },
                               "required": [
@@ -4771,6 +4780,11 @@
                                   ],
                                   "additionalProperties": false
                                 },
+                                "invitedSingle": {
+                                  "description": "The desk granted this invited payer a private single-job price.",
+                                  "type": "boolean",
+                                  "const": true
+                                },
                                 "signs": {
                                   "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
                                   "type": "object",
@@ -4791,6 +4805,10 @@
                                       "type": "integer",
                                       "minimum": 1,
                                       "maximum": 7
+                                    },
+                                    "skillHash": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{64}$"
                                     }
                                   },
                                   "required": [
@@ -6634,6 +6652,11 @@
                       ],
                       "additionalProperties": false
                     },
+                    "invitedSingle": {
+                      "description": "The desk granted this invited payer a private single-job price.",
+                      "type": "boolean",
+                      "const": true
+                    },
                     "signs": {
                       "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
                       "type": "object",
@@ -6654,6 +6677,10 @@
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 7
+                        },
+                        "skillHash": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
                         }
                       },
                       "required": [
@@ -10356,6 +10383,11 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "invitedSingle": {
+                                    "description": "The desk granted this invited payer a private single-job price.",
+                                    "type": "boolean",
+                                    "const": true
+                                  },
                                   "signs": {
                                     "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
                                     "type": "object",
@@ -10376,6 +10408,10 @@
                                         "type": "integer",
                                         "minimum": 1,
                                         "maximum": 7
+                                      },
+                                      "skillHash": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
                                       }
                                     },
                                     "required": [
@@ -39343,6 +39379,11 @@
                     ],
                     "additionalProperties": false
                   },
+                  "invitedSingle": {
+                    "description": "The desk granted this invited payer a private single-job price.",
+                    "type": "boolean",
+                    "const": true
+                  },
                   "signs": {
                     "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
                     "type": "object",
@@ -39363,6 +39404,10 @@
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 7
+                      },
+                      "skillHash": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{64}$"
                       }
                     },
                     "required": [

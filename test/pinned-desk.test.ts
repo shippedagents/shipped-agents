@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { domainSeparator, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
+import { configSchema, quoteViewSchema } from "../src/shapes.ts";
 import { checkQuote, wordsOf } from "../src/client/checks.ts";
 import { CheckFailed, createClient } from "../src/client.ts";
 import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
@@ -101,19 +102,40 @@ test("a client refuses terms whose signer is not the agent's own wallet, and rea
   assert.equal(buildQuote(request, ctx).private.signs, undefined);
 });
 
-test("the client takes a private quote of one part under the published hire minimum, and holds every other new quote to it", async () => {
+test("the client rejects public and private jobs below the hire minimum without an invitation", async () => {
   const desk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000" } });
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
   const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: (() => ({})) as never, limit: "1000", maxWait: 5 });
   const minimum = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_CHAIN_ID: "4663" });
   const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG, config: publicView(minimum) as never };
   const ask = { product: "job" as const, client: signer.address, title: "Weekly lines", brief: "Price this week's open markets and sign the weekly lines from your own wallet.", amount: "5", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer };
-  for (const [visibility, takes] of [["parties", true], ["public", false]] as const) {
+  for (const visibility of ["parties", "public"] as const) {
     const request = { ...ask, visibility };
     const view = await shipped.quote(request);
     const document = await (await desk.fetch(view.termsURI)).text();
     const check = () => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed: false });
-    if (takes) assert.doesNotThrow(check);
-    else assert.throws(check, (e: unknown) => e instanceof CheckFailed && e.check === "price");
+    assert.throws(check, (e: unknown) => e instanceof CheckFailed && e.check === "price");
+  }
+});
+
+test("an invited single job passes the public client, with the invitation bound to its private terms", async () => {
+  const request = quoteRequest.parse(job(payer.address, { agent: free }));
+  const raw = await d.quote(request);
+  const view = quoteViewSchema.parse(raw);
+  assert.equal(view.private?.invitedSingle, true);
+  const document = await (await d.request(new URL(view.termsURI).pathname)).text();
+  const config = configSchema.parse(await (await d.request("/v1/config")).json());
+  const facts = { config, registry: d.w.registry, chainId: config.chainId, publicUrl: config.publicUrl, usdg: USDG };
+  const args = { request, document, signer: payer.address, facts, now: Math.floor(Date.now() / 1000) };
+  checkQuote(view, args);
+  assert.throws(() => checkQuote({ ...view, private: { ...view.private!, invitedSingle: undefined } }, args));
+  const signature = await d.sign(payer, raw);
+  d.invites.remove(payer.address);
+  try {
+    const refused = await d.post("/v1/quotes/" + raw.quoteId + "/accept", { signature });
+    assert.equal(refused.status, 400, JSON.stringify(await refused.json()));
+    assert.equal(d.store.tasks.forQuote(raw.quoteId) ?? null, null);
+  } finally {
+    d.invites.add(payer.address, "the commissioning client");
   }
 });

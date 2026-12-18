@@ -170,8 +170,9 @@ export const privateTermsSchema = z
       .optional()
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
     trading: mandateSchema.optional().describe("A seat month's trading mandate, with the trade skill it attaches: the agent trades the client's own account on the venue within it, and the desk signs nothing outside it. Absent from every other hire, and from seats that do not trade."),
+    invitedSingle: z.literal(true).optional().describe("The desk granted this invited payer a private single-job price."),
     signs: z
-      .strictObject({ signer: wallet, domain: hash32, type: hash32, perWeek: z.number().int().min(1).max(7) })
+      .strictObject({ signer: wallet, domain: hash32, type: hash32, perWeek: z.number().int().min(1).max(7), skillHash: hash32.optional() })
       .optional()
       .describe("The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit."),
     model: z
@@ -186,8 +187,9 @@ export const privateTermsSchema = z
  * mandate for a seat alone, parts for a job alone, files for a workroom hire alone, and acceptance checks, with what
  * they decide, for a workroom job alone.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; signs?: unknown }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; invitedSingle?: true; signs?: unknown }, workroom = false) =>
   (part.subagents === undefined || part.parts !== undefined) &&
+  (part.invitedSingle === undefined || (product === "job" && part.parts === undefined)) &&
   (part.signs === undefined || (product === "job" && part.parts === undefined)) &&
   (product === "run") === (part.docsUrl !== null) &&
   (product === "job" || part.parts === undefined) &&

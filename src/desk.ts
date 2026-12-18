@@ -166,6 +166,7 @@ export interface DeskDeps {
   invited?: (wallet: string) => void;
   /** The system-prompt text of the skills a job or a run with these terms loads, to size its first request. */
   skillsPrompt?: (terms: Terms) => string;
+  jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean;
   /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
   trading?: Pick<Trading, "mandateFor"> | null;
   /** Clients' own model keys, sealed (src/modelkeys.ts), and the check Anthropic answers on one. */
@@ -179,7 +180,7 @@ export interface DeskDeps {
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, pinned }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, pinned }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -455,7 +456,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent), ...(figure ? { figure } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: request.product === "job" && !request.parts && !request.subagents && visibilityOf(request) === "parties" ? signsFor(request.client, agent, pins) : null, ...(figure ? { figure } : {}) });
       const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
@@ -791,10 +792,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** What a job's terms say the agent signs for its client: its pinned message, when the client is one of its payers. */
-  function signsFor(request: QuoteRequest, agent: Agent) {
-    if (request.product !== "job" || request.parts !== undefined || visibilityOf(request) !== "parties") return null;
-    const pin = config.pinnedSigning.find((p) => p.agentId === agent.row.agent_id && isAddressEqual(p.wallet, agent.account.address) && p.payers.some((payer) => isAddressEqual(payer, request.client)));
-    return pin ? { signer: agent.account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek } : null;
+  function signsFor(client: Address, agent: Agent, pins: readonly CatalogPin[]) {
+    const pin = config.pinnedSigning.find((p) => p.agentId === agent.row.agent_id && isAddressEqual(p.wallet, agent.account.address) && p.payers.some((payer) => isAddressEqual(payer, client)));
+    if (!pin) return null;
+    if (pin.skill && !jobSkill?.(pins, pin.skill.hash)) throw new DeskError(409, "skill_unavailable", "The skill needed to send this signed message is missing or has changed. Nothing was charged.");
+    return { signer: agent.account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek, ...(pin.skill ? { skillHash: pin.skill.hash } : {}) };
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
@@ -816,7 +818,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
-      usable(row.agent_id);
+      const current = usable(row.agent_id);
+      if (terms.invitedSingle && (!config.invitedSingleJobs || !listed(terms.client))) {
+        throw new DeskError(403, "not_invited", "The invitation for this private job is no longer active. Nothing was charged.");
+      }
+      if (!worksFor(current.row, terms.client) || !isAddressEqual(current.account.address, terms.agentWallet)) {
+        throw new DeskError(409, "agent_unavailable", "This agent no longer takes the quoted job. Nothing was charged.");
+      }
+      if (terms.signs && canonical(terms.signs) !== canonical(signsFor(terms.client, current, terms.catalog ?? []))) {
+        throw new DeskError(409, "signer_changed", "The agent can no longer sign the message in this quote. Nothing was charged.");
+      }
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
       // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of
