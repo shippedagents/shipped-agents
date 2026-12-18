@@ -512,7 +512,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       }
       return;
     }
-    const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
+    const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains, terms.product === "job" ? config.pinnedSigning : []);
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
     if (terms.model) throw new DeskError(400, "brief_over_price", terms.product === "job" ? "This job's brief and the skills it names are more than this desk lets one hire use on your own model key. Shorten the brief or name fewer skills. Nothing was quoted." : "This run's brief is more than this desk lets one hire use on your own model key. Shorten the brief. Nothing was quoted.");
     if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");

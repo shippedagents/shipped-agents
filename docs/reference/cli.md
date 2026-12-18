@@ -632,6 +632,16 @@ Commands:
                                What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
                                go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
   funding [--batch <file>]
+  holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
+                               now, and until when it holds it, with every buy it sent.
+  holding buy <agentId> [--send <eth>]
+                               What the agent's one pinned buy would spend and take now, read from the pinned pool on
+                               two chain readers. With --send and the ETH amount printed, it buys once for exactly
+                               that. A buy that landed or may still land is read again, never sent twice.
+  holding done <agentId> <reason>
+                               Mark a holding done once its time has passed. Nothing is sold or moved; the agent's
+                               wallet can be rotated and the agent retired again.
+  signed [--agent <agentId>]   The digests of the pinned messages agents signed, by week and task. Never a signature.
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
            [--prices ETH=3150.25,USDG=1] [--limit n] [--csv <file> | --json <file>]

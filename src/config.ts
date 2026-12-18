@@ -3,14 +3,15 @@ import { join } from "node:path";
 import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
-import { BASE, USDC_BASE } from "./chains.ts";
-import type { AssetRule } from "./policy.ts";
+import { BASE, chainRegistry, specOf, USDC_BASE } from "./chains.ts";
+import { NATIVE, type AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
 import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
 import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
+import { holdingPins, pinnedInput, signingPins, type HoldingPin, type SigningPin } from "./pinned/settings.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -117,6 +118,10 @@ export interface Config {
   seats: SeatSettings;
   /** Seat trading (src/trading): off unless SA_TRADING is 1, on the testnet unless mainnet is set twice over. */
   trading: TradingSettings;
+  /** Tokens named agents buy once and hold (SA_PINNED_HOLDINGS, src/pinned). Empty: none. */
+  pinnedHoldings: HoldingPin[];
+  /** The one message each named agent may sign in its payers' private jobs (SA_PINNED_SIGNING, src/pinned). Empty: none. */
+  pinnedSigning: SigningPin[];
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
    * screen's, mail, cards, nets, sends, caps and chains) is read from here, so a desk started with settings of its own,
@@ -677,7 +682,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
     trading: tradingOf(env),
+    pinnedHoldings: holdingPins(env.SA_PINNED_HOLDINGS),
+    pinnedSigning: signingPins(env.SA_PINNED_SIGNING),
   };
+  checkHoldings(config, env);
   if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
@@ -685,7 +693,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // after it, at the first request's size, with the signing domains this desk lists. A quote and a task as it starts
     // are held to their own first request.
     const model = modelSettings(env);
-    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains));
+    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains) + pinnedInput(config.pinnedSigning));
     const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
     const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
@@ -709,6 +717,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
   }
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
+}
+
+/**
+ * A pinned token is one no agent pays in and the desk never moves: not USDG, nothing the caps list and no token the
+ * chain registry names. The caps name no ETH on the desk's chain either, so the ETH a pinned buy waits on cannot be paid
+ * away by an agent before the buy.
+ */
+function checkHoldings(config: Config, env: NodeJS.ProcessEnv) {
+  if (!config.pinnedHoldings.length) return;
+  const listed = specOf(chainRegistry(env), config.chainId)?.assets.map((a) => a.address) ?? [];
+  for (const pin of config.pinnedHoldings) {
+    const at = `SA_PINNED_HOLDINGS, agent ${pin.agentId}`;
+    if (pin.chainId !== config.chainId) throw new Error(`${at}: chainId is ${pin.chainId}, and the desk runs on ${config.chainId}. A holding is bought on the desk's own chain.`);
+    if ([USDG, ...listed, ...config.caps.filter((c) => c.chainId === config.chainId).map((c) => c.asset)].some((a) => a.toLowerCase() === pin.token.toLowerCase())) throw new Error(`${at}: the token is one agents pay in. A pinned token is one the desk never moves.`);
+  }
+  if (config.caps.some((c) => c.chainId === config.chainId && c.asset === NATIVE)) throw new Error("SA_PINNED_HOLDINGS is set and SA_CAPS lets agents pay in ETH on the desk's chain. A pinned buy's ETH waits in the agent's wallet, so the caps name no ETH there.");
 }
 
 /**

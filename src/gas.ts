@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 /** What a transaction is sent for, as the operator's accounts book its gas. */
-export type GasPurpose = "payment" | "job" | "engagement" | "evidence" | "till" | "sweep" | "rotation" | "registration";
+export type GasPurpose = "payment" | "job" | "engagement" | "evidence" | "till" | "sweep" | "rotation" | "registration" | "holding";
 
 export interface GasUse {
   purpose: GasPurpose;

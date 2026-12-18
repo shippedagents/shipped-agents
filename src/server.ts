@@ -38,6 +38,7 @@ import { watched } from "./model-gate.ts";
 import { anthropicKeyCheck, formOnlyCheck, modelKeys as openModelKeys, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
+import { openPinnedHoldings } from "./pinned/holdings.ts";
 import { deskPolicy, type Policy } from "./policy.ts";
 import { memorySettings, openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, forWorker, type Seats } from "./seats.ts";
@@ -236,7 +237,8 @@ export async function boot(config: Config, options: BootOptions) {
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const dedicated = dedicatedBoard(config.env ?? process.env);
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated });
+  const pinned = openPinnedHoldings({ config, store, chains, log });
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
   const limits = limiter(store.db);
   const metrics = openMetrics();
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
@@ -360,7 +362,7 @@ export async function boot(config: Config, options: BootOptions) {
   spent = (wallet) => {
     if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
   };
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -443,7 +445,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys },
+    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

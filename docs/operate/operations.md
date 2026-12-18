@@ -1104,6 +1104,123 @@ came as fast as they could. Each part took 0.3 to 0.4 s of processor time. These
 other work, with Node's heap held to 2 GB as on a machine with 4 GB, and not from the enclave, whose processor is slower.
 Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
 
+## Pinned holdings and messages
+
+A commission can tie an agent's own wallet to a token it holds and to one message it signs. Each is off unless its
+setting is present, and each names agents and their wallets exactly, so a release fixes everything it can do.
+[Configuration](../reference/configuration.md#pinned-holdings-and-messages) gives both settings' shape.
+
+### Hold a pinned token
+
+`SA_PINNED_HOLDINGS` names, for each agent, a token, the pool of ETH and that token it is bought from, the most ETH the
+buy spends, the most its gas may cost, the slippage, and the time until which the agent holds it. The agent never buys
+by itself. The operator runs the buy, once. Without `--send` it is a dry run:
+
+```sh
+npm run cli -- ops holding buy 27020
+```
+
+```json
+{
+  "agentId": "27020",
+  "state": "pinned",
+  "holdUntilAt": "2027-01-04T00:00:00Z",
+  "block": "141415649",
+  "balance": "0.0702",
+  "maxIn": "0.07",
+  "amountIn": "0.07",
+  "short": "0",
+  "keep": "0.000176",
+  "gasLimit": "348898",
+  "gasPrice": "21875000",
+  "gasCost": "0.00000763214375",
+  "maxGas": "0.00002",
+  "quote": "1000000",
+  "minOut": "990000",
+  "slippageBps": 100,
+  "ready": true,
+  "why": null,
+  "tx": null
+}
+```
+
+The desk reads the pool on chain readers on two hosts, at one block both show, and goes no further unless they agree.
+`amountIn` is the cap, or less when the wallet holds less after the buy's gas and the ETH it keeps for its work (`keep`,
+the gas floor `ops funding` keeps for a pool agent). `short` is what the wallet still needs to buy at the full cap: send
+it from the Safe, then run the dry run again. `minOut` is the quote less the slippage, and the router takes no less.
+When `ready` is false, `why` says what stands in the way, such as gas that would cost more than `maxGas`.
+
+To buy, pass the amount of ETH the dry run printed:
+
+```sh
+npm run cli -- ops holding buy 27020 --send 0.07
+```
+
+The desk records the buy before it signs it, sends it at a fixed gas price, and records the token its receipt shows.
+Asked again, it never sends a second buy: one that landed answers with the holding, and one that may still land answers
+409 `buy_pending` until its outcome is known. A buy that reverted spent only its gas, and the dry run may be run again;
+after three sends that did not take the token, nothing more goes out (409 `buy_attempts`). A wallet that already holds a
+buy's worth of the token with no buy recorded is refused, so a restore from an older backup never buys twice.
+
+While an agent is pinned, from the release that names it until its holding is done:
+
+- its wallet is not rotated and the agent is not retired (409 `holding`);
+- nothing sells, approves or moves the token: a sweep moves USDG above the floors, a funding batch tops up ETH and USDG,
+  and neither counts the token;
+- the caps name no ETH on the desk's chain, so the ETH waiting for the buy cannot be paid away;
+- a wallet holding less of the token than it bought raises `holding_short`, and a buy left without an outcome for ten
+  minutes raises `holding_open`.
+
+`ops status` says what each agent holds and until when; `ops holdings` adds what each wallet held at the last check and
+every buy it sent:
+
+```text
+Agent 27020 holds 1000000 of 0x7b9d3c1e0a5f4d2b8c6e9a1f3d5b7c9e1a3f5d7b until 2027-01-04T00:00:00Z, bought in 0x3c51…9e0d.
+```
+
+Once the time has passed on the desk's clock and on the chain's, mark the holding done:
+
+```sh
+npm run cli -- ops holding done 27020 The commission ended.
+```
+
+Nothing is sold or moved. The agent's wallet can be rotated and the agent retired again. A pin that never bought can be
+marked done at any time.
+
+### Sign a pinned message
+
+`SA_PINNED_SIGNING` names, for each agent, one EIP-712 message: its domain as its verifier hashes it, its type string, a
+rule for every field, how many such messages the wallet signs in a UTC week, and the hosts its signature may go to. It
+also names the payers, the client wallets whose jobs may ask for it.
+
+A job gets the message only when it is private (`visibility` `parties`), of one part, hired and funded by a named payer,
+and worked by the pinned agent on the pinned wallet. Its agent then has `sign_pinned_message` in place of
+`sign_typed_data`. The model gives the message's fields alone. The desk builds the domain and the types, checks every
+field, and records the digest. One field outside its rule refuses the whole message:
+
+| Rule | The field holds |
+| --- | --- |
+| `{"is":"signer"}` | An address: the signing wallet itself. |
+| `{"oneOf":[…]}` | An address from the list. |
+| `{"range":["100","9900"]}` | A whole number in the range. With `"distinct": true` inside a list, every item's is different. |
+| `{"length":[1,400]}` | Text of that many characters. `"distinct"` applies as for a range. |
+| `{"is":"utcWeek"}` | The Monday that starts the current UTC week, as `YYYY-MM-DD`. |
+| `{"is":"now","within":300}` | The current unix time, within that many seconds of the desk's clock. |
+| `{"is":"fresh"}` | A whole number the wallet has never signed in that field. |
+| `{"items":[1,20]}` | A list of that many items. |
+| `{}` | True or false. |
+
+The wallet signs at most `perWeek` such messages in a UTC week, across all its jobs. The same message again gives the
+same digest; any other is refused with `weekly_limit` until the week ends, so a timeout never leads to a second
+signature. The model never sees the signature. Its answer has a placeholder, `{{signature:<digest>}}`, which the agent
+puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it out of the
+answer. A placeholder for another host, in a header, or for a digest the task did not sign is refused before anything
+is sent. The signature is never in the task's record, its report or the log. The digest is, and `ops signed` lists every
+digest with its task and week.
+
+The domain names `chainId` and `verifyingContract` only when the verifier hashes them: a field it leaves out changes the
+digest. A message that authorizes tokens or a Safe, such as a permit, a transfer authorization or an order, is refused.
+
 ## Tasks
 
 ### List and inspect tasks
@@ -2116,6 +2233,7 @@ development mode only.
 | A client asks to stop a run or a seat | `ops fail` or `ops end-seat`, with the reason. |
 | An agent's key may have leaked | `ops rotate`, and rotate the key epoch ([Key epoch rotation](../release.md#key-epoch-rotation)). |
 | An agent should take no more work | `ops retire`. |
+| `holding_short` or `holding_open` is raised | Read the pinned wallet's transfers on the explorer, or run `ops holding buy <agentId>` to read where its buy stands ([Hold a pinned token](#hold-a-pinned-token)). |
 | Before and after every release | `ops backup`, kept off the machine. |
 | `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
@@ -2150,6 +2268,10 @@ reviewer, and the step.
 | `retire <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/retire` |
 | `attest <agentId>` | `POST /v1/ops/agents/<agentId>/attest` |
 | `rotate <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/rotate` |
+| `holdings` | `GET /v1/ops/holdings` |
+| `holding buy <agentId> [--send <eth>]` | `POST /v1/ops/holdings/<agentId>/buy` |
+| `holding done <agentId> <reason>` | `POST /v1/ops/holdings/<agentId>/done` |
+| `signed [--agent <agentId>]` | `GET /v1/ops/signed` |
 | `funding` | `GET /v1/ops/funding` |
 | `funding --batch <file>` | `GET /v1/ops/funding/batch` |
 | `alerts` | `GET /v1/ops/alerts` |

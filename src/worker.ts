@@ -19,6 +19,8 @@ import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, ty
 import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
+import { pinnedInput, type SigningPin } from "./pinned/settings.ts";
+import { pinnedFor, pinnedSigner } from "./pinned/signing.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
@@ -429,7 +431,8 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
 /**
  * The most the desk's own tools add to a job's or a run's first request, in prompt bytes: their definitions as the
  * request sends them, for any kind of job or run, with every tool a desk may add (cards, the workroom's shell, a
- * transfer on each chain, signing). The signing domains a desk lists are counted apart (\`signingInput\`). A test holds
+ * transfer on each chain, signing). The signing domains a desk lists are counted apart (\`signingInput\`), and so is
+ * a pinned message's tool (\`pinnedInput\`), which takes the place of signing on a job one of its payers hires. A test holds
  * the largest set under it.
  */
 export const DESK_TOOLS = 20_480;
@@ -440,11 +443,11 @@ export const DESK_TOOLS = 20_480;
  * signing domains it lists, and its opening with the client's brief, a run's in whichever form is longer. The worker
  * holds the task to the same rule as it starts, with its own first request.
  */
-export function quotedInput(terms: Terms, skills: string, settings: ModelSettings, signDomains: readonly SignDomain[] = []): number {
+export function quotedInput(terms: Terms, skills: string, settings: ModelSettings, signDomains: readonly SignDomain[] = [], pinned: readonly SigningPin[] = []): number {
   const limits = { budget: { total: 0, remaining: () => 0, reserve: () => null } } as unknown as RunLimits;
   const opening = (findings: boolean) => hirePrompt(terms, { client: terms.client, cutoff: terms.issuedAt, brief: workBrief(terms), findings, roomy: terms.workroom === true });
   const input = (findings: boolean) => startInput({ system: `${RULES}\n\n${skills}`, prompt: opening(findings), tools: [], research: false, limits }, settings);
-  return DESK_TOOLS + signingInput(signDomains) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
+  return DESK_TOOLS + signingInput(signDomains) + pinnedInput(pinned) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
 }
 
 /** Why a part's run ended without a delivery, in its client's words; any other stop is the subagent's own. */
@@ -1482,6 +1485,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       input: { used: state?.input ?? 0, limit: limits.inputTokens },
       output: { used: state?.output ?? 0, limit: limits.outputTokens },
     });
+    const pinnedSign = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
     const tools = [
       ...buildTools({
         config,
@@ -1496,6 +1500,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         products: products(),
         skills: set.active,
         signingPins: pool.dedicated ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
+        ...(pinnedSign ? { pinned: pinnedSigner({ pin: pinnedSign, db: store.db, tx: store.tx, account: agent.account, taskId: task.id, log, now }) } : {}),
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         // A run's brief is a first paid call: an offer it can pay comes before a call at no charge.
