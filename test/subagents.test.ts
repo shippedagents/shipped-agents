@@ -233,6 +233,23 @@ test("each part names the way it was made plain, and a client holds it to that w
   assert.match(verdict.notChecked[0]!.detail, /^Parts are made plain in a way this client does not know \(shipped-agents\/plain\/test-2\), so they were not checked for it: update the client to check them\. Apart from that, each of the 2 parts is signed/);
   assert.deepEqual(subagentsCheck({ problems: ["Part 1 is not signed by its subagent."], count: 2, unknown: ["x"], unread: null }).checks.map((c) => c.ok), [false], "a problem beside it still fails");
 
+  // A hire quoted after the change is held to it, whatever time the desk's clock gave its parts' work logs.
+  const behind = await report(outputs.map(containPart), wallet(), { ways, at: () => change - 10 });
+  assert.deepEqual(await checkManifest(behind.report, {}, ways), [], "a part from before the change may be made the older way");
+  assert.deepEqual(await checkManifest(behind.report, { issuedAt: change + 5 }, ways), [1, 2].map((n) => `Part ${n} is made plain as ${PLAIN_V1}, and every part delivered since ${new Date(change * 1000).toISOString()} is held to shipped-agents/plain/test-2 or a later way.`));
+
+  // An invented way fails for a part older than this client's list of ways, which would name it; for a newer part it is
+  // not checked, and the client says to update.
+  const invented = await report(outputs.map(containPart), wallet(), { ways: [...PLAIN_WAYS, { name: "shipped-agents/plain/v999", since: 0, plain: containPart }] });
+  assert.deepEqual(await checkManifest(invented.report, {}, PLAIN_WAYS, now + 3_600), [1, 2].map((n) => `Part ${n} is made plain as shipped-agents/plain/v999, which is no way any desk had used by ${new Date((now + 3_600) * 1000).toISOString()}, when this client's list of ways was made, and the part is older than that.`));
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now + 3_600 }), []);
+  assert.deepEqual(await checkManifest(invented.report, {}, PLAIN_WAYS, now - 3_600), []);
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now - 3_600 }), ["shipped-agents/plain/v999"]);
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now + 3_600, issuedAt: now + 7_200 }), ["shipped-agents/plain/v999"], "a hire quoted after the client's list counts from its terms");
+
+  // The manifest before parts named their ways is refused plainly.
+  assert.deepEqual(await checkManifest({ ...today.report, subagents: { ...today.report.subagents, format: "shipped-agents/subagents/v1" as never } }), ["The manifest is in shipped-agents/subagents/v1, from before each part named the way its text was made plain. This client reads v2 alone."]);
+
   // One whose part is named the first way, but made plain only the second, fails.
   const relabelled = await report([upper(outputs[0]!), upper(outputs[1]!)], wallet(), { at: () => change - 10 });
   assert.deepEqual(await checkManifest(relabelled.report, {}, ways), ["Part 1 holds a line break, a space, a code fence, HTML or a link definition that is not made plain."]);
@@ -259,6 +276,8 @@ test("the parts' work logs are recounted, and the hire's own log has to name the
   const more = structuredClone(made.subagents);
   (more.parts[0] as { record: { requests: number } }).record.requests = 40;
   assert.deepEqual(await checkLogs(more, { 1: lines }), ["Part 1's work log holds other requests or paid calls than the manifest counts."]);
+  const dated = { ...made.subagents, parts: made.subagents.parts.map((e) => (e.state === "delivered" ? { ...e, record: { ...e.record, at: e.record.at - 3_600 } } : e)) };
+  assert.deepEqual(await checkLogs(dated, { 1: lines }), ["Part 1's work log ends at another time than the manifest says."]);
 
   const ended = { type: "part", part: 1, state: "delivered", tries: 1, subagent: (entry as { subagent: string }).subagent, transcript: lines.at(-1)!.hash, lines: lines.length } as never;
   assert.deepEqual(await checkManifest(d, { log: [ended] }), []);

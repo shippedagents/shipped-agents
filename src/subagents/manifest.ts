@@ -8,7 +8,7 @@ import { keccak256, stringToBytes, type Address, type Hash, type Hex, type Priva
  * part's key signs what the part delivered; and the agent signs a manifest that lists every part. Whoever holds the
  * report can check all three, and that the body is exactly the parts it lists. No Node-only import, for a browser.
  */
-export const SUBAGENTS_FORMAT = "shipped-agents/subagents/v1";
+export const SUBAGENTS_FORMAT = "shipped-agents/subagents/v2";
 
 /** Bound to no chain and no contract: none of these messages can stand for a permit, an order or a transaction. */
 const domain = { name: "Shipped Agents subagents", version: "1" } as const;

@@ -161,8 +161,10 @@ signed list names, for each part, the way its text was made plain (`plain`, now 
 `subagents` check holds the part to that way. A way the desk changes gets a new name and a time it takes over from, and
 clients keep every earlier one, so a report made under it still checks, and so does a hire revised across the change:
 each part keeps the way it was made under. A part is held to no older way than its time asks for: the time its work log
-ended, which its subagent signed, and never after the report was delivered. A part made plain in a way the client does
-not know is not checked for it: `subagents` reads not checked, and asks you to update the client. The web app shows a character reference such
+ended, which its subagent signed, never before the terms you signed were quoted and never after the report was
+delivered. A part named a way the client does not know fails if it is older than the client's own list of ways, which
+would name it; a newer one is not checked for it, and `subagents` reads not checked and asks you to update the client.
+The signed list is `shipped-agents/subagents/v2`; v1, from before parts named their ways, is not read. The web app shows a character reference such
 as `&lt;` as its character, except one that would read as a control, a format or direction character, or a line or
 paragraph separator, which stays as written.
 

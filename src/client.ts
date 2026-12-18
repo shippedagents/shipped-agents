@@ -1078,8 +1078,10 @@ export function createClient(options: ClientOptions = {}) {
   async function partChecks({ deliverable, transcript }: Report, proof: Record<string, string> | undefined, logs: boolean): Promise<Pick<Verdict, "checks" | "notChecked">> {
     const signed = await signedParts(deliverable.termsHash, proof);
     const titles = "titles" in signed ? signed.titles : undefined;
-    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript }))];
-    const { checks, notChecked } = subagentsCheck({ problems, count: deliverable.subagents?.parts.length ?? 0, unknown: deliverable.subagents ? unknownWays(deliverable.subagents) : [], unread: "unread" in signed ? signed.unread : null });
+    // A part is no older than the terms it was hired under, whatever its log says: read from the terms the client signed.
+    const issuedAt = await termsOf(deliverable.termsHash).then((t) => t.issuedAt, () => undefined);
+    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript, issuedAt }))];
+    const { checks, notChecked } = subagentsCheck({ problems, count: deliverable.subagents?.parts.length ?? 0, unknown: deliverable.subagents ? unknownWays(deliverable.subagents, { issuedAt }) : [], unread: "unread" in signed ? signed.unread : null });
     if (!deliverable.subagents) return { checks, notChecked };
     if (!logs) return { checks, notChecked: [...notChecked, { name: "part_logs", detail: LOGS_LATER }] };
     const read = await logChecks(deliverable, proof);
