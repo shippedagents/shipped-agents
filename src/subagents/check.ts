@@ -2,7 +2,7 @@ import { canonical } from "@shippedcalls/sdk";
 import { isAddressEqual, recoverTypedDataAddress, type Address } from "viem";
 import { partRecordOf } from "../delivery.ts";
 import { verifyLines, type Line } from "../lines.ts";
-import { containPart } from "./contain.ts";
+import { PLAIN, type Plain } from "./contain.ts";
 import { assemble, certificateData, hashOf, manifestData, outputHash, outputsOf, partData, SUBAGENTS_FORMAT, titleOf, unsigned, type Delivered, type Manifest, type Work } from "./manifest.ts";
 
 const signer = (data: Parameters<typeof recoverTypedDataAddress>[0]) => recoverTypedDataAddress(data).catch(() => null);
@@ -26,11 +26,13 @@ export interface Against {
  * parts are also the ones the client signed, and the hire's own work log ends each with the same subagent. Returns what
  * does not hold.
  */
-export async function checkManifest(d: Delivered, against: Against = {}): Promise<string[]> {
+export async function checkManifest(d: Delivered, against: Against = {}, ways: Readonly<Record<string, Plain>> = PLAIN): Promise<string[]> {
   const m = d.subagents;
   if (!m) return ["The terms have subagents work the parts, and the report carries no manifest of them."];
   const problems: string[] = [];
   if (m.format !== SUBAGENTS_FORMAT) return [`The manifest is in ${String(m.format)}, which this client does not know.`];
+  const plain = typeof m.plain === "string" && Object.hasOwn(ways, m.plain) ? ways[m.plain]! : null;
+  if (!plain) return [`The manifest says its parts were made plain as ${String(m.plain)}, which this client does not know. Update it to check this report.`];
   if (m.jobId !== d.jobId || m.agentId !== d.agentId || m.agentWallet.toLowerCase() !== d.agentWallet.toLowerCase() || m.termsHash.toLowerCase() !== d.termsHash.toLowerCase()) problems.push("The manifest is for another job, agent or terms.");
   const by = await signer({ ...manifestData(m.jobId, hashOf(unsigned(m))), signature: m.signature });
   if (!by || !isAddressEqual(by, m.agentWallet)) problems.push("The manifest's signature is not the agent's wallet's.");
@@ -50,7 +52,7 @@ export async function checkManifest(d: Delivered, against: Against = {}): Promis
     if (!certified || !isAddressEqual(certified, m.agentWallet)) problems.push(`Part ${e.part}'s subagent has no certificate from the agent.`);
     if (!signed || !isAddressEqual(signed, e.subagent as Address)) problems.push(`Part ${e.part} is not signed by its subagent.`);
     if (outputHash(output) !== e.output) problems.push(`Part ${e.part}'s section is not what its subagent signed.`);
-    if (canonical(containPart(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a line break, a space, a code fence, HTML or a link definition that is not made plain.`);
+    if (canonical(plain(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a line break, a space, a code fence, HTML or a link definition that is not made plain.`);
     if (keys.has(e.subagent.toLowerCase())) problems.push(`Part ${e.part} names the subagent of another part.`);
     keys.add(e.subagent.toLowerCase());
   }

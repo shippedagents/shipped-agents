@@ -4,6 +4,7 @@ import MarkdownIt from "markdown-it";
 import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { shown } from "../src/hostile.ts";
 import { parse, plainText, withReferences, type Block } from "../src/markdown.ts";
 import { containPart } from "../src/subagents/contain.ts";
 import { assemble, layout, outputsOf, type PartOutput, type Section } from "../src/subagents/manifest.ts";
@@ -162,6 +163,16 @@ const canonicalOf = (value: unknown) => JSON.stringify(value);
 
 test("the page reads character references in a part's text as other readers do, and code as written", () => {
   assert.equal(withReferences("a &lt;b> &amp; &#60; &#x3C; &copy; &#0; &bogus;"), "a <b> & < < &copy; \ufffd &bogus;");
+  assert.equal(withReferences("&#x202E;001&#x202C; USDG"), "&#x202E;001&#x202C; USDG", "no direction control comes back through a reference");
+  // Every code point, as a hexadecimal and as a decimal reference: what reads back is the reference as written, or a
+  // character that is no control, format, direction or separator character and that showing text leaves as it is.
+  const hidden = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+  for (let point = 0; point <= 0x10ffff; point++) {
+    for (const reference of [`&#x${point.toString(16)};`, `&#${point};`]) {
+      const read = withReferences(reference);
+      if (read !== reference) assert.ok(!hidden.test(read) && shown(read) === read && [...read].length === 1, `${reference} reads as ${JSON.stringify(read)}`);
+    }
+  }
   assert.deepEqual(parse("`a &lt; b` &lt;s>"), [{ type: "paragraph", children: [{ type: "code", text: "a &lt; b" }, { type: "text", text: " &lt;s>" }] }], "and the reader step one counts with keeps them as written");
 });
 

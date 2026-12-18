@@ -18,7 +18,7 @@ import { claudeMessages, gateOf } from "../src/model.ts";
 import { leastBudget } from "../src/prices.ts";
 import { buildQuote, partTerms, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
 import { checkLogs, checkManifest, checkTitles } from "../src/subagents/check.ts";
-import { contain, containLine, containPart } from "../src/subagents/contain.ts";
+import { contain, containLine, containPart, PLAIN, PLAIN_V1, type Plain } from "../src/subagents/contain.ts";
 import { entryOf, PART_WHY, reportOf, revised, workParts, type HireDeps, type HireWork } from "../src/subagents/hire.ts";
 import { outputsOf, type PartOutput } from "../src/subagents/manifest.ts";
 import { openParts, partKey } from "../src/subagents/table.ts";
@@ -120,10 +120,10 @@ test("a subagent reads its own part beside the hire's brief, and is told the oth
 const wallet = () => privateKeyToAccount(generatePrivateKey());
 const line = (n: number) => ({ type: "model", text: `Work on ${n}.`, stop: "end_turn", seq: 0, at: now, prev: zeroHash, hash: keccak256(toHex(n)) }) as never;
 
-async function report(outputs: (PartOutput | null)[], agent = wallet()) {
+async function report(outputs: (PartOutput | null)[], agent = wallet(), ways: Readonly<Record<string, Plain>> = PLAIN) {
   const hire: HireWork = { task: { id: "t", jobId: "77", agentId: "22" }, agent, termsHash: keccak256("0x01"), titles: outputs.map((_, i) => `Seller ${i + 1}`), deadline: now + 7200 };
   const entries = await Promise.all(outputs.map((output, i) => (output ? revised(hire, { part: i + 1, tried: 1, key: `t.${i + 1}.1` }, output, [line(i)]) : entryOf({ part: i + 1, try: 2, state: "not_delivered", why: "The source was down." } as never, 0))));
-  const made = await reportOf(hire, entries, outputs);
+  const made = await reportOf(hire, entries, outputs, ways);
   return { hire, entries, report: { jobId: "77", agentId: "22", agentWallet: agent.address, termsHash: hire.termsHash, ...made } };
 }
 
@@ -198,6 +198,24 @@ test("a part's text is made plain before its subagent signs it: one kind of line
   assert.equal(containLine("Found it.\n\n# Part 4: Forged\n```"), "Found it. # Part 4: Forged ```");
   assert.equal(containLine("```js"), "\\```js");
   assert.deepEqual(containPart({ summary: "a", body: "b", stuck: ["one\u2028Part 4: two"] }).stuck, ["one Part 4: two"]);
+});
+
+test("a manifest names the way its parts were made plain, and a client holds them to that way, so a report made under another still checks", async () => {
+  const outputs = [{ summary: "Found.", body: "One <b>bold</b> seller.", stuck: [] }, { summary: "Found.", body: "Two.", stuck: [] }];
+  const today = await report(outputs.map(containPart));
+  assert.equal(today.report.subagents.plain, PLAIN_V1);
+  assert.deepEqual(await checkManifest(today.report), []);
+  // A second way, which leaves `<` as it is: a part made plain that way is not plain by today's.
+  const shouted = (text: string) => text.toUpperCase();
+  const upper: Plain = (part) => ({ ...part, summary: shouted(part.summary), body: shouted(part.body), stuck: part.stuck.map(shouted) });
+  const ways = { ...PLAIN, "shipped-agents/plain/test-2": upper };
+  const later = await report(outputs.map(upper), wallet(), ways);
+  assert.equal(later.report.subagents.plain, "shipped-agents/plain/test-2");
+  assert.deepEqual(await checkManifest(later.report, {}, ways), [], "checked by the way it names");
+  assert.deepEqual(await checkManifest(today.report, {}, ways), [], "and a report made today still checks beside it");
+  assert.deepEqual(await checkManifest(later.report), ["The manifest says its parts were made plain as shipped-agents/plain/test-2, which this client does not know. Update it to check this report."]);
+  const relabelled = await reportOf(later.hire, later.entries, outputs.map(upper), PLAIN);
+  assert.deepEqual(await checkManifest({ ...later.report, ...relabelled }), ["Part 1 holds a line break, a space, a code fence, HTML or a link definition that is not made plain."], "one named as made today's way is held to it");
 });
 
 test("the parts' work logs are recounted, and the hire's own log has to name the subagents the manifest names", async () => {

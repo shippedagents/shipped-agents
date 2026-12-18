@@ -70,6 +70,8 @@ export type PartEntry =
 
 export interface Manifest {
   format: typeof SUBAGENTS_FORMAT;
+  /** The way every delivered part's text was made plain (src/subagents/contain.ts `PLAIN`), which a client holds it to. */
+  plain: string;
   jobId: string;
   agentId: string;
   agentWallet: Address;

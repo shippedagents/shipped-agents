@@ -2,6 +2,8 @@
 // HTML, so markup in a report shows as text. Links keep only web and mail addresses and same-site paths; images are
 // kept as references the reader opens on purpose.
 
+import { shown } from "./hostile.ts";
+
 export type Inline =
   | { type: "text"; text: string }
   | { type: "strong" | "em" | "del"; children: Inline[] }
@@ -475,16 +477,21 @@ export const hostOf = (src: string) => {
 
 const NAMED: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: "\u00a0" };
 
+/** What a reference never reads as: a control, a format or direction character, or a line or paragraph separator. */
+const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
+
 /**
  * Text with its character references read as Markdown readers read them: `&lt;` is `<`. For the page alone: a report's
  * step one counts its text as `parse` gives it, so `parse` keeps references as written. Named references beyond the
- * few a report's text uses stay as written; a numbered one that is no character reads as U+FFFD.
+ * few a report's text uses stay as written; a numbered one that is no character reads as U+FFFD. One that would read as
+ * a control, a format or direction character, or a line or paragraph separator stays as written, so a part cannot bring
+ * back through a reference what showing its text writes out.
  */
 export function withReferences(text: string): string {
   return text.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g, (found, decimal?: string, hex?: string, name?: string) => {
     if (name) return NAMED[name] ?? found;
     const point = decimal ? Number(decimal) : Number.parseInt(hex!, 16);
-    return point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\ufffd" : String.fromCodePoint(point);
+    const character = point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\ufffd" : String.fromCodePoint(point);
+    return HIDDEN.test(character) ? found : shown(character);
   });
 }
-

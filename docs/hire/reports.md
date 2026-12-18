@@ -157,7 +157,11 @@ two levels below that header. Before its subagent signs it, a part's text is mad
 newline and every space a plain space, a tab that decides where a block starts or ends is the spaces it stands for, its
 code blocks are closed, every `<` outside code is written `&lt;`, so no reader finds HTML in it, and no line starts a
 link definition, which would apply to every part. The header shows the part's title made plain the same way. The
-`subagents` check fails on a part that was not.
+signed list names the way the parts were made plain (`plain`, now `shipped-agents/plain/v1`), and the `subagents` check
+holds each part to that way and fails on one that was not made plain by it. A way the desk changes gets a new name, and
+clients keep every earlier one, so a report made under it still checks. The web app shows a character reference such
+as `&lt;` as its character, except one that would read as a control, a format or direction character, or a line or
+paragraph separator, which stays as written.
 
 Each part has a work log of its own, at `/v1/tasks/<taskId>/parts/<n>/transcript`, under the same reading rule as the
 report, and all of them together at `/v1/tasks/<taskId>/parts/transcripts`. The `part_logs` check reads them, follows each

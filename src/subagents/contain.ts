@@ -161,3 +161,15 @@ export function containLine(text: string): string {
 }
 
 export const containPart = <T extends { summary: string; body: string; stuck: string[] }>(part: T): T => ({ ...part, summary: containLine(part.summary), body: contain(part.body), stuck: part.stuck.map(oneLine) });
+
+/** A way of making a part's text plain, as a manifest names it. */
+export type Plain = <T extends { summary: string; body: string; stuck: string[] }>(part: T) => T;
+export const PLAIN_V1 = "shipped-agents/plain/v1";
+/**
+ * Every way a desk has made parts plain, by the name a manifest gives it. One that changes gets a new name and the old
+ * stays here, so a report made under it checks as it did: a client holds a part to the way its manifest names.
+ */
+export const PLAIN: Readonly<Record<string, Plain>> = { [PLAIN_V1]: containPart };
+/** The way parts are made plain now. */
+export const PLAIN_NOW = PLAIN_V1;
+
