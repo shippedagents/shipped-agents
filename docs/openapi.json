@@ -569,6 +569,11 @@
                             "partMin"
                           ],
                           "additionalProperties": false
+                        },
+                        "invited": {
+                          "description": "A wallet on the invite list may hire a private job of one part below min. Absent when every job hire meets min.",
+                          "type": "boolean",
+                          "const": true
                         }
                       },
                       "required": [

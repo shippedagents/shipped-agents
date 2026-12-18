@@ -65,6 +65,16 @@ export function pinnedFor(pins: readonly SigningPin[], { task, terms, agentId, w
  * The hosts each skill may reach in this task. A skill a pinned message names by its hash reaches the hosts the setting
  * declares for it in a job that carries that message, and none anywhere else.
  */
+/**
+ * The MCP servers a task may use. Their answers reach the model before the desk reads them, so nothing in them can be
+ * taken out: a task that signs a pinned message uses none, and no task uses those of a skill a pinned message names.
+ */
+export function openServers<C extends { skill: string }>(servers: readonly C[], skills: readonly { name: string; hash?: string }[], pins: readonly SigningPin[], pinned: SigningPin | null): C[] {
+  if (pinned) return [];
+  const closed = closedSkills(skills, pins, null);
+  return servers.filter((c) => !closed.has(c.skill));
+}
+
 /** The skills, by name, a pinned message names that this task may not reach out with: its MCP servers stay closed. */
 export function closedSkills(skills: readonly { name: string; hash?: string }[], pins: readonly SigningPin[], pinned: SigningPin | null): Set<string> {
   const owned = (hash?: string) => pins.some((p) => p.skill && hash?.toLowerCase() === p.skill.hash);
@@ -261,10 +271,10 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
 
   /**
    * Takes every signature of this task's digests out of whatever reaches the model, in every form a service may give
-   * it back in: whole, as its r, s or compact halves in hex, or in base64.
+   * it back in: whole, as its r, s or compact halves in hex, in base64, or r and s as decimal numbers.
    */
   async function scrubber() {
-    // Hex is matched in either case; base64 exactly, as written.
+    // Hex is matched in either case; base64 and decimal exactly, as written.
     const pairs: [RegExp | string, string][] = [];
     for (const row of journal.list(pin.agentId).filter((r) => r.task_id === taskId)) {
       const signature = await signatureOf(row.digest);
@@ -272,8 +282,10 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
       const { r, yParityAndS } = signatureToCompactSignature(parts);
       const bytes = hexToBytes(signature);
       const hex = [signature, r, parts.s, yParityAndS].map((text) => new RegExp(text.slice(2), "gi"));
-      const base64 = [bytes, bytes.subarray(0, 64)].flatMap((b) => [Buffer.from(b).toString("base64"), Buffer.from(b).toString("base64url").replace(/=+$/, "")]);
-      for (const form of [...hex, ...base64]) pairs.push([form, placeholder(row.digest)]);
+      // Whole, the 64 bytes of r and s, and r and s alone, in base64 of both alphabets, padded or not.
+      const base64 = [bytes, bytes.subarray(0, 64), bytes.subarray(0, 32), bytes.subarray(32, 64)].flatMap((b) => [Buffer.from(b).toString("base64"), Buffer.from(b).toString("base64").replace(/=+$/, ""), Buffer.from(b).toString("base64url").replace(/=+$/, "")]);
+      const decimal = [BigInt(r).toString(), BigInt(parts.s).toString()];
+      for (const form of [...hex, ...base64, ...decimal]) pairs.push([form, placeholder(row.digest)]);
     }
     const redact = (value: unknown): unknown => {
       if (typeof value === "string") return pairs.reduce((text, [form, mark]) => text.replaceAll(form, mark), value);

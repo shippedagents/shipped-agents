@@ -191,7 +191,8 @@ export function attentionOf(listed: { alerts: readonly { kind: string; key: stri
 }
 
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
-export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
+export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly"> & Partial<Pick<Config, "pinnedHash" | "pinnedSealed">>): string | null {
+  if (config.pinnedHash && !config.pinnedSealed) return "SA_PINNED_SHA256 is set and SA_PINNED, the sealed settings it measures, did not arrive. The desk does not start without them.";
   if (config.dev) return null;
   if (config.blocked === null) return "SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.";
   if (config.blockedWallets === null) return "SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.";
@@ -297,7 +298,7 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), pinned });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

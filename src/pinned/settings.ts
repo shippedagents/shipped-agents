@@ -15,7 +15,7 @@ export const MAX_GAS = 10n ** 15n;
 /** The widest slippage a pinned buy may take: 1%. */
 export const MAX_SLIPPAGE_BPS = 100;
 /** Agents a desk may pin, in each setting. */
-const MAX_PINS = 10;
+export const MAX_PINS = 10;
 
 export interface PoolKey {
   currency0: Address;
@@ -55,7 +55,7 @@ export type FieldRule =
   | { kind: "fresh" }
   | { kind: "items"; min: number; max: number };
 
-/** One leaf or list of a pinned message, by its path from the primary type: `holder`, `lines`, `lines[].outcome`. */
+/** One leaf or list of a pinned message, by its path from the primary type: `voter`, `choices`, `choices[].item`. */
 export interface PinnedField {
   path: string;
   type: string;
@@ -161,7 +161,7 @@ export function holdingPins(raw: string | undefined): HoldingPin[] {
   return distinctAgents(listOf(raw, setting, HOLDING_SHAPE).map((entry, i) => {
     const at = `${setting} entry ${i + 1}`;
     needs(entry, HOLDING_FIELDS, [], at);
-    if (typeof entry.agentId !== "string" || !AGENT_ID.test(entry.agentId)) throw new Error(`${at}: agentId is the agent's id as a string, such as "27020".`);
+    if (typeof entry.agentId !== "string" || !AGENT_ID.test(entry.agentId)) throw new Error(`${at}: agentId is the agent's id as a string, such as "1234".`);
     const token = addressOf(entry.token, `${at}: token`);
     const route = entry.route;
     if (!isObject(route)) throw new Error(`${at}: route is an object with router, quoter, pool and poolId.`);
@@ -198,10 +198,14 @@ export function holdingPins(raw: string | undefined): HoldingPin[] {
   }), setting);
 }
 
+/** Buys of one pinned holding that may go out before nothing more is sent: the gas the desk-wide cap leaves room for. */
+export const BUY_ATTEMPTS = 3;
+
 /**
  * SA_PINNED_HOLDINGS_CAP: the most every pinned buy of the desk may spend together, in wei, over all time: the ETH in
  * and the gas of every buy that went out, those that failed and those that may still land included. Required with
- * SA_PINNED_HOLDINGS, and at most what its entries' caps and gas allow together.
+ * SA_PINNED_HOLDINGS. It may leave room for the gas of failed buys and for holdings a later release pins: at most the
+ * most ten pins could spend, each its largest buy and the gas of every attempt it may make.
  */
 export function holdingsCap(raw: string | undefined, pins: readonly HoldingPin[]): bigint | null {
   if (!pins.length) {
@@ -209,8 +213,8 @@ export function holdingsCap(raw: string | undefined, pins: readonly HoldingPin[]
     return null;
   }
   if (!raw) throw new Error("SA_PINNED_HOLDINGS is set and SA_PINNED_HOLDINGS_CAP is not. Set the most every pinned buy may spend together, in wei, gas and failed buys included.");
-  const most = pins.reduce((sum, p) => sum + p.maxIn + p.maxGas, 0n);
-  if (!WEI.test(raw) || BigInt(raw) > most) throw new Error(`SA_PINNED_HOLDINGS_CAP is a whole number of wei, from 1 to ${most}, what the pinned buys' own caps and gas allow together.`);
+  const most = BigInt(MAX_PINS) * (MAX_IN + BigInt(BUY_ATTEMPTS) * MAX_GAS);
+  if (!WEI.test(raw) || BigInt(raw) > most) throw new Error(`SA_PINNED_HOLDINGS_CAP is a whole number of wei as a string, from 1 to ${most}.`);
   return BigInt(raw);
 }
 
@@ -331,7 +335,7 @@ export function signingPins(raw: string | undefined): SigningPin[] {
   return distinctAgents(listOf(raw, key, SIGNING_SHAPE).map((entry, i) => {
     const at = `${key} entry ${i + 1}`;
     needs(entry, SIGNING_FIELDS, ["skill"], at);
-    if (typeof entry.agentId !== "string" || !AGENT_ID.test(entry.agentId)) throw new Error(`${at}: agentId is the agent's id as a string, such as "27020".`);
+    if (typeof entry.agentId !== "string" || !AGENT_ID.test(entry.agentId)) throw new Error(`${at}: agentId is the agent's id as a string, such as "1234".`);
     const wallet = addressOf(entry.wallet, `${at}: wallet`);
     const skill = entry.skill === undefined ? undefined : skillOf(entry.skill, `${at}: skill`);
     if (!Array.isArray(entry.payers) || entry.payers.length < 1 || entry.payers.length > 10) throw new Error(`${at}: payers lists 1 to 10 client wallets.`);
@@ -357,7 +361,7 @@ export function signingPins(raw: string | undefined): SigningPin[] {
     if (AUTHORIZATIONS.has(primaryType)) throw new Error(`${at}: ${primaryType} is a token permit, a transfer authorization, an order or a Safe's own message. A pinned message is none of these.`);
     const shape = shapeOf(structs, primaryType, at);
     const rules = entry.fields;
-    if (!isObject(rules)) throw new Error(`${at}: fields gives a rule for every field of the message, by its path, such as {"holder":{"is":"signer"}}.`);
+    if (!isObject(rules)) throw new Error(`${at}: fields gives a rule for every field of the message, by its path, such as {"voter":{"is":"signer"}}.`);
     const unknown = Object.keys(rules).find((path) => !shape.some((f) => f.path === path));
     if (unknown !== undefined) throw new Error(`${at}: fields names ${JSON.stringify(unknown)}, which the message does not have. Its fields are ${shape.map((f) => f.path).join(", ")}.`);
     const missing = shape.filter((f) => !Object.hasOwn(rules, f.path)).map((f) => f.path);

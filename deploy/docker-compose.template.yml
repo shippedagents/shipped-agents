@@ -38,6 +38,7 @@ services:
       SA_ALERT_WEBHOOK_SECRET: ${SA_ALERT_WEBHOOK_SECRET}
       SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
       SA_BLOCKED_WALLETS: ${SA_BLOCKED_WALLETS?set it to the wallets the desk takes no work from, or empty to block none}
+{{PINNED}}
 {{CHAIN_RPCS}}
     healthcheck:
       test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]

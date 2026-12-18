@@ -13,9 +13,9 @@ import { poolGasFloor } from "../src/funding.ts";
 import { keystore } from "../src/keystore.ts";
 import { silent } from "../src/log.ts";
 import { opsMain } from "../src/operator.ts";
-import { agreed, buyCalldata, DEADLINE, gasWithMargin, MAX_ATTEMPTS, minOutOf, openPinnedHoldings, SIZE_STEP, sizeTo, spendOf } from "../src/pinned/holdings.ts";
+import { agreed, buyCalldata, DEADLINE, gasWithMargin, MAX_ATTEMPTS, minOutOf, openPinnedHoldings, SIZE_STEP, sizeTo, spendOf, spentOf } from "../src/pinned/holdings.ts";
 import { openStore } from "../src/store.ts";
-import { holding, HOOKS, POOL, QUOTER, ROUTER, TOKEN } from "./pinned-world.ts";
+import { holding, HOOKS, POOL, QUOTER, ROUTER, sealed, TOKEN } from "./pinned-world.ts";
 import { cleanup, tempDir } from "./tool-world.ts";
 
 after(cleanup);
@@ -87,6 +87,8 @@ function node(clock: () => number) {
     txs: new Map<Hash, { from: Address; to: Address; value: bigint; nonce: number; gas: bigint; gasPrice: bigint; data: Hex; block: bigint | null; status: "0x1" | "0x0" | null; logs: unknown[] }>(),
     sent: 0,
     skew: 0n,
+    /** Readers, by index, that know no transaction and no receipt: a node behind, or one that lies. */
+    blind: new Set<number>(),
   };
   const key = (a: string) => a.toLowerCase();
   const nonceOf = (a: string, tag: string) => (tag === "pending" ? (s.pending.get(key(a)) ?? s.mined.get(key(a)) ?? 0) : (s.mined.get(key(a)) ?? 0));
@@ -144,11 +146,12 @@ function node(clock: () => number) {
           return hash;
         }
         case "eth_getTransactionReceipt": {
+          if (s.blind.has(reader)) return null;
           const t = s.txs.get(p[0] as Hash);
           if (!t || t.block === null) return null;
           return { transactionHash: p[0], blockNumber: numberToHex(t.block), blockHash: keccak256(numberToHex(t.block)), transactionIndex: "0x0", from: t.from, to: t.to, status: t.status, logs: t.logs, gasUsed: numberToHex(200_000n), effectiveGasPrice: numberToHex(t.gasPrice), cumulativeGasUsed: numberToHex(200_000n), contractAddress: null, logsBloom: `0x${"0".repeat(512)}`, type: "0x0" };
         }
-        case "eth_getTransactionByHash": return txView(p[0] as Hash);
+        case "eth_getTransactionByHash": return s.blind.has(reader) ? null : txView(p[0] as Hash);
         default: throw new Error(`fake node: ${method}`);
       }
     },
@@ -174,7 +177,6 @@ function node(clock: () => number) {
   return { s, transport, land };
 }
 
-/** A desk's pinned holdings over one fake node, with two readers and a clock the test moves. */
 /** A desk's pinned holdings over one fake node, with two readers, a clock the test moves, and `agents` pool agents from 7 up. */
 function world({ pins, agents = 1, cap }: { pins?: Record<string, unknown>[]; agents?: number; cap?: bigint } = {}) {
   const clock = { at: 1_797_000_000 };
@@ -188,7 +190,7 @@ function world({ pins, agents = 1, cap }: { pins?: Record<string, unknown>[]; ag
   const dir = tempDir("sa-pinned-");
   const list: Record<string, unknown>[] = (pins ?? accounts.map((a, i) => holding({ agentId: String(7 + i), wallet: a.address }))).map((p) => ({ ...p, wallet: p.wallet ?? account.address }));
   const total = list.reduce((sum, p) => sum + BigInt(p.maxIn as string) + BigInt(p.maxGas as string), 0n);
-  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "4663", ...(list.length ? { SA_PINNED_HOLDINGS: JSON.stringify(list), SA_PINNED_HOLDINGS_CAP: String(cap ?? total) } : {}) });
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "4663", ...(list.length ? sealed({ SA_PINNED_HOLDINGS: JSON.stringify(list), SA_PINNED_HOLDINGS_CAP: String(cap ?? total) }) : {}) });
   const store = openStore(dir);
   accounts.forEach((a, i) => store.agents.add({ agent_id: String(7 + i), wallet: a.address, key_name: `agent-${7 + i}`, kind: "pool", status: "idle" }));
   const agentOf = (id: string): Agent => ({ id: BigInt(id), row: store.agents.get(id)!, account: accounts[Number(id) - 7]!, shipped: {} as never });
@@ -360,6 +362,50 @@ test("a buy that reverted spent only its gas, and the next one may go; one that 
   const held = (await restarted.buy(w.agent, "7")) as Shown;
   assert.deepEqual([held.state, held.bought], ["held", (pin.maxIn * 100n).toString()]);
   assert.equal(w.n.s.sent, 2);
+});
+
+test("a revert one reader alone shows frees no second buy, and the cap counts the first in full until two readers agree", async () => {
+  const w = world();
+  const pin = w.config.pinnedHoldings[0]!;
+  w.fund(10n ** 18n);
+  w.n.s.blind.add(1);
+  w.n.s.mode = "revert";
+  await assert.rejects(w.pinned.buy(w.agent, "7", { send: "0.07" }), code("buy_unconfirmed"));
+  const [attempt] = w.pinned.attempts("7");
+  assert.equal(attempt!.reverted, undefined);
+  const full = BigInt(attempt!.gas) * BigInt(attempt!.gasPrice) + pin.maxIn;
+  const waiting = (await w.pinned.buy(w.agent, "7")) as Shown;
+  assert.deepEqual([waiting.sent, waiting.pending, spentOf(w.pinned.attempts("7"))], [false, attempt!.hash, full]);
+  await assert.rejects(w.pinned.buy(w.agent, "7", { send: "0.07" }), code("buy_pending"));
+  assert.equal(w.n.s.sent, 1);
+  // Once the second reader shows the same reverted receipt, only the gas counts and the next buy may go.
+  w.n.s.blind.clear();
+  const freed = (await w.pinned.buy(w.agent, "7")) as Shown;
+  assert.deepEqual([freed.ready, freed.spentAll], [true, formatEther(full - pin.maxIn)]);
+  assert.equal(w.pinned.attempts("7")[0]!.settled, "reverted");
+  w.n.s.mode = "mine";
+  assert.equal(((await w.pinned.buy(w.agent, "7", { send: String(freed.amountIn) })) as Shown).state, "held");
+  assert.equal(w.n.s.sent, 2);
+});
+
+test("a send a node refused counts in full until two readers know nothing of it and the wallet's nonce has moved past it", async () => {
+  const sized = sizedFor(FLOOR);
+  const cost = gasWithMargin(230_000n) * ((20_000_000n * 5n) / 4n);
+  // Room for one buy and its gas, not for a refused send's ETH beside it.
+  const w = world({ cap: sized + 2n * cost });
+  w.fund(10n ** 18n);
+  w.n.s.mode = "refuse";
+  await assert.rejects(w.pinned.buy(w.agent, "7", { send: formatEther(sized) }), code("buy_not_sent"));
+  w.n.s.mode = "mine";
+  const held = (await w.pinned.buy(w.agent, "7")) as Shown;
+  assert.equal(held.ready, false, "one node's refusal is not enough to spend the ETH again");
+  assert.match(String(held.why), /gas and failed buys included/);
+  // Another transaction of the wallet's took the nonce, and neither reader knows the refused one.
+  w.n.s.mined.set(w.account.address.toLowerCase(), 1);
+  const freed = (await w.pinned.buy(w.agent, "7")) as Shown;
+  assert.equal(freed.ready, true, String(freed.why));
+  assert.equal(w.pinned.attempts("7")[0]!.settled, "gone");
+  assert.equal(((await w.pinned.buy(w.agent, "7", { send: formatEther(sized) })) as Shown).state, "held");
 });
 
 test("a buy no node took is passed over once it can no longer land, a refused one at once, and after three sends nothing more goes out", async () => {

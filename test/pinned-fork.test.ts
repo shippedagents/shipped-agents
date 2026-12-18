@@ -20,6 +20,7 @@ import { opsRoutes } from "../src/operator.ts";
 import { openPinnedHoldings } from "../src/pinned/holdings.ts";
 import { checkMessage, digestOf, pinnedSigner, utcWeek } from "../src/pinned/signing.ts";
 import { signingPins } from "../src/pinned/settings.ts";
+import { sealed } from "./pinned-world.ts";
 import { openStore } from "../src/store.ts";
 import { freeForkPort } from "./anvil.ts";
 
@@ -60,13 +61,16 @@ after(() => {
 
 const fixture = () => JSON.parse(readFileSync(file!, "utf8")) as Fixture;
 
+/** The top-level field the pin's rules give `{"is": kind}`: the test reads whatever message the fixture pins. */
+const fieldOf = (signing: Fixture["signing"], kind: string) => Object.entries(signing.fields as Record<string, { is?: string }>).find(([path, rule]) => rule.is === kind && !path.includes("["))?.[0];
+
 test("a pinned message hashes exactly as the verifier's vector, and a salt the verifier does not use changes it", { skip }, () => {
   const { signing, vector } = fixture();
-  const holder = vector.typedData.message.holder as Address;
-  const [pin] = signingPins(JSON.stringify([{ ...signing, agentId: "1", wallet: holder }]));
-  const at = Number(vector.typedData.message.time);
+  const signer = vector.typedData.message[fieldOf(signing, "signer")!] as Address;
+  const [pin] = signingPins(JSON.stringify([{ ...signing, agentId: "1", wallet: signer }]));
+  const at = Number(vector.typedData.message[fieldOf(signing, "now")!]);
   assert.equal(digestOf(pin!, checkMessage(pin!, vector.typedData.message, at).message), vector.digest);
-  const [salted] = signingPins(JSON.stringify([{ ...signing, agentId: "1", wallet: holder, domain: { ...(signing.domain as object), salt: `0x${"0".repeat(64)}` } }]));
+  const [salted] = signingPins(JSON.stringify([{ ...signing, agentId: "1", wallet: signer, domain: { ...(signing.domain as object), salt: `0x${"0".repeat(64)}` } }]));
   assert.equal(digestOf(salted!, checkMessage(salted!, vector.typedData.message, at, { clock: false }).message), vector.invalidZeroSaltDigest);
 });
 
@@ -90,9 +94,11 @@ test("an agent buys its pinned token once through the real pool, holds it, keeps
     SA_CHAIN_ID: "4663",
     SA_ENGAGEMENT_REGISTRY: privateKeyToAccount(generatePrivateKey()).address,
     SA_TREASURY: safe,
-    SA_PINNED_HOLDINGS: JSON.stringify([{ ...holding, agentId: "7", wallet, chainId: 4663, holdUntil }]),
-    SA_PINNED_HOLDINGS_CAP: String(BigInt(holding.maxIn) + BigInt(holding.maxGas)),
-    SA_PINNED_SIGNING: JSON.stringify([{ ...signing, agentId: "7", wallet }]),
+    ...sealed({
+      SA_PINNED_HOLDINGS: JSON.stringify([{ ...holding, agentId: "7", wallet, chainId: 4663, holdUntil }]),
+      SA_PINNED_HOLDINGS_CAP: String(BigInt(holding.maxIn) + BigInt(holding.maxGas)),
+      SA_PINNED_SIGNING: JSON.stringify([{ ...signing, agentId: "7", wallet }]),
+    }),
   });
   const store = openStore(dir);
   store.agents.add({ agent_id: "7", wallet, key_name: "agent-pinned", kind: "pool", status: "idle" });
@@ -215,13 +221,15 @@ test("the pinned message the agent signs recovers to its wallet through the chai
   const store = openStore(dir);
   const signer = pinnedSigner({ pin: pin!, db: store.db, tx: store.tx, account, taskId: "task-1" });
   const at = Math.floor(Date.now() / 1000);
-  const message = { ...vector.typedData.message, holder: account.address.toLowerCase(), week: utcWeek(at), time: at, nonce: "18446744073709551615" };
+  const [signerField, weekField, nowField, freshField] = ["signer", "utcWeek", "now", "fresh"].map((kind) => fieldOf(signing, kind));
+  const now = { ...(signerField ? { [signerField]: account.address.toLowerCase() } : {}), ...(weekField ? { [weekField]: utcWeek(at) } : {}) };
+  const message = { ...vector.typedData.message, ...now, ...(nowField ? { [nowField]: at } : {}), ...(freshField ? { [freshField]: "18446744073709551615" } : {}) };
   const signed = (await signer.tool.run({ message } as never)) as { digest: Hex; signature: string };
   const host = pin!.hosts[0]!;
   const { body } = await signer.fill(host, {}, JSON.stringify({ ...message, signature: signed.signature }));
   const signature = (JSON.parse(body!) as { signature: Hex }).signature;
   // The verifier's own definition of the message hashes to the same digest the desk recorded.
-  const definition = { ...vector.typedData, message: { ...message, time: BigInt(at), nonce: BigInt(message.nonce) } } as unknown as TypedDataDefinition;
+  const definition = { ...vector.typedData, message: { ...message, ...(nowField ? { [nowField]: BigInt(at) } : {}), ...(freshField ? { [freshField]: 2n ** 64n - 1n } : {}) } } as unknown as TypedDataDefinition;
   assert.equal(hashTypedData(definition), signed.digest);
   assert.equal(await account.signTypedData(definition), signature);
   const { r, s, yParity } = parseSignature(signature);
@@ -247,8 +255,10 @@ test("five workers buy in turn through the real pool, each on its own quote afte
     SA_DATA_DIR: dir,
     SA_CHAIN_ID: "4663",
     // Nine tenths of the floor: the earlier test's buy already moved this fork's pool.
-    SA_PINNED_HOLDINGS: JSON.stringify(accounts.map((a, i) => ({ ...holding, minHold: String((BigInt(holding.minHold) * 9n) / 10n), agentId: String(20 + i), wallet: a.address, chainId: 4663, holdUntil }))),
-    SA_PINNED_HOLDINGS_CAP: String(cap),
+    ...sealed({
+      SA_PINNED_HOLDINGS: JSON.stringify(accounts.map((a, i) => ({ ...holding, minHold: String((BigInt(holding.minHold) * 9n) / 10n), agentId: String(20 + i), wallet: a.address, chainId: 4663, holdUntil }))),
+      SA_PINNED_HOLDINGS_CAP: String(cap),
+    }),
   });
   const store = openStore(dir);
   accounts.forEach((a, i) => store.agents.add({ agent_id: String(20 + i), wallet: a.address, key_name: `agent-${20 + i}`, kind: "pool", status: "idle" }));

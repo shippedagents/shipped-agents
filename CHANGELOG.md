@@ -18,7 +18,7 @@ All notable changes to this project are recorded here. The format follows
   within every cap while the wallet keeps the gas for its work; its gas price is never raised; one pinned buy of the desk
   runs at a time; and every buy is recorded before it is signed, so one that landed or may still land is never sent
   again, and none is topped up. Nothing sells, approves or moves the token. While an agent is pinned its wallet is not
-  rotated, it is not retired (409 `holding`) and it works only for its payers; sweeps and funding leave the token alone;
+  rotated and it is not retired (409 `holding`); it takes other work as before; sweeps and funding leave the token alone;
   a balance under what it bought raises `holding_short`; and `ops status` says what each agent holds and until when.
   `ops holding done` marks a holding done once its time has passed on the desk's clock and the chain's.
   `SA_PINNED_SIGNING` names, for each agent, one EIP-712 message, with its exact domain, type string, a rule for every
@@ -27,9 +27,12 @@ All notable changes to this project are recorded here. The format follows
   `signs`, which the client checks. In such a private job of one part, the agent has `sign_pinned_message` in place of
   `sign_typed_data`: it gives the message's fields, the desk checks each and records the digest, and the signature is
   filled in only on the way to a pinned host and taken out of every answer the task gets. The model, the task's record,
-  the report and the log never hold it; `ops signed` lists the digests. A domain listed in `SA_SIGN_DOMAINS` as well is
-  refused. `SA_INVITED_SINGLE_JOBS=1` lets a wallet on the invite list hire a private job of one part below
-  `SA_HIRE_MIN`; every other hire meets it.
+  the report and the log never hold it; `ops signed` lists the digests. Such a job runs with no MCP server. A domain
+  listed in `SA_SIGN_DOMAINS` as well is refused. `SA_INVITED_SINGLE_JOBS=1` lets a wallet on the invite list hire a
+  private job of one part below `SA_HIRE_MIN`, and `/v1/config` shows it as `hire.invited`; every other hire meets it.
+  The four settings travel sealed in the encrypted variable `SA_PINNED`, and the release measures only their hash,
+  `SA_PINNED_SHA256`: the desk does not start on sealed settings that do not match it, and the public compose names
+  none of them.
 - A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
   many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
   quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one

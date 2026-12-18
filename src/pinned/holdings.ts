@@ -11,7 +11,7 @@ import { poolGasFloor } from "../funding.ts";
 import { spending } from "../gas.ts";
 import type { Logger } from "../log.ts";
 import type { Store } from "../store.ts";
-import type { HoldingPin, PoolKey } from "./settings.ts";
+import { BUY_ATTEMPTS, type HoldingPin, type PoolKey } from "./settings.ts";
 
 /**
  * Pinned holdings: an agent named in SA_PINNED_HOLDINGS buys its one token once, with ETH from its own wallet, through
@@ -62,13 +62,25 @@ export interface Attempt extends StepTx {
   gasPrice: string;
   block: string;
   deadline: number;
+  /** Mined and reverted, as chain readers on two hosts agree: set with `settled`. */
   reverted?: true;
-  /** No node has it and its nonce moved on or was never taken: it cannot land. */
+  /** No reader has it and its nonce moved on or was never taken: it cannot land. */
   lost?: true;
+  /**
+   * What chain readers on two hosts agree on: it reverted, so only its gas was spent, or it is gone, known to neither
+   * and its nonce taken by another transaction. Until then the desk-wide cap counts it in full.
+   */
+  settled?: "reverted" | "gone";
 }
 
+/** What an attempt counts toward the desk-wide cap: in full until two readers settle it. */
+const costOf = (a: Attempt) => (a.settled === "gone" ? 0n : BigInt(a.gas) * BigInt(a.gasPrice) + (a.settled === "reverted" ? 0n : BigInt(a.wei)));
+
+/** What every attempt that reached a signature has spent or may still spend, together. */
+export const spentOf = (attempts: readonly Attempt[]) => attempts.reduce((sum, a) => (a.hash ? sum + costOf(a) : sum), 0n);
+
 /** Sends that went out and did not hold the token: a buy that reverted or was refused may be tried again, up to this many. */
-export const MAX_ATTEMPTS = 3;
+export const MAX_ATTEMPTS = BUY_ATTEMPTS;
 /** How long after the block it was quoted at the router still takes the buy. */
 export const DEADLINE = 300;
 /** How far a reader's newest block may be from the desk's clock before it counts as behind. */
@@ -255,16 +267,23 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     return (await chains.reads.getBlockNumber({ cacheTime: 0 })) > found.blockNumber ? found : null;
   }
 
+  /** Where a sent buy stands on every reader: one that any of them still holds, or whose nonce any has not passed, may land. */
   const standingOf = (wallet: Address) => async (hash: Hash, nonce?: number): Promise<"held" | "passed" | "free"> => {
-    const [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address: wallet, blockTag: "latest" }), chains.reads.getTransactionCount({ address: wallet, blockTag: "pending" })]);
-    const known = await chains.reads.getTransaction({ hash }).then(() => true, (error: unknown) => {
-      if (error instanceof TransactionNotFoundError) return false;
-      throw error;
-    });
-    if (known) return "held";
+    const views = await Promise.all([chains.reads, ...readers()].map(async (reads) => {
+      const [mined, pending, known] = await Promise.all([
+        reads.getTransactionCount({ address: wallet, blockTag: "latest" }),
+        reads.getTransactionCount({ address: wallet, blockTag: "pending" }),
+        reads.getTransaction({ hash }).then(() => true, (error: unknown) => {
+          if (error instanceof TransactionNotFoundError) return false;
+          throw error;
+        }),
+      ]);
+      return { mined, pending, known };
+    }));
+    if (views.some((v) => v.known)) return "held";
     if (nonce === undefined) return "free";
-    if (mined > nonce) return "passed";
-    return pending <= nonce ? "free" : "held";
+    if (views.every((v) => v.mined > nonce)) return "passed";
+    return views.every((v) => v.pending <= nonce) ? "free" : "held";
   };
 
   /**
@@ -293,7 +312,47 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
 
   /** What every pinned buy of the desk has spent or may still spend: the ETH in and the gas of each that went out. */
   function spentAll() {
-    return rows().flatMap((r) => attemptsOf(r)).reduce((sum, a) => (!a.hash || a.refused ? sum : sum + BigInt(a.gas) * BigInt(a.gasPrice) + (a.reverted ? 0n : BigInt(a.wei))), 0n);
+    return spentOf(rows().flatMap((r) => attemptsOf(r)));
+  }
+
+  /** What two chain readers on different hosts agree on, or null when fewer than two answer alike. */
+  async function twoAgree<T>(read: (reads: PublicClient) => Promise<T>): Promise<T | null> {
+    const answers = (await Promise.allSettled(readers().map(read))).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    return answers.length >= 2 && answers.every((a) => json(a) === json(answers[0])) ? answers[0]! : null;
+  }
+
+  /** Whether two readers agree the transaction was mined and reverted, in the same block. */
+  const revertedOnTwo = async (hash: Hash) => (await twoAgree(async (reads) => {
+    const r = await reads.getTransactionReceipt({ hash });
+    return { status: r.status, block: r.blockHash };
+  }))?.status === "reverted";
+
+  /** Whether two readers agree the attempt is gone: neither knows it, and another transaction took its nonce. */
+  const goneOnTwo = async (wallet: Address, attempt: Attempt) => attempt.nonce !== undefined && (await twoAgree(async (reads) => {
+    const [known, mined] = await Promise.all([
+      reads.getTransaction({ hash: attempt.hash! }).then(() => true, (error: unknown) => {
+        if (error instanceof TransactionNotFoundError) return false;
+        throw error;
+      }),
+      reads.getTransactionCount({ address: wallet, blockTag: "latest" }),
+    ]);
+    return { known, passed: mined > attempt.nonce! };
+  }).then((agreed) => agreed?.known === false && agreed.passed));
+
+  /** Settles, on two readers, every failed attempt of the desk's that still counts in full. */
+  async function settleAll() {
+    for (const row of rows()) {
+      const attempts = attemptsOf(row);
+      let changed = false;
+      for (const a of attempts) {
+        if (!a.hash || a.settled || !(a.reverted || a.refused || a.lost)) continue;
+        if (a.reverted ? await revertedOnTwo(a.hash) : await goneOnTwo(row.wallet as Address, a)) {
+          a.settled = a.reverted ? "reverted" : "gone";
+          changed = true;
+        }
+      }
+      if (changed) store.db.prepare("update pinned_holdings set attempts = ? where agent_id = ? and attempts = ?").run(JSON.stringify(attempts), row.agent_id, row.attempts);
+    }
   }
 
   /** The newest block a pinned buy of the desk landed in: a quote from before it does not price the pool as it is. */
@@ -375,6 +434,8 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     if (busy !== null) throw new DeskError(409, "busy", `A pinned buy for agent ${busy} is under way. Wait for it, then run the dry run again.`);
     busy = agentId;
     try {
+      // Settled first, so the attempts read below carry what two readers agree on.
+      await settleAll();
       const row = rowOf(agentId);
       if (row?.state === "held" || row?.state === "done") return { ...view(agentId), sent: false as const, note: row.state === "held" ? "The holding is bought. Nothing more is bought." : "The holding is done. Nothing more is bought." };
       const attempts = attemptsOf(row);
@@ -384,7 +445,12 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
         const receipt = await receiptOf(attempt.hash);
         if (receipt?.status === "success") return finish(pin, attempt, receipt);
         if (receipt?.status === "reverted") {
-          attempt.reverted = true;
+          // One reader's word is not enough to send another buy.
+          if (!(await revertedOnTwo(attempt.hash))) {
+            if (send !== undefined) throw new DeskError(409, "buy_pending", `The chain readers do not yet agree that the buy ${attempt.hash} reverted, so no other is sent. Run ops holding buy ${agentId} again to read where it stands.`);
+            return { ...view(agentId), sent: false as const, pending: attempt.hash, note: "The chain readers do not yet agree this buy reverted. Run this again to read where it stands; no other is sent until they do." };
+          }
+          Object.assign(attempt, { reverted: true, settled: "reverted" });
           persist();
           continue;
         }
@@ -451,8 +517,8 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
       try {
         receipt = await confirm(chains.reads, hash, { timeout: receiptWait, stuckAfter: receiptWait * 2 });
       } catch (error) {
-        if (error instanceof SendError && error.code === "reverted") {
-          attempt.reverted = true;
+        if (error instanceof SendError && error.code === "reverted" && (await revertedOnTwo(hash))) {
+          Object.assign(attempt, { reverted: true, settled: "reverted" });
           persist();
           throw new DeskError(502, "buy_reverted", `The buy ${hash} was mined and reverted: only its gas was spent. Run the dry run again before another.`);
         }

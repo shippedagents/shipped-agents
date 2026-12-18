@@ -20,7 +20,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
-import { DEFAULT_LIMITS } from "../src/config.ts";
+import { DEFAULT_LIMITS, SEALED_SETTINGS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
 import { createJobsServer, DRY_RUN, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED, SHUTTING_DOWN } from "../src/limits.ts";
@@ -173,6 +173,7 @@ function kindOf(s: Setting): string {
   if (s.name === "SA_FORK_TEST") return "Tooling";
   if (s.name === "SA_DEV" || s.name.startsWith("SA_SHELL")) return "Development only";
   if (isSecretSetting(s.name)) return "Desk, secret";
+  if ((SEALED_SETTINGS as readonly string[]).includes(s.name)) return "Desk, sealed";
   return "Desk, measured";
 }
 

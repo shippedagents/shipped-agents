@@ -172,14 +172,12 @@ export interface DeskDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck };
   /** Whether a wallet is on the invite list (src/invites.ts), whether or not the desk is invite only. */
   listed?: (wallet: string) => boolean;
-  /** Pinned holdings (src/pinned/holdings.ts): an agent that holds, or is pinned to, a token its payers commissioned. */
-  pinned?: { holds: (agentId: string) => string | null };
 }
 
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, pinned }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -296,7 +294,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const price = request.product === "job" ? priceOf(request, config, singleJob(request)) : null;
     const blocked: (number | null)[] = [];
     const available = (row: AgentRow) => {
-      if (!freeFor(row, request.product, pool.ready) || !worksFor(row, request.client)) return false;
+      if (!freeFor(row, request.product, pool.ready)) return false;
       if (price === null) return true;
       const retryAt = jobBlocked(row, price);
       if (retryAt === undefined) return true;
@@ -585,10 +583,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     refuseWallet(client, "client", route);
     if (!renewal(row)) invited(client);
     admit(client);
-    // A quote made before its agent was pinned, or before its client left the invite list, is not taken after.
-    const agentRow = store.agents.get(row.agent_id);
-    if (agentRow && !worksFor(agentRow, client)) throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
-    if (config.invitedSingleJobs && row.product === "job" && config.hire && BigInt(row.price) < config.hire.min && !listed(client)) throw new DeskError(400, "below_hire_minimum", `A job hire on this desk is at least ${usdg(config.hire.min)}. This quote is under it. Nothing was recorded or charged. Ask for a new quote.`);
+    // A job under the hire minimum is taken only while the invited route is on and its client is still on the list.
+    if (row.product === "job" && config.hire && BigInt(row.price) < config.hire.min && !(config.invitedSingleJobs && listed(client))) throw new DeskError(400, "below_hire_minimum", `A job hire on this desk is at least ${usdg(config.hire.min)}. This quote is under it. Nothing was recorded or charged. Ask for a new quote.`);
     stillOffered(termsOfRow(row));
     // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
     const unsent = inputsUnsent(row.id, route);
@@ -745,7 +741,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const noneOf = (of: number) => (of === 0 ? "No agent on this desk" : of === 1 ? "This desk's one agent" : `None of this desk's ${of} agents`);
 
   /** The agents that take jobs: free for one by kind and runtime, whatever they hold now. */
-  const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready) && !pinned?.holds(row.agent_id));
+  const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
 
   /**
    * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds
@@ -776,13 +772,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   // The least a job on this desk pays: an agent that cannot take it is not ready for a job, as /v1/capacity counts it.
   const leastJob = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
   function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
-    return pool.ready(row) && !pinned?.holds(row.agent_id) && (product !== "job" || jobBlocked(row, leastJob) === undefined);
-  }
-
-  /** Whether the agent works for `client`: one that holds, or is pinned to, a commissioned token works for its payers alone. */
-  function worksFor(row: AgentRow, client: Address) {
-    if (!pinned?.holds(row.agent_id)) return true;
-    return config.pinnedSigning.some((pin) => pin.agentId === row.agent_id && pin.payers.some((payer) => isAddressEqual(payer, client)));
+    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob) === undefined);
   }
 
   /** An invited wallet's private job of one part, which SA_INVITED_SINGLE_JOBS lets it hire below the hire minimum. */

@@ -1,4 +1,5 @@
 import { getAddress, zeroAddress, type Address } from "viem";
+import { sealedHash } from "../src/config.ts";
 import { poolIdOf, type PoolKey } from "../src/pinned/settings.ts";
 
 /** A pinned holding and a pinned message in the settings' own shape, on made-up addresses. */
@@ -24,15 +25,15 @@ export const holding = (changes: Record<string, unknown> = {}) => ({
   ...changes,
 });
 
-export const TYPE = "Batch(address holder,string week,Line[] lines,uint64 time,uint64 nonce)Line(uint32 item,string label,string side,uint16 bps)";
+export const TYPE = "Ballot(address voter,string round,Choice[] choices,uint64 time,uint64 nonce)Choice(uint32 item,string label,string note,uint16 weight)";
 export const FIELDS = {
-  holder: { is: "signer" },
-  week: { is: "utcWeek" },
-  lines: { items: [1, 20] },
-  "lines[].item": { range: ["0", "4294967295"], distinct: true },
-  "lines[].label": { length: [1, 400] },
-  "lines[].side": { length: [1, 200] },
-  "lines[].bps": { range: ["100", "9900"] },
+  voter: { is: "signer" },
+  round: { is: "utcWeek" },
+  choices: { items: [1, 20] },
+  "choices[].item": { range: ["0", "4294967295"], distinct: true },
+  "choices[].label": { length: [1, 400] },
+  "choices[].note": { length: [1, 200] },
+  "choices[].weight": { range: ["1", "10000"] },
   time: { is: "now", within: 300 },
   nonce: { is: "fresh" },
 };
@@ -40,7 +41,7 @@ export const signing = (changes: Record<string, unknown> = {}) => ({
   agentId: "7",
   wallet: WALLET,
   payers: [PAYER],
-  domain: { name: "Example Weekly Record", version: "1" },
+  domain: { name: "Example Ballot", version: "1" },
   type: TYPE,
   fields: FIELDS,
   perWeek: 1,
@@ -48,3 +49,9 @@ export const signing = (changes: Record<string, unknown> = {}) => ({
   ...changes,
 });
 
+
+/** The pinned settings as a release sends them: sealed in SA_PINNED, with only its hash measured. */
+export const sealed = (settings: Record<string, string>) => {
+  const value = JSON.stringify(settings);
+  return { SA_PINNED: value, SA_PINNED_SHA256: sealedHash(value) };
+};

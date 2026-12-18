@@ -1108,29 +1108,44 @@ Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the req
 
 A commission can tie an agent's own wallet to a token it holds and to one message it signs. Each is off unless its
 setting is present, and each names agents and their wallets exactly, so a release fixes everything it can do.
-[Configuration](../reference/configuration.md#pinned-holdings-and-messages) gives both settings' shape.
+[Configuration](../reference/configuration.md#pinned-holdings-and-messages) gives the settings' shape.
+
+The four pinned settings (`SA_PINNED_HOLDINGS`, `SA_PINNED_HOLDINGS_CAP`, `SA_PINNED_SIGNING` and
+`SA_INVITED_SINGLE_JOBS`) name a commission's token, pool, payers and hosts, and every agent's evidence serves the
+measured compose. So they travel sealed: one JSON file holds all four, each as a string, and goes to the CVM as the
+encrypted variable `SA_PINNED`. The release file names only the file's sha256:
+
+```sh
+shasum -a 256 pinned.json   # SA_PINNED_SHA256 in the release file; the file itself is SA_PINNED
+```
+
+The hash covers the file's exact bytes, so write it once and send it as it is. The desk does not start when `SA_PINNED`
+does not hash to `SA_PINNED_SHA256`, or when the hash is set and `SA_PINNED` did not arrive. Anyone given the file can
+hash it and compare it with the measured value, and the public compose, `/v1/config` and the status page name none of
+it. A development desk may set the four on their own.
 
 ### Hold a pinned token
 
 `SA_PINNED_HOLDINGS` names, for each agent, a token, the pool of ETH and that token it is bought from, the most ETH the
 buy spends, the least the wallet holds of the token once bought (`minHold`), the most the buy's gas may cost, the
 slippage (at most 1%), and the time until which the agent holds it. `SA_PINNED_HOLDINGS_CAP` is the most every pinned
-buy of the desk may spend together, gas and failed buys included. The agent never buys by itself. The operator runs
-the buy, once. Without `--send` it is a dry run, sized to the least ETH that takes the wallet to its floor:
+buy of the desk may spend together, gas and failed buys included, so set it above the entries' `maxIn` by the gas of a
+few failed buys. The agent never buys by itself. The operator runs the buy, once. Without `--send` it is a dry run,
+sized to the least ETH that takes the wallet to its floor:
 
 ```sh
-npm run cli -- ops holding buy 27020
+npm run cli -- ops holding buy 1234
 ```
 
 ```json
 {
-  "agentId": "27020",
+  "agentId": "1234",
   "state": "pinned",
-  "holdUntilAt": "2027-01-04T00:00:00Z",
-  "block": "141452395",
-  "balance": "0.0512",
-  "maxIn": "0.0586",
-  "amountIn": "0.05087",
+  "holdUntilAt": "2027-03-01T00:00:00Z",
+  "block": "12345678",
+  "balance": "0.045",
+  "maxIn": "0.05",
+  "amountIn": "0.04213",
   "sized": true,
   "short": "0",
   "keep": "0.000108",
@@ -1138,12 +1153,12 @@ npm run cli -- ops holding buy 27020
   "gasPrice": "21875000",
   "gasCost": "0.000008093925",
   "maxGas": "0.00002",
-  "quote": "6225457.9",
-  "minOut": "6163825.9",
-  "minHold": "6163587",
+  "quote": "1012.6",
+  "minOut": "1002.47",
+  "minHold": "1000",
   "slippageBps": 99,
   "spentAll": "0",
-  "capAll": "0.2931",
+  "capAll": "0.12",
   "ready": true,
   "why": null,
   "tx": null
@@ -1161,7 +1176,7 @@ take under the floor, the desk-wide cap, or another transaction of the wallet's 
 To buy, pass the amount of ETH to spend, usually the one the dry run printed:
 
 ```sh
-npm run cli -- ops holding buy 27020 --send 0.05087
+npm run cli -- ops holding buy 1234 --send 0.04213
 ```
 
 The desk quotes again for exactly that amount and sends only if the take after slippage still reaches the floor, the
@@ -1171,16 +1186,17 @@ read after the last pinned buy landed, and none while another agent's buy has no
 before it signs it, sends it at a fixed gas price, and records the token its receipt shows. Asked again, it never sends
 a second buy and never tops one up: one that landed answers with the holding, and one that may still land answers 409
 `buy_pending` until its outcome is known. The desk never raises its gas price, so a buy is found under the one hash it
-signed. A buy that reverted spent only its gas, and the dry run may be run again; after three sends that did not take
-the token, nothing more goes out (409 `buy_attempts`). A send that may have reached a node counts in full toward
-`capAll` until it lands or cannot. A wallet that already holds a buy's worth of the token with no buy recorded is
-refused, so a restore from an older backup never buys twice.
+signed. A buy that reverted spent only its gas, and the dry run may be run again once chain readers on two hosts show
+the same reverted receipt; after three sends that did not take the token, nothing more goes out (409 `buy_attempts`).
+Every send counts in full toward `capAll` until two readers agree on what it cost: only its gas when it reverted,
+nothing when neither knows it and the wallet's nonce has moved past it. A wallet that already holds a buy's worth of
+the token with no buy recorded is refused, so a restore from an older backup never buys twice.
 
 While an agent is pinned, from the release that names it until its holding is done:
 
 - its wallet is not rotated and the agent is not retired (409 `holding`);
-- it works only for the payers `SA_PINNED_SIGNING` names for it: a quote from anyone else that names it is refused
-  (`agent_unavailable`), one that names no agent goes to another, and the public roster does not show it as free;
+- it takes every client's work as before; only its payers' private jobs carry the pinned message and the pinned skill's
+  hosts;
 - nothing sells, approves or moves the token: a sweep moves USDG above the floors, a funding batch tops up ETH and USDG,
   and neither counts the token;
 - the caps name no ETH on the desk's chain, so the ETH waiting for the buy cannot be paid away;
@@ -1191,13 +1207,13 @@ While an agent is pinned, from the release that names it until its holding is do
 every buy it sent:
 
 ```text
-Agent 27020 holds 1000000 of 0x7b9d3c1e0a5f4d2b8c6e9a1f3d5b7c9e1a3f5d7b until 2027-01-04T00:00:00Z, bought in 0x3c51…9e0d.
+Agent 1234 holds 1002.47 of 0x7b9d3c1e0a5f4d2b8c6e9a1f3d5b7c9e1a3f5d7b until 2027-03-01T00:00:00Z, bought in 0x3c51…9e0d.
 ```
 
 Once the time has passed on the desk's clock and on the chain's, mark the holding done:
 
 ```sh
-npm run cli -- ops holding done 27020 The commission ended.
+npm run cli -- ops holding done 1234 The commission ended.
 ```
 
 Nothing is sold or moved. The agent's wallet can be rotated and the agent retired again. A pin that never bought can be
@@ -1214,15 +1230,16 @@ A job a payer quotes from the pinned agent carries `signs` in its private terms:
 message's EIP-712 domain separator and type hash, and the weekly limit. The client reads them before it signs and can
 recompute both hashes. A job gets the message only when it is private (`visibility` `parties`), of one part, hired and
 funded by a named payer, worked by the pinned agent on the pinned wallet, and its signed terms carry exactly that
-`signs`. Its agent then has `sign_pinned_message` in place of `sign_typed_data`. A revision on the job may sign again
-within the weekly limit; nothing is bought. The model gives the message's fields alone. The desk builds the domain and the types, checks every
-field, and records the digest. One field outside its rule refuses the whole message:
+`signs`. Its agent then has `sign_pinned_message` in place of `sign_typed_data`, and no MCP server: their answers reach
+the model before the desk reads them. A revision on the job may sign again within the weekly limit; nothing is bought.
+The model gives the message's fields alone. The desk builds the domain and the types, checks every field, and records
+the digest. One field outside its rule refuses the whole message:
 
 | Rule | The field holds |
 | --- | --- |
 | `{"is":"signer"}` | An address: the signing wallet itself. |
 | `{"oneOf":[…]}` | An address from the list. |
-| `{"range":["100","9900"]}` | A whole number in the range. With `"distinct": true` inside a list, every item's is different. |
+| `{"range":["1","10000"]}` | A whole number in the range. With `"distinct": true` inside a list, every item's is different. |
 | `{"length":[1,400]}` | Text of that many characters. `"distinct"` applies as for a range. |
 | `{"is":"utcWeek"}` | The Monday that starts the current UTC week, as `YYYY-MM-DD`. |
 | `{"is":"now","within":300}` | The current unix time, within that many seconds of the desk's clock. |
@@ -1233,10 +1250,10 @@ field, and records the digest. One field outside its rule refuses the whole mess
 The wallet signs at most `perWeek` such messages in a UTC week, across all its jobs. The same message again gives the
 same digest; any other is refused with `weekly_limit` until the week ends, so a timeout never leads to a second
 signature. The model never sees the signature. Its answer has a placeholder, `{{signature:<digest>}}`, which the agent
-puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it, whole or in
-parts, out of every answer the task gets. A placeholder for another host, in a header, or for a digest the task did not sign is refused before anything
-is sent. The signature is never in the task's record, its report or the log. The digest is, and `ops signed` lists every
-digest with its task and week.
+puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it out of every
+answer the task gets: whole or as r and s, in hex, base64 or decimal. A placeholder for another host, in a header, or
+for a digest the task did not sign is refused before anything is sent. The signature is never in the task's record,
+its report or the log. The digest is, and `ops signed` lists every digest with its task and week.
 
 The domain names `chainId` and `verifyingContract` only when the verifier hashes them: a field it leaves out changes the
 digest. A message that authorizes tokens or a Safe, such as a permit, a transfer authorization or an order, is refused.
@@ -1246,9 +1263,10 @@ digest. A message that authorizes tokens or a Safe, such as a permit, a transfer
 `SA_INVITED_SINGLE_JOBS=1`, with `SA_HIRE_MIN` set, lets a wallet on the invite list (`ops invite`) hire a private job
 of one part at any job price, from `SA_PRICE_JOB_MIN` up, without meeting the hire minimum. The client may name the
 agent in its quote with `agent`. Every other wallet, a public hire and a hire in parts still meet `SA_HIRE_MIN`, and
-`/v1/config` publishes the desk's prices as they are. On a desk that is invite only every client is on the list, so
-every private hire of one part may come under the minimum. A quote taken below it is accepted only while its wallet is
-still on the list.
+`/v1/config` publishes the desk's prices as they are, with `hire.invited` so a client knows such a quote can come
+under the minimum. On a desk that is invite only every client is on the list, so every private hire of one part may
+come under the minimum. A quote under the minimum is accepted only while the setting is on and its wallet is still on
+the list.
 
 ## Tasks
 
@@ -2237,6 +2255,7 @@ development mode only.
 | `SA_TASK_MODEL_SHARE_BPS of … leaves a job part of … under the … a task needs for one model request of work and two to deliver after it …` | The settings bound the model spend of the smallest job part the desk takes below what one request of work and the two that deliver after it can cost | Raise the setting the message names, or lower `SA_MAX_TOKENS_PER_TURN` |
 | `SA_TASK_MODEL_CAP is under the … a task needs for one model request of work and two to deliver after it …` | The most a task's model use may cost is below what one request of work and the two that deliver after it can cost | Raise `SA_TASK_MODEL_CAP`, or lower `SA_MAX_TOKENS_PER_TURN` |
 | `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
+| `SA_PINNED does not hash to SA_PINNED_SHA256. …`, `SA_PINNED_SHA256 is set and SA_PINNED, the sealed settings it measures, did not arrive. …` | The encrypted pinned settings differ from the file whose hash the release measured, or were not passed | Pass the exact file the hash was taken from as `SA_PINNED` ([Pinned holdings and messages](#pinned-holdings-and-messages)) |
 | `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
 | `SA_PUBLIC_URL is the desk's address alone, …` | The address carries a user name, a query or a fragment. Every signed message names the desk by this address, so it has one spelling | Set it to the origin, with a path only where a gateway serves the desk under one |
 | `<token> on <chain> does not sign under the … domain.` | The token the chain registry pins answers with another signing domain | Point the chain's RPC at the right chain, or correct the token's domain in `SA_CHAINS` |
