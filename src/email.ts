@@ -165,10 +165,13 @@ export interface MailProvider {
 export class ProviderError extends Error {
   readonly status: number | null;
   readonly certain: boolean;
-  constructor(message: string, status: number | null, certain: boolean) {
+  /** For a 429: how long the provider asked to wait, in seconds, when it said. */
+  readonly retryAfter: number | null;
+  constructor(message: string, status: number | null, certain: boolean, retryAfter: number | null = null) {
     super(message);
     this.status = status;
     this.certain = certain;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -214,7 +217,11 @@ async function json<T>(net: GuardOptions, url: string, init: RequestInit): Promi
     throw new ProviderError(`The mail provider could not be reached (${(error as Error).message.slice(0, 160)}).`, null, false);
   }
   const { response, body } = answer;
-  if (!response.ok) throw new ProviderError(`The mail provider answered ${response.status}.`, response.status, response.status < 500 && response.status !== 408);
+  if (!response.ok) {
+    const header = response.headers.get("retry-after");
+    const wait = header === null ? Number.NaN : Number(header);
+    throw new ProviderError(`The mail provider answered ${response.status}.`, response.status, response.status < 500 && response.status !== 408, response.status === 429 && Number.isFinite(wait) && wait >= 0 ? Math.ceil(wait) : null);
+  }
   if (body === null) throw new ProviderError("The mail provider's answer was too large.", response.status, false);
   try {
     return JSON.parse(Buffer.from(body).toString("utf8")) as T;

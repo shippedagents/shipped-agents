@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createMail, emailSettings, htmlOf, htmlToText, mailgunProvider, MailError, resendProvider, UNTRUSTED, verifySvix, wakeBrief, withMail, type MailProvider, type Wake } from "../src/email.ts";
+import { createMail, emailSettings, htmlOf, htmlToText, mailgunProvider, MailError, ProviderError, resendProvider, UNTRUSTED, verifySvix, wakeBrief, withMail, type MailProvider, type OutgoingMail, type Wake } from "../src/email.ts";
 import type { Holding } from "../src/runs.ts";
 import { sealer } from "../src/seal.ts";
 import { inboxAddress } from "../src/seats.ts";
@@ -495,4 +495,13 @@ test("mail tools reach seat tasks through the skill set, and mail off changes no
   const off = createMail({ db: new DatabaseSync(join(dir, "m.sqlite")), sealer: sealer(randomBytes(32)), provider: null, settings: { ...emailSettings({}), domain: DOMAIN }, holder: () => C1 });
   assert.equal(withMail(source, off), source);
   await assert.rejects(off.receive("{}", new Headers()), (e: unknown) => e instanceof MailError && e.status === 404);
+});
+
+test("a provider's 429 says how long it asked to wait, and nothing when it named no wait", async () => {
+  const mail: OutgoingMail = { from: "no-reply@mail.agents.test", fromName: "Shipped Agents", to: ["ana@example.com"], cc: [], subject: "s", text: "t", html: "<p>t</p>", messageId: "<m@mail.agents.test>", inReplyTo: null, references: [], listUnsubscribe: "<https://desk.test/notices/stop/x>", oneClick: true, idempotencyKey: "k" };
+  for (const [headers, wait] of [[{ "retry-after": "30" }, 30], [{}, null]] as const) {
+    const net = { resolve: publicHosts, transport: async () => new Response("{}", { status: 429, headers }) };
+    const provider = resendProvider({ apiKey: "re_test_key_123", secret: SECRET, net, base: "https://api.resend.test" });
+    await assert.rejects(provider.send(mail), (e: unknown) => e instanceof ProviderError && e.status === 429 && e.retryAfter === wait);
+  }
 });

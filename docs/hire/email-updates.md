@@ -30,12 +30,15 @@ for your wallet as it always does.
 ## What the desk keeps
 
 The address is sealed apart from the quote, and is never in the terms, the report, the hire's evidence or any answer.
-It is deleted once its one email is sent, or three days after the hire ends if none was. A quote that is never paid
-keeps it until an hour after the quote expires. The emails come from a no-reply address on the desk's mail domain.
+It is deleted once its one email is sent, or three days after the hire ends if none was due. An email that is due but
+waiting for room keeps it up to 14 days after the hire ends. A quote that is never paid keeps it until an hour after
+the quote expires. The emails come from a no-reply address on the desk's mail domain.
 
 The desk's backups hold the sealed addresses of the requests open when each was taken, until that backup rotates out.
-A desk restored from one forgets every request it held, and keeps every stop; a hire that asked for updates before
-the restore gets none. A desk that turns updates off forgets every request too.
+A desk restored from one forgets every request it held; a hire that asked for updates before the restore gets none.
+It keeps the stops made before the backup was taken. A stop made after it is lost with the rest of what came after:
+that address can get a link to confirm again, if someone names it on a new hire they pay for, and nothing more unless
+the link is used. A desk that turns updates off forgets every request too.
 
 Asking for updates answers the same for every address. The quote never says whether an address was seen before,
 stopped updates, or got too many links that day.
@@ -52,7 +55,7 @@ an unsubscribe button use the same link. Once stopped, the address gets no more 
 | 10 hires paid for with updates a day, per wallet | Counted as each hire is paid for, whatever its address. A further quote that asks is refused with `notice_limit`. Ask again without an address, or the next day. |
 | 3 links to confirm a day, per address | The rest are not sent, and the quote says nothing about it. |
 | 20 updates a day, per address | The rest go the next day. |
-| The desk's daily allowance for updates, 50 by default | Updates wait until there is room. The allowance is their own: seat mail never waits for it, nor it for seat mail. |
+| The desk's daily allowance for updates, 50 by default | Updates wait until there is room. A quarter of it is kept for the emails that say a hire is done: links to confirm never use that part. The allowance is their own: seat mail never waits for it, nor it for seat mail. |
 
 ## Refusals
 
