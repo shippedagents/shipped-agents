@@ -467,6 +467,8 @@ When no key can be used, the desk:
   last turn too, and goes on from there with no turn more;
 - goes on with what needs no model: a delivery already made is finished, and a job whose time is up is given up, so its
   client is credited back. No bond is posted on a job that could not start;
+- lets hires on their client's own model key go on, since Anthropic bills those calls to the client. Only a report the
+  desk has to read waits, and such a run sends nothing more on the client's key until a desk key works again;
 - releases the hold of a brief review it could not send, so the review budget stays whole, and counts nothing for a
   board screen, draft or check it could not send;
 - raises `model_keys_out` beside `paused` and logs `desk: paused itself` at `error`;
@@ -1829,6 +1831,13 @@ the restored store before it is moved into place, so a desk restarted at any poi
 already expired. A wallet invited after the backup is not on the restored list, and has to be
 invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite
 again and who still needs a code.
+
+Clients' own model keys are never in a backup, so none is restored: a key a client replaced or removed later must not
+come back. One in a backup from an earlier release is left out, with `restore: left out the clients' model keys the
+backup held; each client stores its key again` and their number as `keys`. A hire on its client's own key then waits for
+another: a day from when the desk first missed it, or until shortly before a job's work has to end. Its client alone
+reads until when, on its signed reads of the hire, and nothing is delivered or given up before that. The client stores a key on the task page of a
+run or a job, and under **Secrets** in the seat console. Tell those clients after a restore.
 
 | Status | `error` | When |
 | --- | --- | --- |

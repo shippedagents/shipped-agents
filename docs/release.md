@@ -287,8 +287,8 @@ Six optional settings decide how a release opens and which jobs it takes:
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.
 - `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs. It bounds each job's model spend by the job's price, with
-  `SA_TASK_MODEL_CAP` as the ceiling; runs and seats keep the cap, and board jobs their own model limits. The desk does
-  not start with a value that leaves the smallest job it takes too little for one model request of work and two to
+  `SA_TASK_MODEL_CAP` as the ceiling; runs, seats and jobs on a client's own model key keep the cap, and board jobs
+  their own model limits. The desk does not start with a value that leaves the smallest job it takes too little for one model request of work and two to
   deliver after it, and does not quote a job whose brief and skills need more than its model budget.
 
   A job's model budget comes from the settings the desk runs with, not from the terms the client signed. Release a

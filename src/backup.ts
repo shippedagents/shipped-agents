@@ -16,9 +16,12 @@ import { DeskError } from "./errors.ts";
 import { expireCodes } from "./invites.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
-import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
+import { BackupError, backupBlobs, backupFrames, EpochMismatch, filesUnder, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
 
 const STAGING = ".backup-";
+/** Where clients' sealed model keys are kept (src/modelkeys.ts). */
+const MODEL_KEYS = "model-keys";
+
 const STORE = "desk.sqlite";
 // Files the desk holds only while it runs, or rewrites: write-ahead logs, locks, half-written temporaries.
 const TRANSIENT = /(\.tmp|\.lock|-wal|-shm|-journal)$/;
@@ -34,6 +37,8 @@ function linkAll(dataDir: string, staging: string, exclude: string | null): Back
     for (const entry of readdirSync(join(dataDir, at), { withFileTypes: true })) {
       const name = at ? `${at}/${entry.name}` : entry.name;
       if (TRANSIENT.test(entry.name)) continue;
+      // Clients' model keys are never in a backup: one a client replaces or removes later must not live on in it.
+      if (!at && entry.name === MODEL_KEYS) continue;
       if (!at && (entry.name === STORE || entry.name === "dev-seal.key" || entry.name === RESTORING || entry.name.startsWith(STAGING))) continue;
       if (entry.isDirectory() && resolve(dataDir, name) === kept) continue;
       const to = join(staging, name);
@@ -256,11 +261,15 @@ function dropRestoredAlerts(dataDir: string, log: Logger) {
 /**
  * Restores a backup into the data directory. The backup cannot say which invite codes were spent after it was taken,
  * so every code it held expires: at the earliest of its own expiry, the backup's time and now, since either clock may
- * run ahead of the other, and all of them when the backup names no time. That happens in the staged store before it is
- * marked complete, so a restart at any point after boots a store whose codes are already expired.
+ * run ahead of the other, and all of them when the backup names no time. Nor can it say which clients' model keys were
+ * replaced or removed since, so none of them is restored: each client stores its key again. Both happen in the staged
+ * copy before it is marked complete, so a restart at any point after boots a desk with neither.
  */
 export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger, now: () => number = () => Math.floor(Date.now() / 1000), limit?: { bytes: number; files: number }) {
   return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
+    const keys = filesUnder(join(staging, MODEL_KEYS)).length;
+    if (keys) log.info("restore: left out the clients' model keys the backup held; each client stores its key again", { keys });
+    shred(join(staging, MODEL_KEYS));
     if (!existsSync(join(staging, STORE))) return;
     const db = new DatabaseSync(join(staging, STORE));
     try {

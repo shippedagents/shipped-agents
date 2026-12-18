@@ -4,13 +4,13 @@ import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
 import { formatUnits, getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
-import { COUNCIL, usdgToUnits } from "@shippedcalls/sdk";
+import { COUNCIL, usdgToUnits, hashJson } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
-import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS } from "./signing.ts";
+import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS, taskMessage } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { bundleCost, bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
@@ -24,13 +24,15 @@ import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
-import { jobBond, messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { jobBond, messageFromJson, privateHire, publicTermsOf, termsOf as termsOfRow, type PrivateTerms } from "./quote.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
+import { keyInUse, keyProblem, keyRemovalBody, keyWait, modelKeyBody, takeKeyCheck, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
+import { keyLatest, workerSettings } from "./worker.ts";
 import type { Holdings } from "./lifecycle.ts";
 import { bundleSignatures, openapi, signatureBody } from "./openapi.ts";
 import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
@@ -152,9 +154,11 @@ export interface ApiDeps {
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
   trading?: Pick<Trading, "settings" | "skill"> | null;
+  /** Clients' own model keys and the check Anthropic answers on one. Null on a desk that runs none. */
+  modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -500,7 +504,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
-    return c.json(quoteView(desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body), readsTeams: c.req.header(TEAM_TERMS_HEADER) === TEAM_TERMS }), config), 201);
+    return c.json(quoteView(await desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body), readsTeams: c.req.header(TEAM_TERMS_HEADER) === TEAM_TERMS }), config), 201);
   });
 
   /**
@@ -575,7 +579,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const cost = Math.min(bundleCost(seats), Math.floor(config.limits.quoteIp.burst));
     const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, cost);
     if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${cost}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
-    const { bundle, quotes, team } = desk.quoteBundle(body, callerOf(c));
+    const { bundle, quotes, team } = await desk.quoteBundle(body, callerOf(c));
     return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)), team: { terms: team.terms, termsHash: team.termsHash, termsURI: team.termsURI, typedData: plain(team.typedData) } }, 201);
   });
 
@@ -754,6 +758,73 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!revisions.ask({ task_id: task.id, n, wallet, role, note: body.note, signed_at: body.at, signature: body.signature })) throw new DeskError(409, "revision_under_way", "Another note was taken for this job just now. Read the job's revisions and send again if it still needs one.");
     log.info("desk: revision asked", { task: task.id, n, by: role });
     return c.json(revisionsOf(task), 201, PRIVATE_HEADERS);
+  });
+
+  /**
+   * A job's or a run's client replaces or removes the Anthropic API key it runs on, signed by the client wallet. Taken
+   * while the hire can still make model calls: a run until it ends, a job until it is ruled on, revisions included. Asked
+   * only once the client's signature holds (`byClient`), so nobody else learns whether a hire runs on its own key.
+   */
+  const keyedTask = (task: TaskRow) => {
+    if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is set on the seat: PUT ${config.publicUrl}/v1/seats/${task.agent_id}/model-key.`);
+    const model = termsOfRow(store.quotes.get(task.quote_id)!).model;
+    if (!model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
+    if (!keyInUse(task)) throw new DeskError(409, "hire_ended", "This hire makes no more model calls, so its key is gone already.");
+    return { task, model, keys: modelKeys };
+  };
+  const byClient = async (task: TaskRow, body: { at: number; signature: string }, hash: string) => {
+    try {
+      await signedOnce.check(getAddress(task.client as Address), taskMessage(task.id, config.publicUrl, body.at, hash), body.at, body.signature);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      throw new DeskError(error.status, error.code, error.code === "bad_signature" ? `The signature is not the client's over this request. Sign the lines "Shipped Agents task ${task.id}", "Desk ${config.publicUrl}", the unix time and the request's content hash with ${getAddress(task.client as Address)} (personal_sign).` : error.message);
+    }
+  };
+
+  /**
+   * The key a job or a run on the client's own key runs on, as its client alone reads it with a read proof: when it was
+   * stored and checked, and, after a restore left it behind, until when the hire waits for a new one. Never the key.
+   */
+  app.get("/v1/tasks/:id/model-key", async (c) => {
+    const task = taskOf(c);
+    await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: [getAddress(task.client as Address)], headers: c.req.raw.headers, now: now(), what: "this hire's model key" });
+    const terms = termsOfRow(store.quotes.get(task.quote_id)!);
+    if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is read with the seat: GET ${config.publicUrl}/v1/seats/${task.agent_id}.`);
+    if (!terms.model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
+    const scope = { kind: "quote" as const, id: task.quote_id };
+    const info = modelKeys.keys.info(scope);
+    const gone = info ? null : modelKeys.keys.gone(scope);
+    const until = keyInUse(task) ? keyWait(gone, keyLatest(terms, task.state, workerSettings(config.env).margin), now()) : null;
+    const stopped = modelKeys.keys.stopOf(scope);
+    return c.json({ modelKey: { storedAt: info?.storedAt ?? null, checkedAt: info?.checkedAt ?? null, removed: gone === "removed", waitsUntil: until, stopped: stopped === "missing" ? "lost" : stopped } }, 200, PRIVATE_HEADERS);
+  });
+
+  app.put("/v1/tasks/:id/model-key", async (c) => {
+    const task = taskOf(c);
+    const body = await json(c, modelKeyBody);
+    await byClient(task, body, hashJson({ action: "model-key.put", key: body.key }));
+    const { model, keys } = keyedTask(task);
+    const problem = keyProblem(body.key);
+    if (problem) throw new DeskError(400, "model_key_refused", `${problem} The hire's key was not changed.`);
+    takeKeyCheck(limits, config.limits, { wallet: task.client }, "The hire's key was not changed.");
+    const verdict = await keys.check(body.key, model.name);
+    if (!verdict.ok) throw new DeskError(verdict.code === "model_key_unchecked" ? 503 : 400, verdict.code, `${verdict.detail} The hire's key was not changed.`, verdict.retryAfter);
+    const stored = keys.keys.put({ kind: "quote", id: task.quote_id }, body.key);
+    log.info("desk: a client stored its model key", { task: task.id });
+    return c.json({ modelKey: stored }, 200, PRIVATE_HEADERS);
+  });
+
+  app.post("/v1/tasks/:id/model-key/delete", async (c) => {
+    const task = taskOf(c);
+    const body = await json(c, keyRemovalBody);
+    await byClient(task, body, hashJson({ action: "model-key.delete" }));
+    const { keys } = keyedTask(task);
+    if (!keys.keys.remove({ kind: "quote", id: task.quote_id })) throw new DeskError(404, "no_model_key", "This hire holds no model key.");
+    log.info("desk: a client removed its model key", { task: task.id });
+    const detail = task.product === "job"
+      ? "The key is deleted. If the agent is working, it stops at its next model call and delivers what it has, marked as stopped, for your reviewer to rule on. If it has not posted its bond yet, it gives the job up and your payment is credited back to you."
+      : "The key is deleted. If the agent is working, it stops at its next model call, the run fails, and your payment goes back to the wallet that paid.";
+    return c.json({ removed: true as const, detail }, 200, PRIVATE_HEADERS);
   });
 
   app.get("/v1/tasks/:id/envelope", (c) => {

@@ -28,6 +28,9 @@ const PAYMENT: Record<string, string> = {
 /** A paid job can still be waiting for its report to be released. */
 const following = (t: Pick<TaskView, "state" | "product" | "sealed">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && (t.state === "delivered" || (t.state === "paid" && Boolean(t.sealed))));
 
+/** Whether a job or a run on the client's key can still make model calls: a run until it ends, a job until it is ruled on. */
+const keyInUse = (t: Pick<TaskView, "state" | "product">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && t.state === "delivered");
+
 export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
 
 /**
@@ -227,6 +230,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           )}
 
           <Actions task={task} terms={terms} viewer={viewer} refresh={refresh} />
+          {terms?.model && task.product !== "seat" && viewer === "client" && keyInUse(task) && <TaskModelKey task={task} />}
 
           <p class="status-line">
             {following(task) ? <span class="spinner" aria-hidden="true" /> : null}
@@ -374,6 +378,70 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
 }
 
 const REVISION_STATES: Record<string, string> = { asked: "Waiting for the agent", working: "The agent is working on it", delivered: "Delivered again" };
+
+/**
+ * The Anthropic API key a job or a run on the client's own key runs on, replaced or removed with the client's signature.
+ * The key is never shown.
+ */
+function TaskModelKey({ task }: { task: TaskView }) {
+  const { session } = useApp();
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState<"put" | "delete" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState<string | null>(null);
+
+  const run = async (kind: "put" | "delete", work: () => Promise<void>) => {
+    if (!session) return;
+    setBusy(kind);
+    setError(null);
+    setDone(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const put = (event: Event) => {
+    event.preventDefault();
+    void run("put", async () => {
+      await session!.client.modelKey.replace({ task: task.id }, value.trim());
+      setValue("");
+      setDone("The new key is stored, and Anthropic accepted it. The agent uses it from its next model call.");
+    });
+  };
+  const remove = () => run("delete", async () => setDone((await session!.client.modelKey.remove({ task: task.id })).detail));
+
+  return (
+    <section class="stack" aria-labelledby="model-key-head" style={{ marginTop: "8px" }}>
+      <h2 id="model-key-head" style={{ fontSize: "30px" }}>
+        Your Anthropic API key
+      </h2>
+      <p class="muted">This {task.product} runs on your own key: the agent's model calls go to Anthropic on it, and Anthropic bills them to your account. The key is sealed on the desk, sent only to Anthropic's API, and deleted once the hire ends. This page cannot show it.</p>
+      {done && (
+        <Notice tone="gold" role="status">
+          <p>{done}</p>
+        </Notice>
+      )}
+      {error !== null && <ProblemNotice error={error} />}
+      <form class="stack-sm" onSubmit={put}>
+        <Field id="task-model-key" label="New key" hint="From the Claude Console, under API keys. The desk checks it with Anthropic before it replaces the key the hire runs on.">
+          <input type="password" class="mono" id="task-model-key" value={value} onInput={(e) => setValue(e.currentTarget.value)} autoComplete="off" spellcheck={false} maxLength={512} />
+        </Field>
+        <div class="btn-row">
+          <Button kind="solid" type="submit" busy={busy === "put"} disabled={!session || busy !== null || !value.trim()}>
+            Sign and store
+          </Button>
+          <Button busy={busy === "delete"} disabled={!session || busy !== null} onClick={() => void remove()}>
+            Remove the key
+          </Button>
+        </div>
+      </form>
+      <p class="field-hint">{task.product === "job" ? "Removing the key stops the agent at its next model call. It then delivers what it has, marked as stopped, for your reviewer to rule on; before it posts its bond, it gives the job up and your payment is credited back." : "Removing the key stops the agent at its next model call. The run then fails, and your payment goes back."}</p>
+    </section>
+  );
+}
 
 /**
  * A note to the agent on step one, from the client or the reviewer, before the deadline: the agent works on it and

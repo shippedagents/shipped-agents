@@ -298,6 +298,7 @@ export function SecretsTab() {
 
   return (
     <>
+      {seat.modelKey && <ModelKeyPanel key={seat.agentId} info={seat.modelKey} />}
       <p class="muted">A secret is a key a skill needs, such as an API key. The value is sent once and sealed on the desk, and this page can never show it again. Tools put it into requests by name; the agent's model never sees it.</p>
       {done && (
         <Notice tone="gold" role="status">
@@ -388,6 +389,81 @@ export function SecretsTab() {
         )}
       </form>
     </>
+  );
+}
+
+/** The Anthropic API key a seat on the client's own key runs on: replaced or removed with the holder's signature, never shown. */
+function ModelKeyPanel({ info: initial }: { info: { month: "own" | "desk"; storedAt: number | null; checkedAt: number | null } }) {
+  const { session } = useApp();
+  const { agentId, seat } = useSeat();
+  const [info, setInfo] = useState(initial);
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState<"put" | "delete" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const active = seat.state === "active" || seat.state === "grace";
+
+  const run = async (kind: "put" | "delete", work: () => Promise<void>) => {
+    if (!session) return;
+    setBusy(kind);
+    setError(null);
+    setDone(null);
+    try {
+      await work();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const put = (event: Event) => {
+    event.preventDefault();
+    void run("put", async () => {
+      const { modelKey } = await session!.client.modelKey.replace({ seat: agentId }, value.trim());
+      setValue("");
+      setInfo({ ...info, storedAt: modelKey.storedAt, checkedAt: modelKey.checkedAt });
+      setDone("The new key is stored, and Anthropic accepted it. The agent uses it from its next model call.");
+    });
+  };
+  const remove = () =>
+    run("delete", async () => {
+      const { detail } = await session!.client.modelKey.remove({ seat: agentId });
+      setInfo({ ...info, storedAt: null, checkedAt: null });
+      setDone(detail);
+    });
+
+  return (
+    <section class="stack" aria-labelledby="model-key-head">
+      <h3 id="model-key-head" style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>
+        Your Anthropic API key
+      </h3>
+      <p class="muted">
+        {info.month === "own" ? "This month runs on your own key: the agent's model calls go to Anthropic on it, and Anthropic bills them to your account. The seat's model cap still applies." : "Your next paid month runs on your own key."} The key is sealed on the desk and sent only to Anthropic's API. This page cannot show it.
+      </p>
+      <p class="meta-line">{info.storedAt === null ? "No key is stored, so the seat takes no message until you store one." : `Stored ${dateTime(info.storedAt)}. Anthropic last accepted it ${dateTime(info.checkedAt ?? info.storedAt)}.`}</p>
+      {done && (
+        <Notice tone="gold" role="status">
+          <p>{done}</p>
+        </Notice>
+      )}
+      {error !== null && <ProblemNotice error={error} />}
+      <form class="stack-sm" onSubmit={put}>
+        <Field id="model-key" label={info.storedAt === null ? "Key" : "New key"} hint="From the Claude Console, under API keys. The desk checks it with Anthropic before it replaces the stored key.">
+          <input type="password" class="mono" {...described("model-key", { hint: true })} value={value} onInput={(e) => setValue(e.currentTarget.value)} autoComplete="off" spellcheck={false} maxLength={512} />
+        </Field>
+        <div class="btn-row">
+          <Button kind="solid" type="submit" busy={busy === "put"} disabled={!active || busy !== null || !value.trim()}>
+            Sign and store
+          </Button>
+          {info.storedAt !== null && (
+            <Button busy={busy === "delete"} disabled={!active || busy !== null} onClick={() => void remove()}>
+              Remove the key
+            </Button>
+          )}
+        </div>
+      </form>
+      <p class="field-hint">Removing the key stops a message under way at the agent's next model call.</p>
+    </section>
   );
 }
 

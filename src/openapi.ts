@@ -15,6 +15,7 @@ import { BUNDLE_MAX, bundleRequest, SEAT_BY_SEAT_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 import { revisionBody } from "./revisions.ts";
+import { keyRemovalBody, modelKeyBody } from "./modelkeys.ts";
 import { revisionsSchema } from "./shapes.ts";
 import { tradingRecordSchema } from "./trading/shape.ts";
 
@@ -57,6 +58,8 @@ const secretInfo = z.strictObject({
   updatedAt: z.number().int(),
   unreadable: z.literal(true).optional().describe("The sealed copy no longer opens: nothing can send it, and a run that needs it stops as stuck, until the holder stores it again. Both times are then the file's last modification time."),
 });
+const storedKey = z.strictObject({ modelKey: z.strictObject({ provider: z.literal("anthropic"), storedAt: z.number().int(), checkedAt: z.number().int() }) });
+const removedKey = z.strictObject({ removed: z.literal(true), detail: z.string() });
 const secretPut = signedBody.extend({ value: z.string().max(8_192).describe('Sign hashJson({ action: "secret.put", skill, name, value }).') });
 
 type Media = "json" | "text" | "html" | "markdown" | "prometheus" | "binary";
@@ -107,10 +110,10 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/quotes",
-    summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
+    summary: "Ask for a quote: a job, a commissioned run or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public)."), 401: problem("A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat)."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof and no X-Team-Terms header is told to update (client_outdated) when it renews a seat hired in a team and names no caps, or a seat whose renewal keeps its own model key. See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.") },
   },
   {
     method: "post",
@@ -196,7 +199,7 @@ export const ROUTES: Route[] = [
     summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms, sign team.typedData once for all of them, then pay the total once.`,
     tag: "hire",
     body: bundleRequest.extend({ request: seatQuoteRequest.omit({ agentId: true, agent: true }) }),
-    responses: { 201: { description: "The bundle: its total, when its first quote expires, every seat's quote, and the team's engagement to sign.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
+    responses: { 201: { description: "The bundle: its total, when its first quote expires, every seat's quote, and the team's engagement to sign.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work, or Anthropic could not be reached to check the model key (model_key_unchecked).") },
   },
   { method: "get", path: "/v1/bundles/:id", summary: "A bundle and each seat's task once taken.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The bundle.", schema: bundleViewSchema }, 404: problem("No bundle has that id.") } },
   {
@@ -267,6 +270,55 @@ export const ROUTES: Route[] = [
     auth: "wallet",
     params: { id: uuid, n: z.string().regex(/^[1-9]$/) },
     responses: { 200: { description: "That delivery's step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("No delivery with that number."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/model-key",
+    summary: 'The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.',
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: {
+      200: { description: "The key's state.", schema: z.strictObject({ modelKey: z.strictObject({ storedAt: z.number().int().nullable(), checkedAt: z.number().int().nullable(), removed: z.boolean(), waitsUntil: z.number().int().nullable(), stopped: z.enum(["removed", "refused", "limited", "lost"]).nullable() }) }) },
+      400: problem("A seat's task (wrong_route), or the read proof is malformed."),
+      401: problem("Sign the read request. Asked first, so the answer says nothing of the hire until it is signed."),
+      403: problem("Not the client's wallet (not_a_party)."),
+      404: problem("No task has that id."),
+      409: problem("The hire runs on the desk's key (not_on_own_key)."),
+    },
+  },
+  {
+    method: "put",
+    path: "/v1/tasks/:id/model-key",
+    summary: 'Replace the Anthropic API key a job or a run on your own key runs on: a run until it ends, a job until it is ruled on. Signed by the client over the lines "Shipped Agents task <id>", "Desk <publicUrl>", the unix time and hashJson({ action: "model-key.put", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent\'s next model call. It is never shown again.',
+    tag: "tasks",
+    params: { id: uuid },
+    body: modelKeyBody,
+    responses: {
+      200: { description: "Stored: when, and when Anthropic last accepted it. Never the key.", schema: storedKey },
+      400: problem("Not an Anthropic API key, or Anthropic refused it (model_key_refused); a seat's task (wrong_route); or a field needs changing."),
+      401: problem("Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      404: problem("No task has that id."),
+      409: problem("The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed)."),
+      ...unchecked,
+      503: problem("Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute."),
+    },
+  },
+  {
+    method: "post",
+    path: "/v1/tasks/:id/model-key/delete",
+    summary: 'Remove the Anthropic API key a job or a run on your own key runs on, signed by the client over hashJson({ action: "model-key.delete" }) as for replacing it. A working agent stops at its next model call: a run fails and its payment goes back; a job is delivered as stopped, for its reviewer to rule on, or, before its agent posts a bond, given up with the client\'s payment credited back.',
+    tag: "tasks",
+    params: { id: uuid },
+    body: keyRemovalBody,
+    responses: {
+      200: { description: "Deleted, and what happens to the hire.", schema: removedKey },
+      400: problem("A seat's task (wrong_route), or a field needs changing."),
+      401: problem("Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      404: problem("No task has that id, or it holds no key (no_model_key)."),
+      409: problem("The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed)."),
+      ...unchecked,
+    },
   },
   {
     method: "get",
@@ -416,6 +468,30 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/seats/:agentId/skills", summary: "Install or replace one of your seat's own skills.", tag: "seats", params: { agentId }, body: skillUpload, responses: { 201: { description: "Installed, with its hash.", schema: owned }, ...holderAct, 422: problem("The skill check refused the bundle; problems lists each one.") } },
   { method: "post", path: "/v1/seats/:agentId/skills/catalog", summary: "Pick a catalog skill for your seat, or move a pick to the version listed now.", tag: "seats", params: { agentId }, body: skillPick, responses: { 200: { description: "Picked.", schema: owned }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/skills/:name/remove", summary: 'Remove one of your skills or a catalog pick. Sign hashJson({ action: "skill.remove", name }).', tag: "seats", params: { agentId, name }, body: signedBody, responses: { 200: { description: "Removed.", schema: owned }, ...holderAct } },
+  {
+    method: "put",
+    path: "/v1/seats/:agentId/model-key",
+    summary: 'Replace the Anthropic API key a seat on your own key runs on, while this month or one paid ahead runs on it. Sign hashJson({ action: "model-key.put", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent\'s next model call. It is never shown again.',
+    tag: "seats",
+    params: { agentId },
+    body: modelKeyBody,
+    responses: {
+      200: { description: "Stored: when, and when Anthropic last accepted it. Never the key.", schema: storedKey },
+      ...holderAct,
+      400: problem("Not an Anthropic API key, such as a Claude subscription's sign-in token, or Anthropic refused it (model_key_refused). detail says which."),
+      409: problem("The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed)."),
+      503: problem("Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute."),
+    },
+  },
+  {
+    method: "post",
+    path: "/v1/seats/:agentId/model-key/delete",
+    summary: 'Remove the seat\'s Anthropic API key. Sign hashJson({ action: "model-key.delete" }). A message under way stops at the agent\'s next model call, and the seat takes no message until a key is stored again.',
+    tag: "seats",
+    params: { agentId },
+    body: keyRemovalBody,
+    responses: { 200: { description: "Deleted.", schema: removedKey }, ...holderAct, 404: problem("No client holds that seat, or it holds no key (no_model_key)."), 409: problem("The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed).") },
+  },
   { method: "put", path: "/v1/seats/:agentId/secrets/:skill/:name", summary: "Store a secret for one of the seat's skills. The agent never sees it.", tag: "seats", params: { agentId, skill: name, name: secretName }, body: secretPut, responses: { 201: { description: "Stored: its name and times.", schema: owned }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/secrets/list", summary: 'The seat\'s secrets, names and times only. Sign hashJson({ action: "secret.list" }).', tag: "seats", params: { agentId }, body: signedBody, responses: { 200: { description: "Names and times, never values.", schema: z.strictObject({ secrets: z.array(secretInfo) }) }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/secrets/:skill/:name/delete", summary: 'Delete a secret. Sign hashJson({ action: "secret.delete", skill, name }).', tag: "seats", params: { agentId, skill: name, name: secretName }, body: signedBody, responses: { 200: { description: "Deleted.", schema: owned }, ...holderAct } },

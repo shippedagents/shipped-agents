@@ -27,7 +27,7 @@ import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage, taskMessage } from "./signing.ts";
 import { mandateLines, RESUME_TRADING, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
@@ -56,10 +56,23 @@ export interface Step {
   details: Record<string, unknown>;
 }
 
+/** A request as a hire keeps it, to save and resume: without the model key, which goes to the desk once, with the quote. */
+export const keyless = <T extends QuoteInput>(request: T): T => {
+  if (typeof request.modelKey !== "string") return request;
+  const { modelKey: _, ...rest } = request;
+  return rest as T;
+};
+
+/** What a hire keeps of its request: the request without its model key, and that one was sent. */
+export const keptRequest = (request: QuoteInput): Pick<Hire, "request" | "ownKey"> => ({ request: keyless(request), ...(typeof request.modelKey === "string" ? { ownKey: true as const } : {}) });
+
 /** Where a hire is. Saved from progress events, it lets the same call pick up where it stopped. */
 export interface Hire {
   product: Product;
+  /** What was asked, without a model key. */
   request: QuoteInput;
+  /** The quote was asked with the client's own model key. The key itself is never kept. */
+  ownKey?: true;
   quote: QuoteView;
   signature: Hex | null;
   taskId: string | null;
@@ -162,6 +175,12 @@ export interface ClientOptions {
    */
   runCheck?: () => Promise<RunCheck>;
   now?: () => number;
+  /**
+   * Signs the read proofs this client sends, for seats and reports, in place of `wallet` and at the times `now` gives.
+   * The web app passes the wallet that keeps one proof per moment for a few minutes, shared with its reading client,
+   * so a read the hiring flow makes on a proof already given opens no wallet prompt. Same account as `wallet`.
+   */
+  reads?: { wallet: Wallet; now: () => number };
 }
 
 // Named rather than written in an import, so a bundle of the client leaves the run check out and takes it from
@@ -291,6 +310,7 @@ export function createClient(options: ClientOptions = {}) {
   const limit = options.limit === undefined ? null : units(options.limit, "limit");
   let spent = 0n;
   let signer: Promise<Signer> | null = null;
+  let readSigner: Promise<Signer> | null = null;
   let config: Promise<DeskConfig> | null = null;
   let reads: PublicClient | null = null;
 
@@ -301,6 +321,17 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     return signer;
+  };
+
+  /** The signer and time of a read proof: `reads` where given, the wallet otherwise. */
+  const reader = async (): Promise<{ s: Signer; at: number }> => {
+    if (!options.reads) return { s: await wallet(), at: now() };
+    if (!options.wallet) throw new ShippedError("no_wallet", "This needs a wallet to sign. Create the client with a wallet: a viem account or an EIP-1193 provider.");
+    readSigner ??= signerOf(options.reads.wallet).catch((error: unknown) => {
+      readSigner = null;
+      throw error;
+    });
+    return { s: await readSigner, at: options.reads.now() };
   };
 
   const chain = (): PublicClient => {
@@ -370,7 +401,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
-  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean) {
+  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean, keySent = false) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
     const f = await facts();
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
@@ -378,9 +409,14 @@ export function createClient(options: ClientOptions = {}) {
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
     // A renewal's caps are held to the ones this wallet signed for the month it renews.
     // A renewal that names both caps of its own is held to those alone.
+    // The month it renews also says whether the seat runs on the client's own key, which a renewal keeps unless asked. It
+    // is read when it can matter: for its caps, unless the request names both, or when the seat's own view, read with the
+    // proof the quote was asked with, says the seat runs on the client's key.
+    const renewing = request.product === "seat" && request.agentId !== undefined && !signed;
     const named = request.product === "seat" && request.caps?.model !== undefined && request.caps?.spend !== undefined;
-    const current = request.product === "seat" && request.agentId !== undefined && !signed && !named ? await signedCaps(request.agentId, view, s.address, f) : undefined;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current });
+    const onOwnKey = renewing && named && (await onRead(request.agentId!, (headers) => api.get<{ modelKey?: unknown }>(`/v1/seats/${agent(request.agentId!)}`, { headers }))).modelKey !== undefined;
+    const month = renewing && (!named || onOwnKey) ? await signedCaps(request.agentId!, view, s.address, f) : undefined;
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current: named ? undefined : month, keySent, ownKey: month?.ownKey === true });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -394,7 +430,7 @@ export function createClient(options: ClientOptions = {}) {
    * when it is recorded, and the month it renews ended within the grace the desk publishes, after which a seat takes
    * no renewal. An earlier month of the seat, whose caps may have been higher, is neither.
    */
-  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView> {
+  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView & { ownKey: boolean }> {
     const renews = view.terms.renews;
     if (!renews || !/^\d{1,20}$/.test(renews)) throw new CheckFailed("caps", "The renewal quote names no month it renews, so its caps cannot be checked against yours. Nothing was signed.");
     const registry = readRegistry(chain(), f.registry);
@@ -419,17 +455,17 @@ export function createClient(options: ClientOptions = {}) {
     if (own === null) throw other;
     const document = own === month.termsHash.toLowerCase() ? signed : await served(own);
     const published = { model: BigInt(f.config.seats.modelCap), spend: BigInt(f.config.seats.spendCap) };
-    const held = (caps: { model: string; spend: string } | null): SeatCapsView => {
+    const held = (caps: { model: string; spend: string } | null, ownKey = false): SeatCapsView & { ownKey: boolean } => {
       const cap = (kind: "model" | "spend") => (caps && BigInt(caps[kind]) < published[kind] ? BigInt(caps[kind]) : published[kind]).toString();
-      return { model: cap("model"), spend: cap("spend"), allSeats: null };
+      return { model: cap("model"), spend: cap("spend"), allSeats: null, ownKey };
     };
     const hash = (JSON.parse(document) as { private?: unknown }).private;
     if (typeof hash !== "string") return held(null);
     const period = (await seatGet<{ periods: { taskId: string; engagementId: string | null }[] }>(agentId, "")).periods.find((p) => p.engagementId === renews);
     if (!period) throw new CheckFailed("caps", `The seat lists no month for engagement ${renews}, the one the renewal quote renews. Nothing was signed.`);
-    const part = await api.get<{ caps?: { model: string; spend: string } }>(`/v1/terms/${own}/private`, { headers: await readHeaders(period.taskId) });
+    const part = await api.get<{ caps?: { model: string; spend: string }; model?: unknown }>(`/v1/terms/${own}/private`, { headers: await readHeaders(period.taskId) });
     if (keccak256(stringToBytes(canonical(part))) !== hash) throw new CheckFailed("caps", `What the terms of engagement ${renews} keep private, as the desk serves it, does not hash to those terms. Nothing was signed.`);
-    return held(part.caps ?? null);
+    return held(part.caps ?? null, part.model !== undefined);
   }
 
   const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
@@ -503,12 +539,12 @@ export function createClient(options: ClientOptions = {}) {
     if (!resume?.signature) await screened(request, signal);
     if (resume) {
       if (resume.product !== request.product) throw new ShippedError("bad_resume", `The saved hire is a ${resume.product} and this call is for a ${request.product}.`);
-      const hire = { ...resume, request };
+      const hire = { ...resume, ...keptRequest(request) };
       if (hire.signature && !hire.taskId) await adopt(hire, on, signal);
       return hire;
     }
     const view = await quote(request, signal);
-    const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
+    const hire: Hire = { product: request.product, ...keptRequest(request), quote: view, signature: null, taskId: null, jobId: null, funded: null };
     on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${usdgText(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
     return hire;
   }
@@ -575,7 +611,7 @@ export function createClient(options: ClientOptions = {}) {
     const view = hire.quote;
     const price = priceOf(view);
     if (!hire.taskId) {
-      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
+      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature), hire.ownKey === true);
       onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
       if (!hire.signature) {
         fits(price, price, `Job "${wordsOf(view).title}"`);
@@ -782,7 +818,7 @@ export function createClient(options: ClientOptions = {}) {
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
     if (hire.taskId) return { hire, task: await getTask(hire.taskId, signal) };
-    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
+    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature), hire.ownKey === true);
     const till = tillOf(f);
     const price = priceOf(view);
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
@@ -918,8 +954,7 @@ export function createClient(options: ClientOptions = {}) {
 
   async function readHeaders(taskId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Task ${taskId}'s report is for its parties. Create the client with the client's or the reviewer's wallet to read it.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
-    const at = now();
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, f.publicUrl, at)) };
   }
 
@@ -1296,6 +1331,39 @@ export function createClient(options: ClientOptions = {}) {
     return JSON.parse((await api.send("POST", `/v1/tasks/${task.id}/revisions`, { body: { note: text, wallet: s.address, at, signature } })).text) as RevisionsView;
   }
 
+  /**
+   * The Anthropic API key a hire on the client's own key runs on: replaced, checked with Anthropic first and used from
+   * the agent's next model call, or removed, which stops the agent at its next model call. A seat by its agent id,
+   * signed by the wallet that holds it; a job or a run by its task id, signed by its client.
+   */
+  const modelKey = {
+    async replace(hire: { seat: string } | { task: string }, key: string): Promise<{ modelKey: { provider: string; storedAt: number; checkedAt: number } }> {
+      const hash = hashJson({ action: "model-key.put", key });
+      const lines = ["Sign and send a new Anthropic API key. The desk checks it with Anthropic, seals it, and sends it only to Anthropic's API. The agent's model never sees it.", "Anthropic bills the model use on this key to its account."];
+      if ("seat" in hire) {
+        const proof = await seatAction(hire.seat, hash, { title: `Replace the model key of seat ${hire.seat}`, lines }, "secret");
+        return api.parse(await api.send("PUT", `/v1/seats/${agent(hire.seat)}/model-key`, { body: { key, ...proof } }), "model key");
+      }
+      const proof = await taskAction(hire.task, hash, { title: `Replace the model key of task ${hire.task}`, lines });
+      return api.parse(await api.send("PUT", `/v1/tasks/${id(hire.task, "task")}/model-key`, { body: { key, ...proof } }), "model key");
+    },
+    async remove(hire: { seat: string } | { task: string }): Promise<{ removed: true; detail: string }> {
+      const hash = hashJson({ action: "model-key.delete" });
+      if ("seat" in hire) {
+        const proof = await seatAction(hire.seat, hash, { title: `Remove the model key of seat ${hire.seat}`, lines: [`Sign to delete the key. A message under way stops at the agent's next model call, and seat ${hire.seat} takes no message until you store a key again.`] }, "secret");
+        return api.post(`/v1/seats/${agent(hire.seat)}/model-key/delete`, proof);
+      }
+      const proof = await taskAction(hire.task, hash, { title: `Remove the model key of task ${hire.task}`, lines: ["Sign to delete the key. If the agent is working, it stops at its next model call."] });
+      return api.post(`/v1/tasks/${id(hire.task, "task")}/model-key/delete`, proof);
+    },
+  };
+
+  const taskAction = async (taskId: string, hash: string, step: { title: string; lines: string[] }) => {
+    const f = await facts();
+    await confirmed({ kind: "secret", pays: 0n, details: { taskId }, title: step.title, lines: step.lines });
+    return signed((at) => taskMessage(id(taskId, "task"), f.publicUrl, at, hash));
+  };
+
   /** A job's revision notes and what came of each. A job only its parties read needs `headers` or this client's wallet. */
   async function revisions(taskId: string, { headers }: { headers?: Record<string, string> } = {}): Promise<RevisionsView> {
     const task = await getTask(taskId);
@@ -1347,11 +1415,10 @@ export function createClient(options: ClientOptions = {}) {
   const readProofs = new Map<string, { at: number; headers: Record<string, string> }>();
   async function seatRead(agentId: string, { fresh = false }: { fresh?: boolean } = {}): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     const key = `${agent(agentId)}:${s.address}`;
     const kept = readProofs.get(key);
-    if (!fresh && kept && now() - kept.at < 240) return kept.headers;
-    const at = now();
+    if (!fresh && kept && at - kept.at < 240) return kept.headers;
     const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
     readProofs.set(key, { at, headers });
     return headers;
@@ -1817,6 +1884,7 @@ export function createClient(options: ClientOptions = {}) {
     reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
     revise,
     revisions,
+    modelKey,
     owed,
     withdraw,
     seat,

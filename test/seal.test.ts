@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, type StatSyncOptions } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,6 +10,7 @@ import { restoreBackup } from "../src/backup.ts";
 import { openInvites } from "../src/invites.ts";
 import { keystore } from "../src/keystore.ts";
 import { logger } from "../src/log.ts";
+import { modelKeys } from "../src/modelkeys.ts";
 import { backupBlobs, backupFrames, BackupError, EpochMismatch, header, isEnd, RESTORING, reseal, restore, sealedFiles, sealer, settleRestore, shred, writeAtomic, type BackupFile, type Epochs, type Sealer } from "../src/seal.ts";
 
 const root = (byte: number) => new Uint8Array(32).fill(byte);
@@ -167,6 +169,24 @@ test("a restore ends the backup's invite codes by the backup's own time or now, 
   assert.deepEqual(ends(ahead), [["ended before it", 1_699_500_000], ["open past the backup", 1_720_000_000]], "the earliest of the code's expiry, the backup's time and now");
   const said = "restore: expired the invite codes the backup held; make new ones for anyone who still needs one";
   assert.deepEqual(lines.map((l) => [l.msg, l.codes, l.backupAt]), [[said, 1, 1_700_000_000], [said, 2, null], [said, 1, 1_750_000_000]]);
+});
+
+test("a restore leaves out the clients' model keys the backup held, since a key replaced or removed after it must not come back", async () => {
+  const key = sealer(root(1));
+  const enclave = { sealer: key, sealerAt: async () => key };
+  const source = temp();
+  const held = modelKeys(source, key);
+  const kept = `sk-ant-api03-${"r".repeat(90)}`;
+  held.put({ kind: "seat", id: "26705" }, kept);
+  held.put({ kind: "quote", id: randomUUID() }, kept);
+  writeFileSync(join(source, "kept.txt"), "kept");
+  const lines: { msg: string; keys?: number }[] = [];
+  const data = join(temp(), "data");
+  await restoreBackup(await archiveOf(filesOf(source), key, 1_700_000_000), data, enclave, logger({ write: (line) => void lines.push(JSON.parse(line)) }));
+  assert.equal(existsSync(join(data, "model-keys")), false);
+  assert.equal(readFileSync(join(data, "kept.txt"), "utf8"), "kept", "everything else is restored");
+  assert.equal(modelKeys(data, key).reveal({ kind: "seat", id: "26705" }), null);
+  assert.deepEqual(lines.filter((l) => l.msg.includes("model keys")).map((l) => l.keys), [2]);
 });
 
 test("a backup restores into another data directory of the same app, also after a key rotation", async () => {

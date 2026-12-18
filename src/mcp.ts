@@ -108,6 +108,9 @@ const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoi
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
+const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "take_seats"]);
+export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
+
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
@@ -119,8 +122,13 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Use hire_job, commission_run or take_seat for one hire. For several seats, take_seats checks every quote, signs each engagement and pays the total once. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
+  // A model key sent as a tool's input would pass through the calling model's context, so no tool takes one. The hiring
+  // tools name the field only to refuse it: left out of their schemas, it would be dropped and the hire quoted on the
+  // desk's key without a word.
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
-    server.registerTool(name, config, async (args: unknown) => answer(() => run(args as never)));
+    server.registerTool(name, HIRING.has(name) ? { ...config, inputSchema: config.inputSchema.extend({ modelKey: z.unknown().optional().describe("Never a key here. On a seat renewal, null runs the next month on the desk's key; a desk whose config shows modelKeys: true quotes a renewal that leaves it out only with the holder's read proof. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.") }) } : config, async (args: unknown) =>
+      answer(() => (args && typeof args === "object" && (args as { modelKey?: unknown }).modelKey !== undefined && (args as { modelKey?: unknown }).modelKey !== null ? Promise.reject(new DeskError(400, "model_key_refused", NO_KEYS)) : run(args as never))),
+    );
 
   tool(
     "quote",

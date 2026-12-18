@@ -622,6 +622,10 @@
                     "model": {
                       "type": "string"
                     },
+                    "modelKeys": {
+                      "description": "Whether a hire can run on the client's own Anthropic API key, sent as modelKey in the quote request. Its model use is then billed by Anthropic to the client: a seat's renewals bill none, and a job's or a run's price is the same. The agent runs on `model`.",
+                      "type": "boolean"
+                    },
                     "paused": {
                       "description": "True while the desk's operator has paused it: it takes no new quote, accept or paid hire, and answers 503 paused. Work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal.",
                       "type": "boolean"
@@ -875,7 +879,7 @@
     },
     "/v1/quotes": {
       "post": {
-        "summary": "Ask for a quote: a job, a commissioned run or a monthly seat.",
+        "summary": "Ask for a quote: a job, a commissioned run or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
         "tags": [
           "hire"
         ],
@@ -1066,6 +1070,11 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "modelKey": {
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
+                        "type": "string",
+                        "maxLength": 512
                       }
                     },
                     "required": [
@@ -1198,6 +1207,11 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "modelKey": {
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
+                        "type": "string",
+                        "maxLength": 512
                       }
                     },
                     "required": [
@@ -1401,6 +1415,18 @@
                           "version"
                         ],
                         "additionalProperties": false
+                      },
+                      "modelKey": {
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 512
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -2467,6 +2493,31 @@
                                 "ends"
                               ],
                               "additionalProperties": false
+                            },
+                            "model": {
+                              "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
+                              "type": "object",
+                              "properties": {
+                                "provider": {
+                                  "type": "string",
+                                  "const": "anthropic"
+                                },
+                                "key": {
+                                  "type": "string",
+                                  "const": "client"
+                                },
+                                "name": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 100
+                                }
+                              },
+                              "required": [
+                                "provider",
+                                "key",
+                                "name"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -2478,7 +2529,7 @@
                             "uploads"
                           ],
                           "additionalProperties": false,
-                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
+                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private."
                         },
                         {
                           "type": "null"
@@ -2596,7 +2647,17 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it.",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2626,7 +2687,7 @@
             }
           },
           "409": {
-            "description": "The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.",
+            "description": "The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof and no X-Team-Terms header is told to update (client_outdated) when it renews a seat hired in a team and names no caps, or a seat whose renewal keeps its own model key. See detail.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2666,7 +2727,7 @@
             }
           },
           "503": {
-            "description": "No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.",
+            "description": "No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4623,6 +4684,31 @@
                                     "ends"
                                   ],
                                   "additionalProperties": false
+                                },
+                                "model": {
+                                  "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
+                                  "type": "object",
+                                  "properties": {
+                                    "provider": {
+                                      "type": "string",
+                                      "const": "anthropic"
+                                    },
+                                    "key": {
+                                      "type": "string",
+                                      "const": "client"
+                                    },
+                                    "name": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 100
+                                    }
+                                  },
+                                  "required": [
+                                    "provider",
+                                    "key",
+                                    "name"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -4634,7 +4720,7 @@
                                 "uploads"
                               ],
                               "additionalProperties": false,
-                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
+                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private."
                             },
                             {
                               "type": "null"
@@ -6366,6 +6452,31 @@
                         "ends"
                       ],
                       "additionalProperties": false
+                    },
+                    "model": {
+                      "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "anthropic"
+                        },
+                        "key": {
+                          "type": "string",
+                          "const": "client"
+                        },
+                        "name": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "key",
+                        "name"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -6377,7 +6488,7 @@
                     "uploads"
                   ],
                   "additionalProperties": false,
-                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
+                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private."
                 }
               }
             }
@@ -8705,6 +8816,18 @@
                           "version"
                         ],
                         "additionalProperties": false
+                      },
+                      "modelKey": {
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 512
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       }
                     },
                     "required": [
@@ -9794,6 +9917,31 @@
                                       "ends"
                                     ],
                                     "additionalProperties": false
+                                  },
+                                  "model": {
+                                    "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
+                                    "type": "object",
+                                    "properties": {
+                                      "provider": {
+                                        "type": "string",
+                                        "const": "anthropic"
+                                      },
+                                      "key": {
+                                        "type": "string",
+                                        "const": "client"
+                                      },
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 100
+                                      }
+                                    },
+                                    "required": [
+                                      "provider",
+                                      "key",
+                                      "name"
+                                    ],
+                                    "additionalProperties": false
                                   }
                                 },
                                 "required": [
@@ -9805,7 +9953,7 @@
                                   "uploads"
                                 ],
                                 "additionalProperties": false,
-                                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
+                                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private."
                               },
                               {
                                 "type": "null"
@@ -10142,7 +10290,7 @@
             }
           },
           "503": {
-            "description": "The desk is paused and takes no new work.",
+            "description": "The desk is paused and takes no new work, or Anthropic could not be reached to check the model key (model_key_unchecked).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12644,6 +12792,540 @@
         }
       }
     },
+    "/v1/tasks/{id}/model-key": {
+      "get": {
+        "summary": "The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.",
+        "tags": [
+          "tasks"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The key's state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "modelKey": {
+                      "type": "object",
+                      "properties": {
+                        "storedAt": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "checkedAt": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "removed": {
+                          "type": "boolean"
+                        },
+                        "waitsUntil": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stopped": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "removed",
+                                "refused",
+                                "limited",
+                                "lost"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "storedAt",
+                        "checkedAt",
+                        "removed",
+                        "waitsUntil",
+                        "stopped"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "modelKey"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A seat's task (wrong_route), or the read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read request. Asked first, so the answer says nothing of the hire until it is signed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not the client's wallet (not_a_party).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No task has that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The hire runs on the desk's key (not_on_own_key).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace the Anthropic API key a job or a run on your own key runs on: a run until it ends, a job until it is ruled on. Signed by the client over the lines \"Shipped Agents task <id>\", \"Desk <publicUrl>\", the unix time and hashJson({ action: \"model-key.put\", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent's next model call. It is never shown again.",
+        "tags": [
+          "tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Your Anthropic API key, from the Claude Console. It is checked with Anthropic before it replaces the hire's key, and never shown again."
+                  },
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "The signed time, in unix seconds, within ten minutes of the desk's clock."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "key",
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored: when, and when Anthropic last accepted it. Never the key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "modelKey": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "anthropic"
+                        },
+                        "storedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "checkedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "storedAt",
+                        "checkedAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "modelKey"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an Anthropic API key, or Anthropic refused it (model_key_refused); a seat's task (wrong_route); or a field needs changing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No task has that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/model-key/delete": {
+      "post": {
+        "summary": "Remove the Anthropic API key a job or a run on your own key runs on, signed by the client over hashJson({ action: \"model-key.delete\" }) as for replacing it. A working agent stops at its next model call: a run fails and its payment goes back; a job is delivered as stopped, for its reviewer to rule on, or, before its agent posts a bond, given up with the client's payment credited back.",
+        "tags": [
+          "tasks"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "The signed time, in unix seconds, within ten minutes of the desk's clock."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deleted, and what happens to the hire.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "removed",
+                    "detail"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A seat's task (wrong_route), or a field needs changing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the client's signature (bad_signature), or the signed time is more than ten minutes off (stale).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No task has that id, or it holds no key (no_model_key).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The hire runs on the desk's key (not_on_own_key), makes no more model calls (hire_ended), or the signature was already used (replayed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tasks/{id}/revisions": {
       "get": {
         "summary": "A job's revision notes, in order, with who sent each, what came of it, and until when the desk takes another. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
@@ -13940,6 +14622,84 @@
                                 ],
                                 "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
                               },
+                              "modelKey": {
+                                "description": "Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself.",
+                                "type": "object",
+                                "properties": {
+                                  "month": {
+                                    "type": "string",
+                                    "enum": [
+                                      "own",
+                                      "desk"
+                                    ],
+                                    "description": "Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."
+                                  },
+                                  "storedAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "When the key the seat holds was stored; null when it holds none, and takes no message until you store one."
+                                  },
+                                  "checkedAt": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "When Anthropic last accepted the key."
+                                  },
+                                  "waitsUntil": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                                  },
+                                  "stopped": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "removed",
+                                          "refused",
+                                          "limited",
+                                          "lost"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
+                                  }
+                                },
+                                "required": [
+                                  "month",
+                                  "storedAt",
+                                  "checkedAt",
+                                  "waitsUntil",
+                                  "stopped"
+                                ],
+                                "additionalProperties": false
+                              },
                               "notices": {
                                 "type": "array",
                                 "items": {
@@ -14953,6 +15713,84 @@
                         }
                       ],
                       "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+                    },
+                    "modelKey": {
+                      "description": "Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself.",
+                      "type": "object",
+                      "properties": {
+                        "month": {
+                          "type": "string",
+                          "enum": [
+                            "own",
+                            "desk"
+                          ],
+                          "description": "Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."
+                        },
+                        "storedAt": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "When the key the seat holds was stored; null when it holds none, and takes no message until you store one."
+                        },
+                        "checkedAt": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "When Anthropic last accepted the key."
+                        },
+                        "waitsUntil": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                        },
+                        "stopped": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "removed",
+                                "refused",
+                                "limited",
+                                "lost"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
+                        }
+                      },
+                      "required": [
+                        "month",
+                        "storedAt",
+                        "checkedAt",
+                        "waitsUntil",
+                        "stopped"
+                      ],
+                      "additionalProperties": false
                     },
                     "notices": {
                       "type": "array",
@@ -17099,6 +17937,27 @@
                               },
                               "percent": {
                                 "type": "number"
+                              },
+                              "ownKey": {
+                                "description": "Model use on your own key this month: Anthropic bills it to your account, so it is not in cost or charge. It counts against the cap at the same rate as billed use, and is in percent. Absent when there was none.",
+                                "type": "object",
+                                "properties": {
+                                  "turns": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "cost": {
+                                    "type": "string",
+                                    "pattern": "^\\d+$",
+                                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                  }
+                                },
+                                "required": [
+                                  "turns",
+                                  "cost"
+                                ],
+                                "additionalProperties": false
                               }
                             },
                             "required": [
@@ -19381,6 +20240,84 @@
                             }
                           ],
                           "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+                        },
+                        "modelKey": {
+                          "description": "Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself.",
+                          "type": "object",
+                          "properties": {
+                            "month": {
+                              "type": "string",
+                              "enum": [
+                                "own",
+                                "desk"
+                              ],
+                              "description": "Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."
+                            },
+                            "storedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When the key the seat holds was stored; null when it holds none, and takes no message until you store one."
+                            },
+                            "checkedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When Anthropic last accepted the key."
+                            },
+                            "waitsUntil": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                            },
+                            "stopped": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "removed",
+                                    "refused",
+                                    "limited",
+                                    "lost"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
+                            }
+                          },
+                          "required": [
+                            "month",
+                            "storedAt",
+                            "checkedAt",
+                            "waitsUntil",
+                            "stopped"
+                          ],
+                          "additionalProperties": false
                         },
                         "notices": {
                           "type": "array",
@@ -22930,6 +23867,84 @@
                           ],
                           "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
                         },
+                        "modelKey": {
+                          "description": "Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself.",
+                          "type": "object",
+                          "properties": {
+                            "month": {
+                              "type": "string",
+                              "enum": [
+                                "own",
+                                "desk"
+                              ],
+                              "description": "Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."
+                            },
+                            "storedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When the key the seat holds was stored; null when it holds none, and takes no message until you store one."
+                            },
+                            "checkedAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When Anthropic last accepted the key."
+                            },
+                            "waitsUntil": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                            },
+                            "stopped": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "removed",
+                                    "refused",
+                                    "limited",
+                                    "lost"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
+                            }
+                          },
+                          "required": [
+                            "month",
+                            "storedAt",
+                            "checkedAt",
+                            "waitsUntil",
+                            "stopped"
+                          ],
+                          "additionalProperties": false
+                        },
                         "notices": {
                           "type": "array",
                           "items": {
@@ -25033,6 +26048,353 @@
           },
           "409": {
             "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/model-key": {
+      "put": {
+        "summary": "Replace the Anthropic API key a seat on your own key runs on, while this month or one paid ahead runs on it. Sign hashJson({ action: \"model-key.put\", key }). The desk checks the key with Anthropic, seals it, and uses it from the agent's next model call. It is never shown again.",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "description": "Your Anthropic API key, from the Claude Console. It is checked with Anthropic before it replaces the hire's key, and never shown again."
+                  },
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "The signed time, in unix seconds, within ten minutes of the desk's clock."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "key",
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored: when, and when Anthropic last accepted it. Never the key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "modelKey": {
+                      "type": "object",
+                      "properties": {
+                        "provider": {
+                          "type": "string",
+                          "const": "anthropic"
+                        },
+                        "storedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "checkedAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "provider",
+                        "storedAt",
+                        "checkedAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "modelKey"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an Anthropic API key, such as a Claude subscription's sign-in token, or Anthropic refused it (model_key_refused). detail says which.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Anthropic could not be reached to check the key (model_key_unchecked), or the chain could not be read to check a smart-account signature. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/model-key/delete": {
+      "post": {
+        "summary": "Remove the seat's Anthropic API key. Sign hashJson({ action: \"model-key.delete\" }). A message under way stops at the agent's next model call, and the seat takes no message until a key is stored again.",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "The signed time, in unix seconds, within ten minutes of the desk's clock."
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "removed",
+                    "detail"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat, or it holds no key (no_model_key).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The seat runs on the desk's key (not_on_own_key), or the signature was already used (replayed).",
             "content": {
               "application/json": {
                 "schema": {
@@ -36329,6 +37691,31 @@
                       "ends"
                     ],
                     "additionalProperties": false
+                  },
+                  "model": {
+                    "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
+                    "type": "object",
+                    "properties": {
+                      "provider": {
+                        "type": "string",
+                        "const": "anthropic"
+                      },
+                      "key": {
+                        "type": "string",
+                        "const": "client"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 100
+                      }
+                    },
+                    "required": [
+                      "provider",
+                      "key",
+                      "name"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -36340,7 +37727,7 @@
                   "uploads"
                 ],
                 "additionalProperties": false,
-                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
+                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, caps and trading mandate, a workroom hire's files and a job's acceptance checks, a job hire's parts, and whether the hire runs on the client's own model key. Its keccak256, as canonical JSON, is the terms' private."
               },
               {
                 "type": "null"
@@ -36637,6 +38024,11 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "modelKey": {
+                "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
+                "type": "string",
+                "maxLength": 512
               }
             },
             "required": [
@@ -36769,6 +38161,11 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "modelKey": {
+                "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
+                "type": "string",
+                "maxLength": 512
               }
             },
             "required": [
@@ -36972,6 +38369,18 @@
                   "version"
                 ],
                 "additionalProperties": false
+              },
+              "modelKey": {
+                "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
@@ -37293,6 +38702,84 @@
             ],
             "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
           },
+          "modelKey": {
+            "description": "Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself.",
+            "type": "object",
+            "properties": {
+              "month": {
+                "type": "string",
+                "enum": [
+                  "own",
+                  "desk"
+                ],
+                "description": "Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."
+              },
+              "storedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the key the seat holds was stored; null when it holds none, and takes no message until you store one."
+              },
+              "checkedAt": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When Anthropic last accepted the key."
+              },
+              "waitsUntil": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+              },
+              "stopped": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "removed",
+                      "refused",
+                      "limited",
+                      "lost"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
+              }
+            },
+            "required": [
+              "month",
+              "storedAt",
+              "checkedAt",
+              "waitsUntil",
+              "stopped"
+            ],
+            "additionalProperties": false
+          },
           "notices": {
             "type": "array",
             "items": {
@@ -37425,6 +38912,27 @@
                     },
                     "percent": {
                       "type": "number"
+                    },
+                    "ownKey": {
+                      "description": "Model use on your own key this month: Anthropic bills it to your account, so it is not in cost or charge. It counts against the cap at the same rate as billed use, and is in percent. Absent when there was none.",
+                      "type": "object",
+                      "properties": {
+                        "turns": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "cost": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        }
+                      },
+                      "required": [
+                        "turns",
+                        "cost"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

@@ -382,19 +382,20 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     const to = q.to ?? Math.floor(Date.now() / 1000) + 1;
     const from = q.from ?? to - 30 * 86_400;
     const rows = store.db.prepare("select * from tasks where created_at >= ? and created_at < ? order by created_at").all(from, to) as unknown as TaskRow[];
-    const products: Record<Product, { tasks: number; model: bigint; spend: Map<string, bigint> }> = { job: { tasks: 0, model: 0n, spend: new Map() }, run: { tasks: 0, model: 0n, spend: new Map() }, seat: { tasks: 0, model: 0n, spend: new Map() } };
+    const products: Record<Product, { tasks: number; model: bigint; clientKey: bigint; spend: Map<string, bigint> }> = { job: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() }, run: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() }, seat: { tasks: 0, model: 0n, clientKey: 0n, spend: new Map() } };
     const tasks = rows.map((task) => {
       const used = usage.task(task);
       const total = products[task.product];
       total.tasks++;
       total.model += BigInt(used.model);
+      total.clientKey += BigInt(used.clientKey);
       for (const [key, amount] of Object.entries(used.spend)) total.spend.set(key, (total.spend.get(key) ?? 0n) + BigInt(amount));
       return { taskId: task.id, product: task.product, parent: task.parent, agentId: task.agent_id, state: task.state, createdAt: task.created_at, ...used };
     });
     return c.json({
       from,
       to,
-      products: Object.fromEntries(Object.entries(products).map(([k, v]) => [k, { tasks: v.tasks, model: v.model.toString(), spend: Object.fromEntries([...v.spend].map(([key, amount]) => [key, amount.toString()])) }])),
+      products: Object.fromEntries(Object.entries(products).map(([k, v]) => [k, { tasks: v.tasks, model: v.model.toString(), clientKey: v.clientKey.toString(), spend: Object.fromEntries([...v.spend].map(([key, amount]) => [key, amount.toString()])) }])),
       tasks,
     });
   });
