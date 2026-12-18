@@ -4,7 +4,7 @@
 import { getAddress, isAddress, type Address } from "viem";
 import { councilFloor, type DeskConfig, type QuoteInput } from "../src/client/checks.ts";
 import type { Hire } from "../src/client.ts";
-import { usdg } from "./format.ts";
+import { jobMinimum, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import type { CheckForm } from "./workroom.ts";
 
@@ -145,9 +145,7 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   const brief = length(form.brief, LIMITS.brief, "brief");
   if (brief) errors.brief = brief;
   const jobMin = BigInt(config.prices.jobMin ?? "0");
-  // On a desk that sets a minimum for a hire, a job starts there, whether one agent works it or it is split into parts.
-  const hireMin = config.hire ? BigInt(config.hire.min) : null;
-  const min = hireMin !== null && hireMin > jobMin ? hireMin : jobMin;
+  const min = BigInt(jobMinimum(config) ?? "0");
   const max = BigInt(config.prices.jobMax ?? "0");
   const amount = form.amount.trim();
   const short = councilShort(form, config);
@@ -155,7 +153,7 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   else if (!amount) errors.amount = `Set a price between ${usdg(min)} and ${usdg(max)}.`;
   else if (!AMOUNT.test(amount)) errors.amount = "Write the price as a number, such as 10 or 12.5, with at most six decimals.";
   else if (min === max && units(amount) !== min) errors.amount = `The fixed job price is ${usdg(min)}.`;
-  else if (hireMin !== null && units(amount) < hireMin) errors.amount = `A hire on this desk is at least ${usdg(hireMin)}, whether one agent works it or it is split into parts.`;
+  else if (config.hire && units(amount) < min) errors.amount = `A hire on this desk is at least ${usdg(min)}, whether one agent works it or it is split into parts.`;
   else if (units(amount) < min || units(amount) > max) errors.amount = `A job pays between ${usdg(min)} and ${usdg(max)} on this desk.`;
   else if (short) errors.amount = short;
   if (form.parts.length > 1) {

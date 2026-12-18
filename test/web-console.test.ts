@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { adviceOf, buildOf, capsOf, changedOf, chosenAt, pinnedElsewhere, keyedText, linkFor, linkOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, withFixedPrice, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
 import type { Advice } from "../src/screen.ts";
+import { jobPrice } from "../web/format.ts";
 import { href, match } from "../web/routes.ts";
 
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -258,13 +259,26 @@ test("console: one route for the console, a product or a renewal in its address,
 });
 
 test("fixed prices fill blank job amounts without changing a link or saved quote", () => {
-  const fixed = { ...config.prices, jobMin: "5250000", jobMax: "5250000" };
+  const fixed = { prices: { ...config.prices, jobMin: "5250000", jobMax: "5250000" } };
   const blank = job({ amount: "" });
   assert.equal(withFixedPrice(blank, fixed).job.amount, "5.25");
   assert.equal(blank.job.amount, "");
-  assert.equal(withFixedPrice(blank, config.prices), blank);
+  assert.equal(withFixedPrice(blank, config), blank);
   assert.equal(withFixedPrice(job({ amount: "10" }), fixed).job.amount, "10");
   assert.equal(withFixedPrice({ ...blank, quoteId: "saved" }, fixed).job.amount, "");
   const empty = emptyBuild();
   assert.equal(withFixedPrice(empty, fixed), empty);
+});
+
+test("the job price uses the whole hire minimum without changing the price of a part", () => {
+  const prices = { ...config.prices, jobMax: "500000000" };
+  const hire = { min: "100000000", partsPerAgent: 10 };
+  assert.equal(jobPrice({ prices, hire }), "100 USDG to 500 USDG");
+  assert.equal(jobPrice({ prices, hire: { ...hire, min: "2000000" } }), "5 USDG to 500 USDG");
+  assert.equal(jobPrice({ prices }), "5 USDG to 500 USDG");
+  const fixed = { prices, hire: { ...hire, min: prices.jobMax } };
+  assert.equal(jobPrice(fixed), "500 USDG");
+  assert.equal(withFixedPrice(job({ amount: "" }), fixed).job.amount, "500");
+  assert.equal(withFixedPrice(job({ amount: "20" }), fixed).job.amount, "20");
+  assert.equal(prices.jobMin, "5000000");
 });
