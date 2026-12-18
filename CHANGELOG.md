@@ -117,7 +117,7 @@ All notable changes to this project are recorded here. The format follows
   package it does not depend on, then installs each tarball in an empty project outside the repository and runs it
   there. The library ships declarations for its public surface only. `.github/workflows/publish.yml` publishes the
   tarballs it checked, with provenance, and lists both MCP servers in the MCP registry, when started by hand and
-  approved in the `npm` environment. None is published yet.
+  approved in the `npm` environment. Version 0.1.0 was published on 17 December 2026.
 - The web app's council choice, and the reviewer guide, say that each of the council's three members sends step one to
   its model's company, OpenAI, Anthropic or xAI, so step one can go to up to all three of them; that step one carries
   the report's headings and first stuck points; and that the opinions give a verdict and checks, never its words.
@@ -414,6 +414,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The npm packages are at 0.2.0. Version 0.1.0 does not know `SA_ANTHROPIC_API_KEY_BACKUP`, so its `settings_measured`
+  check fails on a desk whose compose admits it. It also cannot read a hire worked by subagents
+  (`shipped-agents/delivery/v3`), and reads a team's engagement as its first seat's alone, so it cannot check a team
+  seat's report or renewal. 0.2.0 checks a desk before and after that change. Update the packages before checking
+  such a desk.
 - A pool agent keeps back from board work only the bonds of the hires it accepted and has not bonded yet, funded or not,
   as the desk counts them against its day of bonds, and a job's gas for each, or for one when there is none. This holds
   for the board open to the pool and for automatic board work. It used to keep a whole day of bonds on the largest
