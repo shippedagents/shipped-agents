@@ -239,19 +239,19 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
    * it back in: whole, as its r, s or compact halves in hex, or in base64.
    */
   async function scrubber() {
-    const pairs: [RegExp, string][] = [];
+    // Hex is matched in either case; base64 exactly, as written.
+    const pairs: [RegExp | string, string][] = [];
     for (const row of journal.list(pin.agentId).filter((r) => r.task_id === taskId)) {
       const signature = await signatureOf(row.digest);
       const parts = parseSignature(signature);
       const { r, yParityAndS } = signatureToCompactSignature(parts);
-      const half = parts.s;
       const bytes = hexToBytes(signature);
-      const hex = [signature.slice(2), r.slice(2), half.slice(2), yParityAndS.slice(2)].map((text) => new RegExp(text, "gi"));
-      const base64 = [bytes, bytes.subarray(0, 64)].flatMap((b) => [Buffer.from(b).toString("base64"), Buffer.from(b).toString("base64url").replace(/=+$/, "")]).map((text) => new RegExp(text.replace(/[+/=]/g, "\\$&"), "g"));
-      for (const pattern of [...hex, ...base64]) pairs.push([pattern, placeholder(row.digest)]);
+      const hex = [signature, r, parts.s, yParityAndS].map((text) => new RegExp(text.slice(2), "gi"));
+      const base64 = [bytes, bytes.subarray(0, 64)].flatMap((b) => [Buffer.from(b).toString("base64"), Buffer.from(b).toString("base64url").replace(/=+$/, "")]);
+      for (const form of [...hex, ...base64]) pairs.push([form, placeholder(row.digest)]);
     }
     const redact = (value: unknown): unknown => {
-      if (typeof value === "string") return pairs.reduce((text, [pattern, mark]) => text.replace(pattern, mark), value);
+      if (typeof value === "string") return pairs.reduce((text, [form, mark]) => text.replaceAll(form, mark), value);
       if (Array.isArray(value)) return value.map(redact);
       if (isRecord(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redact(v)]));
       return value;

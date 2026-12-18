@@ -139,7 +139,7 @@ test("the signature fills its placeholder only on the way to a pinned host, for 
   assert.equal(await recoverTypedDataAddress({ ...typed, signature } as never), account.address);
   const echoed = filled.redact({ data: { signature, upper: signature.toUpperCase().replace("0X", "0x"), bare: `sig ${signature.slice(2)}`, list: [signature] } });
   assert.doesNotMatch(JSON.stringify(echoed), new RegExp(signature.slice(2), "i"));
-  assert.match(JSON.stringify(echoed), new RegExp(placeholder(digest).replace(/[{}]/g, "\\$&")));
+  assert.ok(JSON.stringify(echoed).includes(placeholder(digest)));
   await assert.rejects(signed.fill("api.other.test", {}, body), (error: Error & { code?: string }) => error.code === "signature_host");
   await assert.rejects(signed.fill("api.example.test:8443", {}, body), (error: Error & { code?: string }) => error.code === "signature_host");
   await assert.rejects(signed.fill("api.example.test", { "x-signature": placeholder(digest) }, null), (error: Error & { code?: string }) => error.code === "signature_in_header");
