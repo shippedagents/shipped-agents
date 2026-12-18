@@ -1246,7 +1246,9 @@ digest. A message that authorizes tokens or a Safe, such as a permit, a transfer
 `SA_INVITED_SINGLE_JOBS=1`, with `SA_HIRE_MIN` set, lets a wallet on the invite list (`ops invite`) hire a private job
 of one part at any job price, from `SA_PRICE_JOB_MIN` up, without meeting the hire minimum. The client may name the
 agent in its quote with `agent`. Every other wallet, a public hire and a hire in parts still meet `SA_HIRE_MIN`, and
-`/v1/config` publishes the desk's prices as they are.
+`/v1/config` publishes the desk's prices as they are. On a desk that is invite only every client is on the list, so
+every private hire of one part may come under the minimum. A quote taken below it is accepted only while its wallet is
+still on the list.
 
 ## Tasks
 

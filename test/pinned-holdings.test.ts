@@ -535,6 +535,11 @@ test("a holding is never marked done while its buy is under way, nor while the w
   lost.n.s.tokens.set(lost.account.address.toLowerCase(), 7n * 10n ** 18n);
   await assert.rejects(lost.pinned.done("7", "the commission ended"), code("holding_unrecorded"));
   lost.n.s.tokens.clear();
+  // A buy that starts while the holding is being checked stops the marking: it is never marked done under a buy.
+  const marking = lost.pinned.done("7", "the commission ended");
+  const racing = lost.pinned.buy(lost.agent, "7").catch(() => null);
+  await assert.rejects(marking, code("busy"));
+  await racing;
   assert.equal((await lost.pinned.done("7", "the commission ended")).state, "done");
 });
 

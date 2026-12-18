@@ -58,6 +58,7 @@ test("the desk refuses a pinned token agents pay in, ETH in the caps, or a holdi
   assert.throws(() => loadConfig({ ...base, SA_CAPS: caps(TOKEN), SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }), /is one agents pay in/);
   assert.throws(() => loadConfig({ ...base, SA_CAPS: caps(zeroAddress), SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }), /SA_CAPS lets agents pay in ETH on the desk's chain/);
   assert.throws(() => loadConfig({ ...base, SA_PINNED_HOLDINGS: JSON.stringify([holding({ chainId: 8453 })]) }), /the desk runs on 4663/);
+  assert.throws(() => loadConfig({ ...base, SA_BOARD_AUTO: JSON.stringify({ agents: [{ agentId: 7, wallet: WALLET, name: "Reader" }] }), SA_PINNED_HOLDINGS: JSON.stringify([holding()]) }), /An agent pinned to a holding takes no automatic board work/);
 });
 
 test("a pinned message names its domain exactly, its type string, a rule for every field and where its signature may go", () => {

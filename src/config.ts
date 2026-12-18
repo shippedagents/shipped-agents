@@ -753,6 +753,15 @@ function checkHoldings(config: Config, env: NodeJS.ProcessEnv) {
     if (pin.chainId !== config.chainId) throw new Error(`${at}: chainId is ${pin.chainId}, and the desk runs on ${config.chainId}. A holding is bought on the desk's own chain.`);
     if ([USDG, ...listed, ...config.caps.filter((c) => c.chainId === config.chainId).map((c) => c.asset)].some((a) => a.toLowerCase() === pin.token.toLowerCase())) throw new Error(`${at}: the token is one agents pay in. A pinned token is one the desk never moves.`);
   }
+  // Automatic board work takes jobs from anyone, and a pinned agent works for its payers alone.
+  let auto: { agentId?: unknown }[] = [];
+  try {
+    auto = env.SA_BOARD_AUTO ? ((JSON.parse(env.SA_BOARD_AUTO) as { agents?: { agentId?: unknown }[] }).agents ?? []) : [];
+  } catch {
+    // SA_BOARD_AUTO's own check says what is wrong with it.
+  }
+  const both = config.pinnedHoldings.find((pin) => auto.some((a) => String(a.agentId) === pin.agentId));
+  if (both) throw new Error(`SA_PINNED_HOLDINGS and SA_BOARD_AUTO both name agent ${both.agentId}. An agent pinned to a holding takes no automatic board work.`);
   if (config.caps.some((c) => c.chainId === config.chainId && c.asset === NATIVE)) throw new Error("SA_PINNED_HOLDINGS is set and SA_CAPS lets agents pay in ETH on the desk's chain. A pinned buy's ETH waits in the agent's wallet, so the caps name no ETH there.");
 }
 

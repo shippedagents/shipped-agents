@@ -171,9 +171,9 @@ export const privateTermsSchema = z
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
     trading: mandateSchema.optional().describe("A seat month's trading mandate, with the trade skill it attaches: the agent trades the client's own account on the venue within it, and the desk signs nothing outside it. Absent from every other hire, and from seats that do not trade."),
     signs: z
-      .strictObject({ signer: wallet, domain: hash32.describe("The EIP-712 domain separator the message is signed under."), type: hash32.describe("keccak256 of the message's EIP-712 type string."), perWeek: z.number().int().min(1).max(7) })
+      .strictObject({ signer: wallet, domain: hash32, type: hash32, perWeek: z.number().int().min(1).max(7) })
       .optional()
-      .describe("The one message the agent's own wallet, signer, signs for the client in this job, by its domain separator and type hash, a verifier recomputes both, and how many such messages that wallet signs in a UTC week across its jobs. The agent may sign nothing else here. Absent from every other hire."),
+      .describe("The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit."),
     model: z
       .strictObject({ provider: z.literal("anthropic"), key: z.literal("client"), name: z.string().min(1).max(100) })
       .optional()

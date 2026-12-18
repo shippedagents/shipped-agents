@@ -2,12 +2,15 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { domainSeparator, keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { wordsOf } from "../src/client/checks.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { USDG } from "../src/chain.ts";
+import { checkQuote, wordsOf } from "../src/client/checks.ts";
+import { CheckFailed, createClient } from "../src/client.ts";
+import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { openInvites } from "../src/invites.ts";
 import { buildQuote, quoteRequest } from "../src/quote.ts";
 import { signingPins } from "../src/pinned/settings.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
+import { fakeDesk, recording, REGISTRY } from "./fake-desk.ts";
 import { signing } from "./pinned-world.ts";
 
 // A desk that takes hires of at least 100 USDG, parts of at least 5, and lets invited wallets hire one private part.
@@ -94,6 +97,23 @@ test("a client refuses terms whose signer is not the agent's own wallet, and rea
   const own = buildQuote(request, { ...ctx, signs });
   assert.deepEqual(wordsOf({ terms: own.terms as never, private: own.private as never }).signs, signs);
   const other = buildQuote(request, { ...ctx, signs: { ...signs, signer: stranger.address } });
-  assert.throws(() => wordsOf({ terms: other.terms as never, private: other.private as never }), /not the agent's own wallet/);
+  assert.throws(() => wordsOf({ terms: other.terms as never, private: other.private as never }), /signer is not the agent's own wallet/);
   assert.equal(buildQuote(request, ctx).private.signs, undefined);
+});
+
+test("the client takes a private quote of one part under the published hire minimum, and holds every other new quote to it", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000" } });
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: (() => ({})) as never, limit: "1000", maxWait: 5 });
+  const minimum = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_CHAIN_ID: "4663" });
+  const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG, config: publicView(minimum) as never };
+  const ask = { product: "job" as const, client: signer.address, title: "Weekly lines", brief: "Price this week's open markets and sign the weekly lines from your own wallet.", amount: "5", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer };
+  for (const [visibility, takes] of [["parties", true], ["public", false]] as const) {
+    const request = { ...ask, visibility };
+    const view = await shipped.quote(request);
+    const document = await (await desk.fetch(view.termsURI)).text();
+    const check = () => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed: false });
+    if (takes) assert.doesNotThrow(check);
+    else assert.throws(check, (e: unknown) => e instanceof CheckFailed && e.check === "price");
+  }
 });

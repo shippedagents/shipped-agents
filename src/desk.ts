@@ -585,6 +585,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     refuseWallet(client, "client", route);
     if (!renewal(row)) invited(client);
     admit(client);
+    // A quote made before its agent was pinned, or before its client left the invite list, is not taken after.
+    const agentRow = store.agents.get(row.agent_id);
+    if (agentRow && !worksFor(agentRow, client)) throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
+    if (config.invitedSingleJobs && row.product === "job" && config.hire && BigInt(row.price) < config.hire.min && !listed(client)) throw new DeskError(400, "below_hire_minimum", `A job hire on this desk is at least ${usdg(config.hire.min)}. This quote is under it. Nothing was recorded or charged. Ask for a new quote.`);
     stillOffered(termsOfRow(row));
     // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
     const unsent = inputsUnsent(row.id, route);
@@ -741,7 +745,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const noneOf = (of: number) => (of === 0 ? "No agent on this desk" : of === 1 ? "This desk's one agent" : `None of this desk's ${of} agents`);
 
   /** The agents that take jobs: free for one by kind and runtime, whatever they hold now. */
-  const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
+  const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready) && !pinned?.holds(row.agent_id));
 
   /**
    * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds

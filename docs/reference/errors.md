@@ -141,7 +141,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_topup` | A top-up is at least … in all. (and 1 more) | `/v1/seats/{agentId}/topups` |
 | `bad_value` | Varies. | `/v1/seats/{agentId}/secrets` |
 | `bad_window` | The review window is between one hour and 60 days, in seconds. | `POST /v1/quotes` |
-| `below_hire_minimum` | A job hire on this desk is at least … USDG, whether one agent works it or it is split into parts. Ask for … USDG or more. Nothing was quoted. | `POST /v1/quotes` |
+| `below_hire_minimum` | A job hire on this desk is at least …. This quote is under it. Nothing was recorded or charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes` |
 | `below_minimum` | A job pays at least … USDG. | `POST /v1/quotes` |
 | `brief_over_price` | This hire's … parts together need more model use than this desk gives one hire, which leaves part … too little for its brief and the skills it names. Shorten the briefs, name fewer skills, or split the work into fewer parts. Nothing was quoted. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `checks_job_only` | Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer. Ask without checks, or hire a job. | `POST /v1/quotes` |
@@ -233,11 +233,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `agent_unavailable` | … Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 1 more) | `/v1/ops/holdings` |
+| `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 2 more) | `/v1/ops/holdings` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `board_hold` | Only a job that needs the operator can be closed. (and 27 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | Another restore check is in progress. (and 8 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
+| `busy` | Another restore check is in progress. (and 9 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
 | `buy_attempts` | … buys went out and none holds the token. Nothing more is sent. Read the attempts in ops holdings. | `/v1/ops/holdings` |
 | `buy_pending` | The buy sent in … may still land, so no other is sent. Run ops holding buy … again to read where it stands. (and 1 more) | `/v1/ops/holdings` |
 | `changed` | The stored bundle does not match its hash. (and 2 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |

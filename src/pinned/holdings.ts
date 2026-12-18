@@ -101,9 +101,8 @@ export const minOutOf = (quote: bigint, slippageBps: number) => (quote * BigInt(
 export const gasWithMargin = (estimate: bigint) => estimate + (estimate / 2n > 120_000n ? estimate / 2n : 120_000n);
 
 /**
- * What a buy may spend and what it needs. The ETH in is the cap, or what the wallet holds past the gas of the buy and
- * the gas it keeps for its work, whichever is less; `short` is what the wallet needs to buy at the full cap. The one
- * buy goes out only at the full cap, so a wallet funded short never spends it on less.
+ * What the wallet could buy with and what it still needs: the ETH in, `maxIn` or what the wallet holds past the buy's gas
+ * and the gas it keeps for its work, whichever is less, and `short`, what it needs to buy with `maxIn`.
  */
 export function spendOf({ balance, maxIn, gasCost, keep }: { balance: bigint; maxIn: bigint; gasCost: bigint; keep: bigint }) {
   const free = balance - gasCost - keep;
@@ -341,7 +340,7 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
     const quoteOf = async (amount: bigint) => (await agreed(list, config.chainId, at, async (reads, blockNumber) => (await reads.simulateContract({ address: quoter, abi: QUOTER_ABI, functionName: "quoteExactInputSingle", args: [{ poolKey: pool, zeroForOne: true, exactAmount: amount, hookData: "0x" }], blockNumber })).result[0], block)).value;
     const need = pin.minHold > snap.held ? pin.minHold - snap.held : 0n;
     const amountIn = asked ?? (await sizeTo(need, pin, quoteOf));
-    const quote = await quoteOf(amountIn);
+    const quote = amountIn > 0n && amountIn <= pin.maxIn ? await quoteOf(amountIn) : 0n;
     const minOut = minOutOf(quote, pin.slippageBps);
     const { short } = spendOf({ balance: snap.eth, maxIn: amountIn, gasCost, keep });
     const spent = spentAll();
@@ -441,7 +440,8 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
       try {
         hash = await spending({ purpose: "holding", agentId }, () => submit(chains.writer(agent!.account), agent!.account, tx, (signed, nonce) => {
           Object.assign(attempt, { hash: signed, nonce, at: now() });
-          persist();
+          // Runs before the broadcast: a holding no longer being bought sends nothing.
+          if (!persist()) throw new DeskError(409, "already_done", `Agent ${agentId}'s holding was marked done while the buy was signed. Nothing was sent.`);
         }));
       } catch (error) {
         if (refusedSend(error, attempt)) persist();
@@ -483,9 +483,14 @@ export function openPinnedHoldings({ config, store, chains, log, readers = () =>
       const until = row.hold_until;
       if (now() < until || Number(head.timestamp) < until) throw new DeskError(409, "holding_until", `Agent ${agentId} holds its token until ${iso(until)}. It can be marked done only after that, on the desk's clock and the chain's.`);
     }
+    // A buy may have started while the chain was read: the holding is marked done only as it was read, and never then.
+    const current = rowOf(agentId);
+    if (busy === agentId || current?.state !== row?.state || current?.attempts !== row?.attempts) throw new DeskError(409, "busy", "The holding changed while it was checked. Run it again.");
     const at = now();
-    if (pin && !row) store.db.prepare("insert into pinned_holdings (agent_id, wallet, token, state, hold_until, done_at, done_reason) values (?, ?, ?, 'done', ?, ?, ?)").run(agentId, pin.wallet, pin.token, pin.holdUntil, at, reason);
-    else store.db.prepare("update pinned_holdings set state = 'done', done_at = ?, done_reason = ? where agent_id = ?").run(at, reason, agentId);
+    const marked = pin && !row
+      ? store.db.prepare("insert into pinned_holdings (agent_id, wallet, token, state, hold_until, done_at, done_reason) values (?, ?, ?, 'done', ?, ?, ?) on conflict (agent_id) do nothing").run(agentId, pin.wallet, pin.token, pin.holdUntil, at, reason)
+      : store.db.prepare("update pinned_holdings set state = 'done', done_at = ?, done_reason = ? where agent_id = ? and state = ? and attempts = ?").run(at, reason, agentId, row!.state, row!.attempts);
+    if (Number(marked.changes) !== 1) throw new DeskError(409, "busy", "The holding changed while it was checked. Run it again.");
     log.warn("pinned: holding marked done", { agent: agentId, reason });
     return view(agentId);
   }

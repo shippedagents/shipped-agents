@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { domainSeparator, hashTypedData, hexToBytes, keccak256, stringToBytes, parseSignature, recoverTypedDataAddress, signatureToCompactSignature, type Address, type Hex, type TypedDataDefinition } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { checkMessage, digestOf, pinnedFor, pinnedHosts, pinnedSigner, placeholder, utcWeek } from "../src/pinned/signing.ts";
+import { checkMessage, closedSkills, digestOf, pinnedFor, pinnedHosts, pinnedSigner, placeholder, utcWeek } from "../src/pinned/signing.ts";
 import { signingPins } from "../src/pinned/settings.ts";
 import { TERMS_V2, type Terms } from "../src/quote.ts";
 import { openStore } from "../src/store.ts";
@@ -194,6 +194,9 @@ test("a skill a pinned message names reaches the declared hosts in that message'
   assert.deepEqual(pinnedHosts(skills, [pin], pin).map((s) => s.hosts), [["api.lines.test"], ["api.plain.test"]]);
   assert.deepEqual(pinnedHosts(skills, [pin], null).map((s) => s.hosts), [[], ["api.plain.test"]]);
   assert.deepEqual(pinnedHosts(skills, [pinFor()], null).map((s) => s.hosts), [["api.other.test"], ["api.plain.test"]]);
+  assert.deepEqual([...closedSkills(skills, [pin], null)], ["weekly"]);
+  assert.deepEqual([...closedSkills(skills, [pin], pin)], []);
+  assert.deepEqual([...closedSkills(skills, [pinFor()], null)], []);
 });
 
 test("a task with a pinned message is offered it in place of sign_typed_data, and its signature reaches the pinned host alone, never the record", async () => {

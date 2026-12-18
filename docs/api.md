@@ -2580,7 +2580,7 @@ Answers:
 
 ### `POST /v1/ops/holdings/{id}/buy`
 
-The agent's one pinned buy. Without an amount it reads the pinned pool on two chain readers that agree at one block and shows what the buy would spend and take: the ETH in (the cap, or less when the wallet holds less past the buy's gas and what it keeps for its work), the quote, the least it takes after slippage, the gas and what the wallet still needs. With the amount of ETH shown, it buys once for exactly that, journalled before it is signed. A buy that landed, or one that may still land, answers instead, and nothing is sent twice.
+The agent's one pinned buy. Without amount it reads the pinned pool on two chain readers that agree at one block and shows the buy for input ETH, or sized to the least ETH whose take after slippage reaches the holding's floor: the quote, the least take, the gas, what the wallet still needs, and what every pinned buy of the desk has spent against its cap. With amount, it buys once with exactly that ETH, journalled before it is signed, only if the fresh quote reaches the floor within every cap. A buy that landed, or one that may still land, answers instead; nothing is sent twice or topped up.
 
 Use **operator**.
 

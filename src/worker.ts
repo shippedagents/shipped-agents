@@ -20,7 +20,7 @@ import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEA
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { pinnedInput, type SigningPin } from "./pinned/settings.ts";
-import { pinnedFor, pinnedHosts, pinnedSigner } from "./pinned/signing.ts";
+import { closedSkills, pinnedFor, pinnedHosts, pinnedSigner } from "./pinned/signing.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
@@ -1607,7 +1607,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The last check before any work: a job or a run whose first request, as its brief, skills and tools make it, needs
     // more than its model budget holds to work and deliver after does no work. Its quote was held to the same rule.
     const research = terms.product !== "run" && !roomy;
-    const mcp = set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined;
+    // A skill a pinned message names reaches nothing outside that message's jobs, its MCP servers included.
+    const closed = config.pinnedSigning.length ? closedSkills(set.active, config.pinnedSigning, pinnedSign) : new Set<string>();
+    const servers = set.mcp?.filter((c) => !closed.has(c.skill));
+    const mcp = servers?.length && !roomy ? { connectors: servers, resolve: secrets?.resolve ?? (() => null) } : undefined;
     const system = `${RULES}\n\n${set.prompt}`;
     if (!saved && limits.budget?.total !== undefined && priceOf(asks.model)) {
       const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { ...asks, meter: model.meter });

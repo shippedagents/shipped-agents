@@ -127,8 +127,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  // The wallet that signs the job's one message is the agent's own, the wallet the terms name.
-  if (parsed.data!.signs && parsed.data!.signs.signer.toLowerCase() !== terms.agentWallet.toLowerCase()) fail("terms", `The quote's private part names ${parsed.data!.signs.signer} as the signer of the job's message, not the agent's own wallet, ${terms.agentWallet}. Nothing was signed; ask for a new quote.`);
+  if (parsed.data!.signs && parsed.data!.signs.signer.toLowerCase() !== terms.agentWallet.toLowerCase()) fail("terms", "The quote's signer is not the agent's own wallet. Nothing was signed; ask for a new quote.");
   return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}) };
 }
 
@@ -214,7 +213,9 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const published = bondOf(price, facts.config.workerBondBps, cap);
     if (signed ? bond !== published && (bond <= 0n || bond > share) : bond !== published) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
     const hire = facts.config.hire;
-    if (hire && !signed && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
+    // A private job of one part may come under the minimum for an invited wallet: the client asked for the price.
+    const single = terms.visibility === "parties" && words.parts === undefined && request.subagents !== true;
+    if (hire && !signed && !single && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
     // The quote holds each share in base units, the request in USDG.
     const parts = (list: readonly { amount: string; title?: string | null; brief?: string | null }[] | undefined, toUnits: (amount: string) => bigint) => canonical((list ?? []).map((p) => ({ amount: toUnits(p.amount).toString(), title: p.title ?? null, brief: p.brief ?? null })));
     const quoted = parts(words.parts, (amount) => units(amount, "request", "A part's share"));

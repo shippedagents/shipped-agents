@@ -65,6 +65,13 @@ export function pinnedFor(pins: readonly SigningPin[], { task, terms, agentId, w
  * The hosts each skill may reach in this task. A skill a pinned message names by its hash reaches the hosts the setting
  * declares for it in a job that carries that message, and none anywhere else.
  */
+/** The skills, by name, a pinned message names that this task may not reach out with: its MCP servers stay closed. */
+export function closedSkills(skills: readonly { name: string; hash?: string }[], pins: readonly SigningPin[], pinned: SigningPin | null): Set<string> {
+  const owned = (hash?: string) => pins.some((p) => p.skill && hash?.toLowerCase() === p.skill.hash);
+  const granted = (hash?: string) => pinned?.skill !== undefined && hash?.toLowerCase() === pinned.skill.hash;
+  return new Set(skills.filter((s) => owned(s.hash) && !granted(s.hash)).map((s) => s.name));
+}
+
 export function pinnedHosts<S extends { hash?: string; hosts: readonly string[] }>(skills: readonly S[], pins: readonly SigningPin[], pinned: SigningPin | null): S[] {
   return skills.map((skill) => {
     const owned = pins.some((p) => p.skill && skill.hash?.toLowerCase() === p.skill.hash);
