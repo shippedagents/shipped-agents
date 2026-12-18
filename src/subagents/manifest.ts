@@ -57,6 +57,8 @@ export interface PartRecord {
   /** Where the requests went, each once: method, origin and path. */
   endpoints: string[];
   paidCalls: { paid: number; succeeded: number };
+  /** When the part's work log ended, in unix seconds: when it delivered. */
+  at: number;
 }
 
 interface Listed {
@@ -65,13 +67,21 @@ interface Listed {
   tries: number;
 }
 export type PartEntry =
-  | (Listed & { state: "delivered"; subagent: Address; certificate: Hex; output: Hash; signature: Hex; record: PartRecord; stuck: number })
+  | (Listed & {
+      state: "delivered";
+      subagent: Address;
+      certificate: Hex;
+      output: Hash;
+      signature: Hex;
+      record: PartRecord;
+      stuck: number;
+      /** The way the part's text was made plain (src/subagents/contain.ts `PLAIN_WAYS`), which a client holds it to. */
+      plain: string;
+    })
   | (Listed & { state: "not_delivered"; why: string });
 
 export interface Manifest {
   format: typeof SUBAGENTS_FORMAT;
-  /** The way every delivered part's text was made plain (src/subagents/contain.ts `PLAIN`), which a client holds it to. */
-  plain: string;
   jobId: string;
   agentId: string;
   agentWallet: Address;
@@ -140,6 +150,8 @@ export interface Delivered {
   stuck: string[];
   parts?: { title: string; summary: number; section: [number, number] }[];
   subagents?: Manifest;
+  /** When the report was delivered, in unix seconds: no part's way of being made plain may be older than it allows. */
+  deliveredAt?: number;
 }
 
 /** Where each part's section stands in the body, with its title and the length of its summary: what a reader cuts it out by. */

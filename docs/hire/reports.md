@@ -157,9 +157,12 @@ two levels below that header. Before its subagent signs it, a part's text is mad
 newline and every space a plain space, a tab that decides where a block starts or ends is the spaces it stands for, its
 code blocks are closed, every `<` outside code is written `&lt;`, so no reader finds HTML in it, and no line starts a
 link definition, which would apply to every part. The header shows the part's title made plain the same way. The
-signed list names the way the parts were made plain (`plain`, now `shipped-agents/plain/v1`), and the `subagents` check
-holds each part to that way and fails on one that was not made plain by it. A way the desk changes gets a new name, and
-clients keep every earlier one, so a report made under it still checks. The web app shows a character reference such
+signed list names, for each part, the way its text was made plain (`plain`, now `shipped-agents/plain/v1`), and the
+`subagents` check holds the part to that way. A way the desk changes gets a new name and a time it takes over from, and
+clients keep every earlier one, so a report made under it still checks, and so does a hire revised across the change:
+each part keeps the way it was made under. A part is held to no older way than its time asks for: the time its work log
+ended, which its subagent signed, and never after the report was delivered. A part made plain in a way the client does
+not know is not checked for it: `subagents` reads not checked, and asks you to update the client. The web app shows a character reference such
 as `&lt;` as its character, except one that would read as a control, a format or direction character, or a line or
 paragraph separator, which stays as written.
 

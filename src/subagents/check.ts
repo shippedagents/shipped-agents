@@ -1,9 +1,11 @@
 import { canonical } from "@shippedcalls/sdk";
 import { isAddressEqual, recoverTypedDataAddress, type Address } from "viem";
 import { partRecordOf } from "../delivery.ts";
+import type { Check } from "../client/report.ts";
 import { verifyLines, type Line } from "../lines.ts";
-import { PLAIN, type Plain } from "./contain.ts";
-import { assemble, certificateData, hashOf, manifestData, outputHash, outputsOf, partData, SUBAGENTS_FORMAT, titleOf, unsigned, type Delivered, type Manifest, type Work } from "./manifest.ts";
+import { plural } from "../plural.ts";
+import { PLAIN_WAYS, plainLeast, type PlainWay } from "./contain.ts";
+import { assemble, certificateData, hashOf, manifestData, outputHash, outputsOf, partData, SUBAGENTS_FORMAT, titleOf, unsigned, type Delivered, type Manifest, type PartEntry, type PartOutput, type Work } from "./manifest.ts";
 
 const signer = (data: Parameters<typeof recoverTypedDataAddress>[0]) => recoverTypedDataAddress(data).catch(() => null);
 
@@ -22,17 +24,16 @@ export interface Against {
 /**
  * Checks a report's manifest against the report that carries it: the agent's signature over the manifest, a certificate
  * from the agent for each part's own key, that key's signature over what the part delivered and its work log, and that
- * the summary, the body and the stuck list are exactly those parts, each held inside its own section. With `against`, the
- * parts are also the ones the client signed, and the hire's own work log ends each with the same subagent. Returns what
- * does not hold.
+ * the summary, the body and the stuck list are exactly those parts, each held inside its own section and made plain the
+ * way its entry names, no older than its time asks for. With `against`, the parts are also the ones the client signed,
+ * and the hire's own work log ends each with the same subagent. Returns what does not hold. A part made plain in a way
+ * this client does not know is not checked for it, and `unknownWays` names those ways, for the caller to say so.
  */
-export async function checkManifest(d: Delivered, against: Against = {}, ways: Readonly<Record<string, Plain>> = PLAIN): Promise<string[]> {
+export async function checkManifest(d: Delivered, against: Against = {}, ways: readonly PlainWay[] = PLAIN_WAYS): Promise<string[]> {
   const m = d.subagents;
   if (!m) return ["The terms have subagents work the parts, and the report carries no manifest of them."];
   const problems: string[] = [];
   if (m.format !== SUBAGENTS_FORMAT) return [`The manifest is in ${String(m.format)}, which this client does not know.`];
-  const plain = typeof m.plain === "string" && Object.hasOwn(ways, m.plain) ? ways[m.plain]! : null;
-  if (!plain) return [`The manifest says its parts were made plain as ${String(m.plain)}, which this client does not know. Update it to check this report.`];
   if (m.jobId !== d.jobId || m.agentId !== d.agentId || m.agentWallet.toLowerCase() !== d.agentWallet.toLowerCase() || m.termsHash.toLowerCase() !== d.termsHash.toLowerCase()) problems.push("The manifest is for another job, agent or terms.");
   const by = await signer({ ...manifestData(m.jobId, hashOf(unsigned(m))), signature: m.signature });
   if (!by || !isAddressEqual(by, m.agentWallet)) problems.push("The manifest's signature is not the agent's wallet's.");
@@ -52,7 +53,7 @@ export async function checkManifest(d: Delivered, against: Against = {}, ways: R
     if (!certified || !isAddressEqual(certified, m.agentWallet)) problems.push(`Part ${e.part}'s subagent has no certificate from the agent.`);
     if (!signed || !isAddressEqual(signed, e.subagent as Address)) problems.push(`Part ${e.part} is not signed by its subagent.`);
     if (outputHash(output) !== e.output) problems.push(`Part ${e.part}'s section is not what its subagent signed.`);
-    if (canonical(plain(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a line break, a space, a code fence, HTML or a link definition that is not made plain.`);
+    problems.push(...plainProblems(e, output, ways, d.deliveredAt));
     if (keys.has(e.subagent.toLowerCase())) problems.push(`Part ${e.part} names the subagent of another part.`);
     keys.add(e.subagent.toLowerCase());
   }
@@ -60,6 +61,44 @@ export async function checkManifest(d: Delivered, against: Against = {}, ways: R
   if (again.body !== d.body || again.summary !== d.summary || canonical(again.stuck) !== canonical(d.stuck)) problems.push("The report holds text outside the parts its manifest lists.");
   return problems;
 }
+
+/** A client allows a part's work log to end this far after the report was delivered, for clocks a little apart. */
+const LOG_AHEAD = 300;
+
+/**
+ * What does not hold of the way a part's text was made plain: the way its entry names leaves it as it is, and is no
+ * older than the way every part delivered since its time is held to. Its time is when its work log ended, which the
+ * part's signature covers and `checkLogs` holds to the log, and never after the report itself was delivered, so a desk
+ * cannot name an older way for a part than its time allows. Nothing for a way this client does not know.
+ */
+function plainProblems(e: Extract<PartEntry, { state: "delivered" }>, output: PartOutput, ways: readonly PlainWay[], deliveredAt?: number): string[] {
+  const named = ways.findIndex((w) => w.name === e.plain);
+  if (named < 0) return [];
+  const problems: string[] = [];
+  if (deliveredAt !== undefined && e.record.at > deliveredAt + LOG_AHEAD) problems.push(`Part ${e.part}'s work log ends after the report was delivered.`);
+  const least = plainLeast(e.record.at, ways);
+  if (named < ways.indexOf(least)) problems.push(`Part ${e.part} is made plain as ${e.plain}, and every part delivered since ${new Date(least.since * 1000).toISOString()} is held to ${least.name} or a later way.`);
+  if (canonical(ways[named]!.plain(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a line break, a space, a code fence, HTML or a link definition that is not made plain.`);
+  return problems;
+}
+
+/**
+ * The `subagents` check, from what `checkManifest` found: failed on any problem; not checked, never passed, when a part
+ * is made plain in a way this client does not know or the parts could not be compared with the ones the client signed.
+ */
+export function subagentsCheck({ problems, count, unknown, unread }: { problems: readonly string[]; count: number; unknown: readonly string[]; unread: string | null }): { checks: Check[]; notChecked: { name: string; detail: string }[] } {
+  const signatures = `each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts`;
+  if (problems.length) return { checks: [{ name: "subagents", ok: false, detail: problems.join(" ") }], notChecked: [] };
+  const unchecked = [
+    ...(unknown.length ? [`Parts are made plain in a way this client does not know (${unknown.join(", ")}), so they were not checked for it: update the client to check them.`] : []),
+    ...(unread !== null ? [`The parts were not compared with the ones the client signed: ${unread}`] : []),
+  ];
+  if (unchecked.length) return { checks: [], notChecked: [{ name: "subagents", detail: `${unchecked.join(" ")} Apart from that, ${signatures}.` }] };
+  return { checks: [{ name: "subagents", ok: true, detail: `${signatures[0]!.toUpperCase()}${signatures.slice(1)}, as the client signed them.` }], notChecked: [] };
+}
+
+/** The ways a manifest names for its parts that this client does not know: those parts are not checked for them. */
+export const unknownWays = (m: Manifest, ways: readonly PlainWay[] = PLAIN_WAYS) => [...new Set(m.parts.flatMap((e) => (e.state === "delivered" && !ways.some((w) => w.name === e.plain) ? [String(e.plain)] : [])))];
 
 /**
  * Checks the parts' own work logs against the manifest: each chains from its first line to the hash its subagent signed,
