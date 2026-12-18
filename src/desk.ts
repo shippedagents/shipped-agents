@@ -357,7 +357,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function noticeAddress(address: string, wallet: string): string {
-    if (!notices) throw new DeskError(400, "notices_off", NOTICES_OFF);
+    if (!notices) throw new DeskError(400, "bad_request", NOTICES_OFF);
     return notices.check(address, wallet);
   }
 

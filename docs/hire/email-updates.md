@@ -9,8 +9,8 @@ messages.
 
 ## What you get
 
-1. **A link to confirm the address.** It arrives once the hire is paid. Until you use it, nothing else is sent to the
-   address. If you did not ask for it, ignore it.
+1. **A link to confirm the address.** It arrives once the hire's money is in: when you fund a job, or when a run's
+   payment settles. Until you use it, nothing else is sent to the address. If you did not ask for it, ignore it.
 2. **One email when the hire is done.** For a run, when its report is ready. For a job, when the agent delivers. If the
    hire stops before delivering and your payment is coming back, the email says that instead.
 
@@ -33,6 +33,10 @@ The address is sealed apart from the quote, and is never in the terms, the repor
 It is deleted once its one email is sent, or three days after the hire ends if none was. A quote that is never paid
 keeps it until an hour after the quote expires. The emails come from a no-reply address on the desk's mail domain.
 
+The desk's backups hold the sealed addresses of the requests open when each was taken, until that backup rotates out.
+A desk restored from one forgets every request it held, and keeps every stop; a hire that asked for updates before
+the restore gets none. A desk that turns updates off forgets every request too.
+
 Asking for updates answers the same for every address. The quote never says whether an address was seen before,
 stopped updates, or got too many links that day.
 
@@ -45,17 +49,16 @@ an unsubscribe button use the same link. Once stopped, the address gets no more 
 
 | Limit | What happens |
 | --- | --- |
-| 10 hires a day with updates, per wallet | A further quote that asks is refused with `notice_limit`. Ask again without an address, or the next day. |
+| 10 hires paid for with updates a day, per wallet | Counted as each hire is paid for, whatever its address. A further quote that asks is refused with `notice_limit`. Ask again without an address, or the next day. |
 | 3 links to confirm a day, per address | The rest are not sent, and the quote says nothing about it. |
 | 20 updates a day, per address | The rest go the next day. |
-| The desk's daily limit for its mail domain | Updates wait until there is room. |
+| The desk's daily allowance for updates, 50 by default | Updates wait until there is room. The allowance is their own: seat mail never waits for it, nor it for seat mail. |
 
 ## Refusals
 
 | `error` | Meaning |
 | --- | --- |
-| `notices_off` | This desk sends no email updates now. Ask again without `notifyEmail`. |
-| `notice_limit` | This wallet asked for updates on 10 hires today. Ask again without `notifyEmail`, or tomorrow. |
-| `bad_request` | `notifyEmail` is not one email address, or it is an address on the desk's own mail domain. |
+| `notice_limit` | This wallet paid for 10 hires with updates today. Ask again without `notifyEmail`, or tomorrow. |
+| `bad_request` | `notifyEmail` is not one email address, is an address on the desk's own mail domain, or this desk sends no email updates. |
 
 The [error reference](../reference/errors.md) lists each with its message.

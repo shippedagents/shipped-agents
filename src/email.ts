@@ -150,6 +150,8 @@ export interface OutgoingMail {
 
 export interface MailProvider {
   readonly name: "resend" | "mailgun";
+  /** Whether a send repeated with the same `idempotencyKey` is dropped as one already made, so it is safe to try again. */
+  readonly dedupes?: boolean;
   /** Throws unless the request is signed by the provider and fresh. Returns an id that is the same on a retry. */
   verify(raw: string, headers: Headers, now: number): string;
   /** One webhook body as events. Resend's carries metadata only, so each received message is fetched by id. */
@@ -267,6 +269,7 @@ export function resendProvider({ apiKey, secret, net = {}, base = "https://api.r
   const auth = { authorization: `Bearer ${apiKey}` };
   return {
     name: "resend",
+    dedupes: true,
     verify: (raw, headers, now) => verifySvix(raw, headers, secret, now),
     async events(raw) {
       const parsed = receivedEvent.safeParse(JSON.parse(raw));
@@ -1027,21 +1030,16 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
 
     /**
      * For other mail the desk sends from its domain, such as clients' email updates (src/notices.ts): addresses known
-     * by the same keyed hash, the same list of people never to mail, and the same daily limit for the whole domain.
+     * by the same keyed hash, and the same list of people never to mail. Their daily limits are their own.
      */
     senders: {
       domain,
-      domainPerDay: settings.domainPerDay,
       /** The keyed hash an address is known by: equal addresses match, and none can be read back. */
       hash: (address: string) => peer(address),
       /** Whether an address is never mailed under `scope`: a hard bounce or a complaint anywhere, or a stop under it. */
       blocked: (hash: string, scope: string) => one<{ reason: string }>("select reason from mail_suppressed where peer_hash = ? and scope in ('*', ?) limit 1", hash, scope) !== undefined,
       /** Never mail the address under `scope` again. */
       block: (hash: string, scope: string, reason: string) => void run("insert into mail_suppressed (scope, peer_hash, reason, at) values (?, ?, ?, ?) on conflict do nothing", scope, hash, reason, now()),
-      /** Messages the whole domain sent since `since`, every seat's and every other sender's. */
-      sentSince: (since: number) => count("select count(*) as n from mail_send_peers where at >= ?", since),
-      /** A message sent under `scope`, counted toward the domain's daily limit. */
-      sent: (scope: string, hash: string) => void run("insert into mail_send_peers (seat, peer_hash, at) values (?, ?, ?)", scope, hash, now()),
     },
 
     /**

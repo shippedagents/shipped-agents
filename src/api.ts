@@ -927,10 +927,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const page = noticePage(kind);
     return c.html(page.html, page.status, page.headers);
   };
-  app.get("/notices/confirm/:token", (c) => noticeLink(c, "confirm"));
-  app.post("/notices/confirm/:token", (c) => noticeLink(c, notices?.confirm(c.req.param("token")) ? "confirmed" : "gone"));
-  app.get("/notices/stop/:token", (c) => noticeLink(c, "stop"));
-  app.post("/notices/stop/:token", (c) => noticeLink(c, notices?.stop(c.req.param("token")) ? "stopped" : "gone"));
+  if (notices) {
+    app.get("/notices/confirm/:token", (c) => noticeLink(c, "confirm"));
+    app.post("/notices/confirm/:token", (c) => noticeLink(c, notices.confirm(c.req.param("token")) ? "confirmed" : "gone"));
+    app.get("/notices/stop/:token", (c) => noticeLink(c, "stop"));
+    app.post("/notices/stop/:token", (c) => noticeLink(c, notices.stop(c.req.param("token")) ? "stopped" : "gone"));
+  }
   app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(await seats.statementWithTrading(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);

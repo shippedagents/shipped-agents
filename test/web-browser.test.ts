@@ -925,7 +925,8 @@ it("a renewal asked for in the web app carries the holder's read proof, so its q
 });
 
 it("the hire page takes an address for email updates on a job or a run, checks its form, and sends it with the quote alone", async () => {
-  world.config.notices = true;
+  // The page reads the desk's config; the desk itself was built without updates, so it refuses the field.
+  world.config.notices = { perDay: 50 };
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, context } = await world.open({ wallet: client });
   try {
@@ -948,13 +949,12 @@ it("the hire page takes an address for email updates on a job or a run, checks i
     await ask.click();
     await until(() => bodies.length > 0, "the quote request", 20_000);
     assert.equal(bodies[0]!.notifyEmail, "ana@example.com");
-    // This desk sends none, and says so in the page's own words.
-    await page.getByText("Email updates are off on this desk").waitFor({ timeout: 20_000 });
-    // The problem's code is shown for support, as on every problem; its words never name a request field.
+    // Its refusal is shown at the field, in the page's own words.
+    await page.locator("#c-notify-error").waitFor({ timeout: 20_000 });
     assert.doesNotMatch((await page.locator("main").textContent()) ?? "", /notifyEmail/);
     assert.equal(JSON.stringify(await page.evaluate(() => ({ ...localStorage, ...sessionStorage }))).includes("ana@example.com"), false, "the browser keeps no copy");
   } finally {
-    world.config.notices = false;
+    world.config.notices = null;
     await context.close();
   }
 });

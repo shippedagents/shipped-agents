@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, stringToBytes, zeroHash } from "viem";
@@ -33,6 +34,11 @@ before(async () => {
   const web = await buildWeb({ out: join(dir, "web") });
   webDir = web.out;
   config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
+  // What a desk that had email updates on kept: this one boots with them off.
+  mkdirSync(join(dir, "data"), { recursive: true });
+  const earlier = new DatabaseSync(join(dir, "data", "desk.sqlite"));
+  earlier.exec("create table notice_requests (id text primary key, sealed blob); create table notice_log (kind text, at integer); insert into notice_requests values ('r1', x'00'); insert into notice_log values ('paid', 1);");
+  earlier.close();
   desk = await openDesk(config, { webDir: web.out, logger: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
   jobs = desk.start();
   // The desk indexes 20 blocks behind the head.
@@ -69,7 +75,6 @@ test("the desk entry point mounts the public record, the numbers, MCP, A2A and t
 
 const RECORD = "The public record, listed in docs/verify/public-record.md.";
 const NUMBERS = "The public numbers, explained in docs/verify/numbers.md.";
-const NOTICES = "The pages a link in a client's email update opens, described in docs/hire/email-updates.md.";
 /** Routes the desk serves that docs/api.md leaves out, each with where it is described instead. */
 const OUTSIDE_THE_API: Record<string, string> = {
   "GET /agents": RECORD,
@@ -91,10 +96,6 @@ const OUTSIDE_THE_API: Record<string, string> = {
   "GET /numbers": NUMBERS,
   "GET /numbers.json": NUMBERS,
   "GET /numbers/hires.json": NUMBERS,
-  "GET /notices/confirm/:token": NOTICES,
-  "POST /notices/confirm/:token": NOTICES,
-  "GET /notices/stop/:token": NOTICES,
-  "POST /notices/stop/:token": NOTICES,
   "GET /seats/:agentId/usage": "The usage statement as a page for the browser; docs/api.md has it as JSON at /v1/seats/{agentId}/usage.",
   "GET /llms.txt": "Text for language models, described in docs/reference/llms-txt.md.",
   "GET /skill.md": "Text for language models, described in docs/reference/llms-txt.md.",
@@ -137,6 +138,12 @@ test("before a job's acceptance, no route the deployed desk mounts, the public r
   assert.deepEqual(leaked, []);
   assert.ok(routePaths(app.routes, ids).some((p) => p.path.startsWith("/numbers")) && routePaths(app.routes, ids).some((p) => p.path === "/agents/1/ledger.jsonl"), "the record and the numbers were searched");
   store.db.prepare("delete from rate_buckets").run();
+});
+
+test("a desk that boots with email updates off forgets every request one with them on kept", () => {
+  const db = desk.booted.store.db;
+  assert.deepEqual([db.prepare("select count(*) as n from notice_requests").get(), db.prepare("select count(*) as n from notice_log").get()].map((r) => Number((r as { n: number }).n)), [0, 0]);
+  assert.ok(lines.some((l) => l.msg.startsWith("notices: email updates are off; forgot the requests")));
 });
 
 test("every route the desk serves is in the API document, or listed with where it is described instead", () => {

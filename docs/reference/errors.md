@@ -154,7 +154,6 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `model_keys_off` | Seat … runs on your own model key, and this desk no longer takes clients' keys. Nothing was charged. Ask for a renewal quote with modelKey set to null to run the next month on the desk's key. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_the_part` | Each part of this hire is worked by its own subagent, so a note is about one of them. Start it with the part's number, 1 to …, such as "Part 3: ". | `POST /v1/tasks/{taskId}/revisions` on a hire worked by subagents |
 | `no_inputs` | This quote's terms name no files. Files go with a hire that asks for a workroom and lists them. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
-| `notices_off` | This desk does not send email updates now. Ask again without notifyEmail. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, with notifyEmail |
 | `parts_unavailable` | This desk does not split a hire into parts. Leave parts out and hire one job. | `POST /v1/quotes` |
 | `reviewer_is_client` | The reviewer has to be a different wallet from the client, who gets the money back on a rejection. | `POST /v1/quotes` |
 | `reviewer_is_worker` | The reviewer is the agent's own wallet. Name another wallet, or the council. | `POST /v1/quotes` |
@@ -331,7 +330,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `notice_limit` | This wallet has asked for email updates on … hires today, the most a day. Ask again without notifyEmail, or tomorrow. | `POST /v1/quotes`, with notifyEmail |
+| `notice_limit` | This wallet has paid for … hires with email updates today, the most a day. Ask again without notifyEmail, or tomorrow. | `POST /v1/quotes`, with notifyEmail |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. (and 2 more) | Any route but `/health` and `/ready` |
 | `too_many_key_checks` | The desk checked model keys for this … too often in a short time. … Try again in … seconds. | `POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key |
 | `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

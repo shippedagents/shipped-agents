@@ -92,7 +92,7 @@ const notifyEmail = z
   .max(254, "Give one email address.")
   .regex(/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/, "Give one email address, such as you@example.com.")
   .optional()
-  .describe("An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.");
+  .describe("An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.");
 
 export const seatQuoteRequest = z.strictObject({
   product: z.literal("seat"),

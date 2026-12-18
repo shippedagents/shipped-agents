@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { createMail, emailSettings, type MailProvider, type OutgoingMail } from "../src/email.ts";
-import { CONFIRMS_PER_ADDRESS, CONFIRMS_PER_WALLET, createNotices, NOTICE_WINDOW, NOTICES_PER_ADDRESS, noticePage, noticeText } from "../src/notices.ts";
+import { ProviderError } from "../src/email.ts";
+import { CONFIRMS_PER_ADDRESS, createNotices, forgetNotices, NOTICE_WINDOW, NOTICES_PER_ADDRESS, noticePage, noticeText, PAID_PER_WALLET } from "../src/notices.ts";
 import { sealer } from "../src/seal.ts";
 import type { TaskRow } from "../src/store.ts";
 
@@ -15,39 +16,40 @@ const W2 = "0x00000000000000000000000000000000000000c2";
 /** The words an email update must never carry: the desk's own workings, or anything a hire keeps private. */
 const INTERNAL = /—|webhook|token|quote|engagement|enclave|notifyEmail|api|sealed|limit|state|refund\b/i;
 
-function world({ on = true, domainPerDay = 50 }: { on?: boolean; domainPerDay?: number } = {}) {
+function world({ perDay = 50, dedupes = true, mailOn = true }: { perDay?: number; dedupes?: boolean; mailOn?: boolean } = {}) {
   let clock = 1_800_000_000;
   const db = new DatabaseSync(":memory:");
   const seal = sealer(randomBytes(32));
   const sent: OutgoingMail[] = [];
-  let failing = false;
+  let failing: Error | null = null;
   const provider: MailProvider = {
-    name: "resend",
+    name: dedupes ? "resend" : "mailgun",
+    dedupes,
     verify: () => "x",
     events: async () => [],
     send: async (mail) => {
-      if (failing) throw new Error("Resend answered 500.");
+      if (failing) throw failing;
       sent.push(mail);
       return { providerId: `p-${sent.length}` };
     },
     attachment: async () => null,
   };
-  const mail = createMail({ db, sealer: seal, provider, settings: { ...emailSettings({}), provider: "resend", domain: DOMAIN, publicUrl: DESK, domainPerDay }, holder: () => null, now: () => clock });
+  const mail = createMail({ db, sealer: seal, provider, settings: { ...emailSettings({}), provider: "resend", domain: DOMAIN, publicUrl: DESK }, holder: () => null, now: () => clock });
   const tasks = new Map<string, TaskRow & { events: string[] }>();
-  const refunds = new Map<string, { state: string; want: string | null; refunded: string }[]>();
+  const payments = new Map<string, { state: string; want: string | null; refunded: string }[]>();
   const notices = createNotices({
     db,
     sealer: seal,
-    provider,
+    provider: mailOn ? provider : null,
     mail: mail.senders,
-    on,
+    perDay,
     publicUrl: DESK,
     tasks: {
       get: (id) => tasks.get(id),
       forQuote: (quoteId) => [...tasks.values()].find((t) => t.quote_id === quoteId),
       events: (id) => (tasks.get(id)?.events ?? []).map((to_state) => ({ to_state })),
     },
-    payments: (taskId) => refunds.get(taskId) ?? [],
+    payments: (taskId) => payments.get(taskId) ?? [],
     now: () => clock,
   });
   /** A quote that asked for updates, and the hire it became once paid. */
@@ -55,10 +57,22 @@ function world({ on = true, domainPerDay = 50 }: { on?: boolean; domainPerDay?: 
     const quoteId = randomUUID();
     notices.ask(quoteId, wallet, notices.check(address, wallet), clock + 3_600);
     const task = { id: randomUUID(), quote_id: quoteId, product, client: wallet, parent: null, state: "working", outcome: null, funded_at: null, events: ["paying", "working"] } as unknown as TaskRow & { events: string[] };
+    /** The hire as recorded, before its money is in: a job accepted, a run whose payment is still settling. */
+    const record = () => {
+      tasks.set(task.id, task);
+      if (product === "run") payments.set(task.id, [{ state: "pending", want: null, refunded: "0" }]);
+    };
+    /** Its money in: the job funded, the run's payment settled. */
+    const fund = () => {
+      if (product === "job") task.funded_at = clock;
+      else payments.set(task.id, [{ state: "held", want: null, refunded: "0" }]);
+    };
     return {
       quoteId,
       task,
-      pay: () => void tasks.set(task.id, task),
+      record,
+      fund,
+      pay: () => (record(), fund()),
       move: (state: TaskRow["state"], patch: Partial<TaskRow> = {}) => {
         Object.assign(task, { state, ...patch });
         task.events.push(state);
@@ -66,7 +80,7 @@ function world({ on = true, domainPerDay = 50 }: { on?: boolean; domainPerDay?: 
     };
   };
   const linkOf = (mail: OutgoingMail, kind: "confirm" | "stop") => new RegExp(`${DESK}/notices/${kind}/([A-Za-z0-9_-]+)`).exec(mail.text)![1]!;
-  return { db, notices, sent, refunds, hire, linkOf, mail, tick: () => notices.tick(), travel: (s: number) => void (clock += s), fail: (on: boolean) => void (failing = on) };
+  return { db, notices, sent, payments, hire, linkOf, mail, tick: () => notices.tick(), travel: (s: number) => void (clock += s), fail: (error: Error | null) => void (failing = error) };
 }
 
 test("nothing goes out until the hire is paid and its address confirmed, then one email when its report is ready", async () => {
@@ -117,10 +131,10 @@ test("a hire that stops before delivering, with money on its way back, gets one 
   for (const ask of w.sent) assert.equal(w.notices.confirm(w.linkOf(ask, "confirm")), true);
 
   run.move("failed");
-  w.refunds.set(run.task.id, [{ state: "pending", want: null, refunded: "0" }]);
+  w.payments.set(run.task.id, [{ state: "pending", want: null, refunded: "0" }]);
   await w.tick();
   assert.equal(w.sent.length, 3, "a payment still settling is waited for");
-  w.refunds.set(run.task.id, [{ state: "held", want: "refund", refunded: "0" }]);
+  w.payments.set(run.task.id, [{ state: "held", want: "refund", refunded: "0" }]);
   job.move("failed", { funded_at: 1_800_000_000 });
   await w.tick();
   assert.equal(w.sent.length, 4, "a job is waited for until the registry shows how it ended");
@@ -168,19 +182,52 @@ test("asking answers the same whatever the address: stopped, bounced, at its lim
   assert.deepEqual(w.sent.slice(before).map((m) => m.to[0]), ["new@example.com"], "only the address that may be written to is");
 });
 
-test("a wallet gets its links to confirm sent at most so many times a day, and is told so before it asks again", async () => {
+test("a wallet's limit counts the hires it paid for with updates, whatever their addresses, and tells it before it asks again", async () => {
   const w = world();
-  for (let i = 0; i < CONFIRMS_PER_WALLET; i++) w.hire(`c${i}@example.com`).pay();
+  // Every address here stopped updates, so none of these hires writes to anyone: they count all the same.
+  w.mail.suppress("global", "gone@example.com", "asked to stop");
+  for (let i = 0; i < PAID_PER_WALLET; i++) w.hire("gone@example.com").pay();
   await w.tick();
-  assert.equal(w.sent.length, CONFIRMS_PER_WALLET);
+  assert.equal(w.sent.length, 0);
   assert.throws(() => w.notices.check("next@example.com", W1), (e: Error & { code?: string; status?: number }) => e.code === "notice_limit" && e.status === 429);
   assert.equal(w.notices.check("next@example.com", W2), "next@example.com", "another wallet is not held to it");
   w.travel(86_401);
   assert.equal(w.notices.check("next@example.com", W1), "next@example.com", "and the next day it may ask again");
 });
 
-test("an address gets so many updates a day, the domain's daily limit holds for them too, and the rest wait for the next day", async () => {
-  const w = world({ domainPerDay: NOTICES_PER_ADDRESS + 30 });
+test("a hire's money must be in before anything is written to its address: a job funded, a run's payment settled", async () => {
+  const w = world();
+  const job = w.hire("ana@example.com", { product: "job" });
+  const run = w.hire("bo@example.com");
+  job.record();
+  run.record();
+  await w.tick();
+  assert.equal(w.sent.length, 0, "a job accepted and not funded, and a run whose payment is settling, write to no one");
+  job.fund();
+  run.fund();
+  await w.tick();
+  assert.deepEqual(w.sent.map((m) => m.to[0]).sort(), ["ana@example.com", "bo@example.com"]);
+  // A job nobody ever funded ends with no email, and its link was never sent.
+  const unfunded = w.hire("cy@example.com", { product: "job" });
+  unfunded.record();
+  unfunded.move("refunded", { outcome: "unfunded" });
+  await w.tick();
+  assert.deepEqual([w.sent.length, w.notices.held(unfunded.quoteId)!.state, w.notices.held(unfunded.quoteId)!.sealed], [2, "done", false]);
+});
+
+test("updates have a daily allowance of their own, and never count toward seat mail's", async () => {
+  const w = world({ perDay: 2 });
+  for (const a of ["a@example.com", "b@example.com", "c@example.com"]) w.hire(a, { wallet: `0x${a[0]!.repeat(40)}` }).pay();
+  await w.tick();
+  assert.equal(w.sent.length, 2, "past the allowance, the rest wait");
+  assert.equal(Number((w.db.prepare("select count(*) as n from mail_send_peers").get() as { n: number }).n), 0, "seat mail's daily count is untouched");
+  w.travel(86_401);
+  await w.tick();
+  assert.equal(w.sent.length, 3, "and go once there is room");
+});
+
+test("an address gets so many updates a day, and the rest wait for the next day", async () => {
+  const w = world();
   const hires: ReturnType<typeof w.hire>[] = [];
   for (let i = 0; i <= NOTICES_PER_ADDRESS; i++) {
     const h = w.hire("ana@example.com", { wallet: `0x${String(i).padStart(40, "b")}` });
@@ -199,16 +246,6 @@ test("an address gets so many updates a day, the domain's daily limit holds for 
   w.travel(86_401);
   await w.tick();
   assert.equal(w.sent.filter((m) => m.subject === "Your report is ready").length, NOTICES_PER_ADDRESS + 1, "the last one goes the next day");
-
-  const full = world({ domainPerDay: 1 });
-  full.mail.senders.sent("seat-1", full.mail.senders.hash("someone@example.com"));
-  const h = full.hire("ana@example.com");
-  h.pay();
-  await full.tick();
-  assert.equal(full.sent.length, 0, "a domain at its limit sends nothing more today");
-  full.travel(86_401);
-  await full.tick();
-  assert.equal(full.sent.length, 1, "and the link goes once there is room");
 });
 
 test("a stop link, from the body or the one-click header, stops every update to the address and works after its hire is gone", async () => {
@@ -230,32 +267,67 @@ test("a stop link, from the body or the one-click header, stops every update to 
   assert.equal(w.notices.confirm(w.linkOf(w.sent[0]!, "confirm")), false, "a stopped address cannot be confirmed again");
 });
 
-test("a send that fails is tried again, and given up after five tries", async () => {
+test("a send that may have failed is tried again where the provider drops repeats, never twice where it does not, and never after a refusal", async () => {
   const w = world();
   const h = w.hire("ana@example.com");
   h.pay();
-  w.fail(true);
+  w.fail(new ProviderError("The mail provider answered 503.", 503, false));
   for (let i = 0; i < 4; i++) await w.tick();
   assert.equal(w.notices.held(h.quoteId)!.state, "quoted");
-  w.fail(false);
+  w.fail(null);
   await w.tick();
-  assert.equal(w.sent.length, 1, "the fifth try goes through");
+  assert.equal(w.sent.length, 1, "the fifth try goes through, under the same idempotency key");
   const g = w.hire("bo@example.com");
   g.pay();
-  w.fail(true);
+  w.fail(new ProviderError("The mail provider answered 503.", 503, false));
   for (let i = 0; i < 5; i++) await w.tick();
-  assert.deepEqual([w.notices.held(g.quoteId)!.state, w.notices.held(g.quoteId)!.sealed], ["dropped", false]);
+  assert.deepEqual([w.notices.held(g.quoteId)!.state, w.notices.held(g.quoteId)!.sealed], ["dropped", false], "given up after five");
+
+  const refused = w.hire("cy@example.com");
+  refused.pay();
+  w.fail(new ProviderError("The mail provider answered 422.", 422, true));
+  await w.tick();
+  assert.deepEqual([w.notices.held(refused.quoteId)!.state, w.notices.held(refused.quoteId)!.sealed], ["dropped", false], "a refusal is final at once");
+
+  const mailgun = world({ dedupes: false });
+  const m = mailgun.hire("ana@example.com");
+  m.pay();
+  mailgun.fail(new ProviderError("The mail provider could not be reached (socket hang up).", null, false));
+  await mailgun.tick();
+  assert.equal(mailgun.notices.held(m.quoteId)!.state, "confirming", "an email that may have gone counts as sent");
+  mailgun.fail(null);
+  await mailgun.tick();
+  assert.equal(mailgun.sent.length, 0, "and is never sent a second time");
 });
 
-test("a quote that is never paid keeps its address only until its quote is long over; a desk with updates off takes none", async () => {
+test("a quote that is never paid keeps its address only until its quote is long over, and an address on the desk's own domain is refused", async () => {
   const w = world();
   const h = w.hire("ana@example.com");
   w.travel(3_600 + 3_600 + 1);
   await w.tick();
   assert.equal(w.notices.held(h.quoteId), null);
-  const off = world({ on: false });
-  assert.throws(() => off.notices.check("ana@example.com", W1), (e: Error & { code?: string }) => e.code === "notices_off");
   for (const bad of ["not an address", `seat-1-abc@${DOMAIN}`, `no-reply@${DOMAIN}`]) assert.throws(() => w.notices.check(bad, W1), (e: Error & { code?: string }) => e.code === "bad_request", bad);
+});
+
+test("what is due is deleted even while the desk's mail is off", async () => {
+  const w = world({ mailOn: false });
+  const h = w.hire("ana@example.com");
+  w.travel(2 * 3_600 + 1);
+  await w.tick();
+  assert.equal(w.notices.held(h.quoteId), null);
+});
+
+test("forgetting a store's requests, as a restore or a desk turned off does, keeps every stop", async () => {
+  const w = world();
+  const h = w.hire("ana@example.com");
+  h.pay();
+  await w.tick();
+  w.notices.stop(w.linkOf(w.sent[0]!, "stop"));
+  w.hire("bo@example.com");
+  assert.equal(forgetNotices(w.db), 2);
+  assert.deepEqual([w.notices.held(h.quoteId), Number((w.db.prepare("select count(*) as n from notice_log").get() as { n: number }).n)], [null, 0]);
+  assert.equal(w.mail.senders.blocked(w.mail.senders.hash("ana@example.com"), "notices"), true, "the stop stays");
+  assert.equal(forgetNotices(new DatabaseSync(":memory:")), 0, "a store that never had updates is left as it is");
 });
 
 test("the pages a link opens show what the link does, and only their form, posted back, does it", () => {

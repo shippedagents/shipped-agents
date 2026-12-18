@@ -109,7 +109,7 @@ const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoi
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
 const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "take_seats"]);
-const NOTIFY = "An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the hire is paid, and nothing more until the user follows it.";
+const NOTIFY = "An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it.";
 export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
 
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {

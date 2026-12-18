@@ -36,7 +36,6 @@ const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
   signature_required: { title: "Connect the wallet this belongs to", detail: "This needs a signature from the wallet that holds the hire or the seat. Connect that wallet and try again. Nothing was signed or charged." },
   client_outdated: { title: "Reload this page", detail: "This page is older than the desk. Reload it and try again. Nothing was signed or charged." },
   model_key_public: { title: "A public hire runs on the desk's model", detail: "To use your own Anthropic API key, keep the hire private to its parties and ask again. Nothing was quoted." },
-  notices_off: { title: "Email updates are off on this desk", detail: "Ask again without an email address. Nothing was quoted." },
   notice_limit: { title: "Too many email updates today", detail: "This wallet has asked for email updates on as many hires as a day allows. Ask again without an email address, or tomorrow. Nothing was quoted." },
   settlement_pending: { title: "Your payment is still settling", detail: "The payment was sent and is not confirmed yet. It may still land, so do not pay again. Reload this page in a few minutes to see where the hire stands." },
   payment_not_settled: { title: "The payment did not go through", detail: "The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new quote to pay again." },
@@ -79,7 +78,7 @@ export function problemOf(error: unknown): Problem {
     const wait = error.retryAfter;
     if (error.code === "no_agent") return { kind: "busy", ...DESK.no_agent!, wait, code: error.code };
     // The desk's words for these name an API address to follow; the page says what to do in its own.
-    if (error.code === "settlement_pending" || error.code === "payment_not_settled" || error.code === "signature_required" || error.code === "client_outdated" || error.code === "model_key_public" || error.code === "notices_off") return { kind: "desk", ...DESK[error.code]!, wait: null, code: error.code };
+    if (error.code === "settlement_pending" || error.code === "payment_not_settled" || error.code === "signature_required" || error.code === "client_outdated" || error.code === "model_key_public") return { kind: "desk", ...DESK[error.code]!, wait: null, code: error.code };
     // The engagement is recorded and the job could not open on it, so this quote is spent: only a new one goes on.
     if (error.code === "not_opened") return { kind: "expired", title: "The job could not be opened", detail: error.message, wait: null, code: error.code };
     // The desk's own words name the upload route; the page sends the files itself when the client continues.

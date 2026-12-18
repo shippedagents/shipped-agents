@@ -350,7 +350,7 @@ test("hire job and hire run send --notify-email with the quote, and a seat takes
   // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
   assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", "--notify-email", "ana@example.com"]), EXIT.refused, t.text());
   assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]]);
-  assert.match(t.text(), /does not send email updates/);
+  assert.match(t.text(), /This desk sends no email updates\./);
   const seat = terminal(key, { fetch });
   assert.equal(await seat.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--yes", "--max", "5", "--notify-email", "ana@example.com"]), EXIT.usage);
   assert.match(seat.text(), /--notify-email goes with hire job or hire run/);

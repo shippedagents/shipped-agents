@@ -212,7 +212,7 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
                         The same, with the key read from a file that holds it alone.
   --notify-email <address>
                         Get one email at this address when the hire is done, after you confirm it with the link
-                        sent there once the hire is paid. Only where the desk's config shows notices: true.
+                        sent there once the job is funded. Only where the desk's config shows notices: true.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.

@@ -1105,7 +1105,7 @@
                         }
                       },
                       "notifyEmail": {
-                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
                         "type": "string",
                         "maxLength": 254,
                         "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
@@ -1258,7 +1258,7 @@
                         "maxLength": 512
                       },
                       "notifyEmail": {
-                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
                         "type": "string",
                         "maxLength": 254,
                         "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
@@ -2708,7 +2708,7 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (notices_off).",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request).",
             "content": {
               "application/json": {
                 "schema": {
@@ -38972,7 +38972,7 @@
                 }
               },
               "notifyEmail": {
-                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
                 "type": "string",
                 "maxLength": 254,
                 "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
@@ -39125,7 +39125,7 @@
                 "maxLength": 512
               },
               "notifyEmail": {
-                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the hire is paid; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
                 "type": "string",
                 "maxLength": 254,
                 "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"

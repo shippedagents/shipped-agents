@@ -19,7 +19,7 @@ import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
-import { createNotices, type Notices } from "./notices.ts";
+import { createNotices, forgetNotices, type Notices } from "./notices.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
 import { fundingNeeds } from "./funding.ts";
@@ -315,9 +315,14 @@ export async function boot(config: Config, options: BootOptions) {
     },
     log: (message, level = "info") => log[level](message),
   });
-  // A client's email updates on a job or a run go through the same provider, domain and limits as seat mail.
-  const notices = createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, on: config.notices, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), log: (message, level = "info") => log[level](message) });
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys });
+  // A client's email updates on a job or a run go through seat mail's provider and domain, on an allowance of their own.
+  // Off, nothing of them exists, and whatever a desk that had them on kept is forgotten.
+  const notices = config.notices ? createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), log: (message, level = "info") => log[level](message) }) : null;
+  if (!notices) {
+    const forgotten = forgetNotices(store.db);
+    if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
+  }
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

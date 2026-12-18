@@ -14,6 +14,7 @@ import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { expireCodes } from "./invites.ts";
+import { forgetNotices } from "./notices.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import { BackupError, backupBlobs, backupFrames, EpochMismatch, filesUnder, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
@@ -262,8 +263,9 @@ function dropRestoredAlerts(dataDir: string, log: Logger) {
  * Restores a backup into the data directory. The backup cannot say which invite codes were spent after it was taken,
  * so every code it held expires: at the earliest of its own expiry, the backup's time and now, since either clock may
  * run ahead of the other, and all of them when the backup names no time. Nor can it say which clients' model keys were
- * replaced or removed since, so none of them is restored: each client stores its key again. Both happen in the staged
- * copy before it is marked complete, so a restart at any point after boots a desk with neither.
+ * replaced or removed since, so none of them is restored: each client stores its key again. Nor which email updates were
+ * stopped or sent since, so every pending request is forgotten; the stops it held stay. All of it happens in the staged
+ * copy before it is marked complete, so a restart at any point after boots a desk with none of it.
  */
 export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger, now: () => number = () => Math.floor(Date.now() / 1000), limit?: { bytes: number; files: number }) {
   return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
@@ -274,6 +276,9 @@ export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8
     const db = new DatabaseSync(join(staging, STORE));
     try {
       log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, Math.min(at ?? 0, now())), backupAt: at });
+      // Nor which email updates were stopped, confirmed or sent since: every pending one is forgotten. Stops stay.
+      const requests = forgetNotices(db);
+      if (requests) log.info("restore: forgot the email update requests the backup held; their clients ask again on their next hire", { requests });
     } finally {
       db.close();
     }

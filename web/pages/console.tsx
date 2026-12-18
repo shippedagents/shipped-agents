@@ -1402,7 +1402,7 @@ function NoticeField({ product, value, onInput, refused }: { product: "job" | "r
   const typed = value.trim();
   const error = (typed !== "" && !EMAIL.test(typed)) || refused ? "Give one email address, such as you@example.com." : null;
   return (
-    <Field id="c-notify" label="Email me when it is done (optional)" error={error} hint={`One email when the ${product === "run" ? "report is ready" : "job is delivered"}, or if the hire stops before that and your payment comes back. A link to confirm the address arrives first, once you pay. This browser does not keep the address.`}>
+    <Field id="c-notify" label="Email me when it is done (optional)" error={error} hint={`One email when the ${product === "run" ? "report is ready" : "job is delivered"}, or if the hire stops before that and your payment comes back. A link to confirm the address arrives first, once you ${product === "run" ? "pay" : "fund the job"}. This browser does not keep the address.`}>
       <input type="email" {...described("c-notify", { hint: true, error })} value={value} onInput={(e) => onInput(e.currentTarget.value)} autoComplete="email" spellcheck={false} maxLength={254} placeholder="you@example.com" />
     </Field>
   );

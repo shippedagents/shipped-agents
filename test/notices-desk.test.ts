@@ -36,11 +36,11 @@ test("a run asked with an address: the address is in no term or answer, a link t
   assert.deepEqual(q.notices, [NOTICE_ASKED]);
   const row = d.store.quotes.get(q.quoteId)!;
   for (const [what, text] of [["the answer", JSON.stringify(q)], ["the quote kept", JSON.stringify(row)], ["the quote as read", await (await d.request(`/v1/quotes/${q.quoteId}`)).text()]]) assert.equal(text!.toLowerCase().includes("ana.ruiz"), false, what);
-  assert.deepEqual(d.notices.held(q.quoteId), { state: "quoted", sealed: true, sent: null, taskId: null, endsAt: null });
+  assert.deepEqual(d.notices!.held(q.quoteId), { state: "quoted", sealed: true, sent: null, taskId: null, endsAt: null });
 
   const taskId = await pay(client, q);
   assert.equal((await (await d.request(`/v1/tasks/${taskId}`)).text()).includes("ana.ruiz"), false, "nor in the task anyone reads");
-  await d.notices.tick();
+  await d.notices!.tick();
   assert.equal(sent.length, 1);
   assert.deepEqual([sent[0]!.to, sent[0]!.subject], [[ADDRESS], "Confirm email updates for your hire"]);
 
@@ -49,18 +49,18 @@ test("a run asked with an address: the address is in no term or answer, a link t
   const page = await d.request(confirm);
   assert.equal(page.status, 200);
   assert.match(await page.text(), /<form method="post">/);
-  assert.equal(d.notices.held(q.quoteId)!.state, "confirming");
+  assert.equal(d.notices!.held(q.quoteId)!.state, "confirming");
   const done = await d.request(confirm, { method: "POST" });
   assert.equal(done.status, 200);
   assert.match(await done.text(), /This address gets one email when your hire is done\./);
   assert.match(done.headers.get("content-security-policy")!, /form-action 'self'/);
 
   d.store.tasks.move(taskId, "working", "delivered");
-  await d.notices.tick();
+  await d.notices!.tick();
   assert.deepEqual(sent.slice(1).map((m) => [m.to[0], m.subject]), [[ADDRESS, "Your report is ready"]]);
   assert.ok(sent[1]!.text.includes(`${DESK}/tasks/${taskId}/report`));
   assert.equal(sent[1]!.text.includes(runBody.brief), false, "the brief is not in it");
-  assert.equal(d.notices.held(q.quoteId)!.sealed, false, "the address is deleted with its one email");
+  assert.equal(d.notices!.held(q.quoteId)!.sealed, false, "the address is deleted with its one email");
   assert.equal((await d.request(confirm, { method: "POST" })).status, 404, "the link to confirm is spent");
 
   // The stop link in the header, posted as a provider's one-click unsubscribe does.

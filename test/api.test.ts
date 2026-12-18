@@ -40,11 +40,14 @@ after(() => d.stop());
 
 const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 7 * 86_400, reviewer });
 
-test("a desk that sends no email updates says so in its config, and refuses a quote that asks for them", async () => {
+test("a desk that sends no email updates has none of them: no field in its config, no table, no page, and a quote that asks is a bad request", async () => {
   // Refused before any agent is picked for it.
   const res = await d.post("/v1/quotes", { product: "run", client: (await d.client()).address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs.", notifyEmail: "ana@example.com" });
-  assert.deepEqual([res.status, ((await res.json()) as { detail: string }).detail], [400, NOTICES_OFF]);
-  assert.equal(((await (await d.request("/v1/config")).json()) as { notices?: boolean }).notices, false);
+  const refusal = (await res.json()) as { error: string; detail: string };
+  assert.deepEqual([res.status, refusal.error, refusal.detail], [400, "bad_request", NOTICES_OFF]);
+  assert.equal("notices" in ((await (await d.request("/v1/config")).json()) as object), false);
+  assert.deepEqual(d.store.db.prepare("select name from sqlite_master where name like 'notice%'").all(), []);
+  for (const method of ["GET", "POST"]) assert.doesNotMatch(await (await d.request("/notices/stop/abcdefghijklmnopqrstuvwx", { method })).text(), /email updates/i, method);
 });
 
 test("every route the app serves is in the OpenAPI document, and nothing else is", () => {

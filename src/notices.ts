@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { htmlOf, mailable, type Mail, type MailProvider, type OutgoingMail } from "./email.ts";
+import { htmlOf, mailable, ProviderError, type Mail, type MailProvider, type OutgoingMail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Note } from "./log.ts";
 import { escape, layout, RECORD_HEADERS } from "./pages.ts";
@@ -13,18 +13,20 @@ import type { TaskRow } from "./store.ts";
  * it is sent until that link is used. Then one email when the hire is done: its report is ready, or it stopped before
  * delivering and the client's payment is coming back. Nothing else is ever sent, and nothing private is in any of them.
  *
- * The address is sealed by the quote's id, never in the terms, the report, the evidence or any answer, and deleted once
- * the one email is sent, or soon after the hire ends. Asking for updates answers the same whatever the address: whether
- * it was ever seen, stopped, or limited is never told. Mail goes through the desk's provider and domain (src/email.ts),
- * from a no-reply address, under the domain's daily limit and its list of people never to mail.
+ * The link to confirm goes only once a job is funded or a run's payment settled, so writing to a stranger costs the
+ * asker a hire. The address is sealed by the quote's id, never in the terms, the report, the evidence or any answer, and
+ * deleted once the one email is sent, or soon after the hire ends. Asking for updates answers the same whatever the
+ * address: whether it was ever seen, stopped, or limited is never told. Mail goes through seat mail's provider and
+ * domain (src/email.ts), from a no-reply address, under a daily allowance of its own and the domain's list of people
+ * never to mail. Off (SA_CLIENT_NOTICES unset), none of this exists: no table, no page, no field in /v1/config.
  */
 
 /** How long a request is kept after its hire ends, so a late confirmation still gets its one email. */
 export const NOTICE_WINDOW = 3 * 86_400;
 /** Links to confirm one address, in a day, whoever asks: past this, the address is not written to, and nobody is told. */
 export const CONFIRMS_PER_ADDRESS = 3;
-/** Links to confirm, sent for one wallet's hires in a day. */
-export const CONFIRMS_PER_WALLET = 10;
+/** Hires with updates one wallet pays for in a day, counted as each is paid, whatever its address. */
+export const PAID_PER_WALLET = 10;
 /** Updates one address gets in a day. More wait for the next day. */
 export const NOTICES_PER_ADDRESS = 20;
 const DAY = 86_400;
@@ -32,16 +34,19 @@ const DAY = 86_400;
 const QUOTE_GRACE = 3_600;
 /** Sends a request may fail before it is given up. */
 const TRIES = 5;
-/** What notices are counted under in the domain's limits and its list of people never to mail. */
+/** What a stop is kept under in the domain's list of people never to mail: seat mail keeps its own. */
 const SCOPE = "notices";
 const FROM_NAME = "Shipped Agents";
 
 /** Said with every quote that asks for updates, whatever the address: it tells nothing about it. */
-export const NOTICE_ASKED = "A link to confirm the email address you gave goes there once the hire is paid. After it is confirmed, the address gets one email when the hire is done, and nothing else.";
-export const NOTICES_OFF = "This desk does not send email updates now. Ask again without notifyEmail.";
+export const NOTICE_ASKED = "A link to confirm the email address you gave goes there once the hire's money is in: a job funded, or a run's payment settled. After it is confirmed, the address gets one email when the hire is done, and nothing else.";
+/** Why a quote that asks for updates is refused by a desk that sends none: a field it does not take. */
+export const NOTICES_OFF = "notifyEmail: This desk sends no email updates. Ask again without notifyEmail.";
 
 type State = "quoted" | "confirming" | "confirmed" | "done" | "dropped";
 type Kind = "confirm" | "ready" | "stopped";
+/** What the log counts: an email of each kind, and a hire with updates paid for. */
+type Logged = Kind | "paid";
 
 interface Row {
   id: string;
@@ -51,6 +56,7 @@ interface Row {
   sealed: Uint8Array | null;
   state: State;
   task_id: string | null;
+  paid_at: number | null;
   quote_ends: number;
   asked_at: number | null;
   confirmed_at: number | null;
@@ -64,7 +70,7 @@ const DB = `
 create table if not exists notice_keys (id integer primary key check (id = 1), sealed blob not null);
 create table if not exists notice_requests (
   id text primary key, quote_id text not null unique, wallet text not null, peer_hash text not null, sealed blob,
-  state text not null, task_id text, quote_ends integer not null, asked_at integer, confirmed_at integer, sent text,
+  state text not null, task_id text, paid_at integer, quote_ends integer not null, asked_at integer, confirmed_at integer, sent text,
   tries integer not null default 0, ends_at integer, created_at integer not null
 );
 create index if not exists notice_requests_state on notice_requests(state);
@@ -79,10 +85,10 @@ export interface NoticeOptions {
   db: DatabaseSync;
   sealer: Sealer;
   provider: MailProvider | null;
-  /** The desk's mail, whose domain, limits and list of people never to mail these share. */
+  /** Seat mail, whose domain and list of people never to mail these share. */
   mail: Mail["senders"];
-  /** SA_CLIENT_NOTICES. Off: no new request is taken, and the ones already taken still end as asked. */
-  on: boolean;
+  /** Emails the desk sends in a day, links to confirm included (SA_CLIENT_NOTICES_PER_DAY): an allowance of their own. */
+  perDay: number;
   publicUrl: string;
   tasks: { get(id: string): TaskRow | undefined; forQuote(quoteId: string): TaskRow | undefined; events(id: string): { to_state: string }[] };
   payments: Payments;
@@ -107,9 +113,21 @@ export function noticeText(kind: Kind, task: Pick<TaskRow, "id" | "product">, li
   return { subject: "Your hire stopped, and your payment is coming back", text: `The agent stopped before it delivered. ${money}\n\nDetails are on your task page:\n${page}\n\n${footer}` };
 }
 
-export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks, payments, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: NoticeOptions) {
+/**
+ * Forgets every request a store holds, with what was counted for its limits. Stops are seat mail's and stay. For a desk
+ * restored from a backup, which cannot tell which requests were stopped or done since, and for one that turned updates
+ * off. Returns how many requests there were.
+ */
+export function forgetNotices(db: DatabaseSync): number {
+  if (!db.prepare("select 1 from sqlite_master where type = 'table' and name = 'notice_requests'").get()) return 0;
+  const n = Number((db.prepare("select count(*) as n from notice_requests").get() as { n: number }).n);
+  db.exec("delete from notice_requests; delete from notice_log;");
+  return n;
+}
+
+export function createNotices({ db, sealer, provider, mail, perDay, publicUrl, tasks, payments, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: NoticeOptions) {
   db.exec(DB);
-  const enabled = on && provider !== null && mail.domain !== "";
+  const enabled = provider !== null && mail.domain !== "";
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null | Uint8Array)[]) => db.prepare(sql).run(...args);
@@ -124,9 +142,10 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
   const label = (id: string) => `notice:${id}`;
   const addressOf = (row: Row) => (row.sealed ? sealer.open(row.sealed, label(row.id)).toString("utf8") : null);
   const forget = (id: string, state: State) => run("update notice_requests set sealed = null, state = ? where id = ?", state, id);
-  const logged = (kind: Kind, wallet: string, hash: string) => run("insert into notice_log (kind, wallet, peer_hash, at) values (?, ?, ?, ?)", kind, wallet, hash, now());
-  const sentToday = (column: "wallet" | "peer_hash", value: string, kinds: Kind[]) =>
-    count(`select count(*) as n from notice_log where ${column} = ? and kind in (${kinds.map(() => "?").join(",")}) and at >= ?`, value, ...kinds, now() - DAY);
+  const logged = (kind: Logged, wallet: string, hash: string) => run("insert into notice_log (kind, wallet, peer_hash, at) values (?, ?, ?, ?)", kind, wallet, hash, now());
+  const today = (kinds: Logged[], column?: "wallet" | "peer_hash", value?: string) =>
+    count(`select count(*) as n from notice_log where kind in (${kinds.map(() => "?").join(",")}) and at >= ?${column ? ` and ${column} = ?` : ""}`, ...kinds, now() - DAY, ...(value !== undefined ? [value] : []));
+  const EMAILS: Logged[] = ["confirm", "ready", "stopped"];
 
   /** A link that does one thing, sealed so it can be neither read nor made by anyone else. */
   const token = (body: { do: "confirm" | "stop"; peer: string; id?: string }) => Buffer.from(sealer.seal(Buffer.from(JSON.stringify(body)), "notices:link")).toString("base64url");
@@ -140,6 +159,11 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
   };
   const stopLink = (hash: string) => `${publicUrl}/notices/stop/${token({ do: "stop", peer: hash })}`;
 
+  /**
+   * One email. A provider's refusal (4xx) is final and is never tried again. A failure that may have sent it is tried
+   * again only at a provider that drops a repeat by its idempotency key; at one that does not, the email counts as sent,
+   * since a second copy is worse than none.
+   */
   async function send(row: Row, kind: Kind, task: TaskRow): Promise<"sent" | "failed"> {
     const to = addressOf(row)!;
     const stop = stopLink(row.peer_hash);
@@ -158,25 +182,36 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
       references: [],
       listUnsubscribe: `<${stop}>`,
       oneClick: true,
-      // The same email sent again, after a failure the provider may not have seen, is one email at a provider that dedupes.
       idempotencyKey: createHmac("sha256", key).update(`send\n${row.id}\n${kind}`).digest("hex").slice(0, 48),
     };
     try {
       await provider!.send(outgoing);
     } catch (error) {
+      const refused = error instanceof ProviderError && error.certain;
       const tries = row.tries + 1;
+      const last = refused || tries >= TRIES;
+      if (!refused && !provider!.dedupes) {
+        log(`notices: an email for task ${task.id} may have gone out (${(error as Error).message.slice(0, 160)}); it is not sent again`, "warn");
+        logged(kind, row.wallet, row.peer_hash);
+        return "sent";
+      }
       run("update notice_requests set tries = ? where id = ?", tries, row.id);
-      log(`notices: an email for task ${task.id} was not sent (${(error as Error).message.slice(0, 160)})${tries >= TRIES ? "; given up" : ""}`, "warn");
-      if (tries >= TRIES) forget(row.id, "dropped");
+      log(`notices: an email for task ${task.id} was not sent (${(error as Error).message.slice(0, 160)})${last ? "; given up" : ""}`, "warn");
+      if (last) forget(row.id, "dropped");
       return "failed";
     }
     logged(kind, row.wallet, row.peer_hash);
-    mail.sent(SCOPE, row.peer_hash);
     return "sent";
   }
 
-  /** Whether the domain may send one more message today. */
-  const domainRoom = () => mail.sentSince(now() - DAY) < mail.domainPerDay;
+  /** Whether the desk may send one more email update today, within their own allowance. */
+  const room = () => today(EMAILS) < perDay;
+
+  /**
+   * Whether the hire's money is in: a job funded, or a run's payment settled. Until then nothing is written to the
+   * address, so asking for updates on a hire nobody pays for mails no one.
+   */
+  const paid = (task: TaskRow) => (task.product === "job" ? task.funded_at !== null : payments(task.id).some((p) => p.state !== "pending" && p.state !== "void"));
 
   /**
    * What a hire's one email says, once it is known: `ready` once it delivered, `stopped` once it ended before that with
@@ -185,43 +220,48 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
   function outcomeOf(task: TaskRow): "ready" | "stopped" | "none" | null {
     if (task.state === "delivered" || tasks.events(task.id).some((e) => e.to_state === "delivered")) return "ready";
     if (task.product === "job") {
-      // The registry credits a job's money back on a concede, or before the work when the job is refunded.
-      if (task.state === "refunded") return "stopped";
-      if (task.state !== "failed") return task.state === "paid" || task.state === "ended" ? "none" : null;
-      if (task.outcome === null) return null;
-      return task.outcome === "conceded" && task.funded_at !== null ? "stopped" : "none";
+      if (task.state !== "failed" && task.state !== "refunded") return task.state === "paid" || task.state === "ended" ? "none" : null;
+      // The registry credits a job's money back on a concede, or before the work; a job nobody funded had none to give.
+      if (task.outcome === null && task.state === "failed") return null;
+      return task.funded_at !== null && task.outcome !== "unfunded" ? "stopped" : "none";
     }
     if (task.state !== "failed") return task.state === "paid" || task.state === "refunded" || task.state === "ended" ? "none" : null;
-    const paid = payments(task.id);
+    const kept = payments(task.id);
     // A payment still settling may yet land, and then goes back: wait until the till knows.
-    if (paid.some((p) => p.state === "pending" && p.want !== "refund")) return null;
-    return paid.some((p) => p.want === "refund" || p.state === "refunded" || BigInt(p.refunded || "0") > 0n) ? "stopped" : "none";
+    if (kept.some((p) => p.state === "pending" && p.want !== "refund")) return null;
+    return kept.some((p) => p.want === "refund" || p.state === "refunded" || BigInt(p.refunded || "0") > 0n) ? "stopped" : "none";
   }
 
   const final = (task: TaskRow, outcome: ReturnType<typeof outcomeOf>) => outcome === "stopped" || outcome === "none" || (outcome === "ready" && ["paid", "refunded", "ended", "failed"].includes(task.state));
 
   async function pass(row: Row) {
     const task = row.task_id ? (tasks.get(row.task_id) ?? null) : (tasks.forQuote(row.quote_id) ?? null);
-    if (!task) {
-      if (now() > row.quote_ends + QUOTE_GRACE) run("delete from notice_requests where id = ?", row.id);
-      return;
-    }
+    if (!task) return;
     if (!row.task_id) run("update notice_requests set task_id = ? where id = ?", task.id, row.id);
     const outcome = outcomeOf(task);
     if (row.ends_at === null && final(task, outcome)) run("update notice_requests set ends_at = ? where id = ?", now() + NOTICE_WINDOW, row.id);
+    // Counted as the hire is paid, whatever becomes of its address, stopped or not: the wallet's limit says nothing of it.
+    let over = false;
+    if (row.paid_at === null && paid(task)) {
+      over = today(["paid"], "wallet", row.wallet) >= PAID_PER_WALLET;
+      logged("paid", row.wallet, row.peer_hash);
+      run("update notice_requests set paid_at = ? where id = ?", now(), row.id);
+      row.paid_at = now();
+    }
     if (row.state === "done" || row.state === "dropped") return;
-    if (mail.blocked(row.peer_hash, SCOPE)) return forget(row.id, "dropped");
+    if (mail.blocked(row.peer_hash, SCOPE) || over) return forget(row.id, "dropped");
     if (row.state === "quoted") {
       if (outcome === "none") return forget(row.id, "done");
-      // Past either limit the address is not written to, and nobody is told: asking says the same whatever happens here.
-      if (sentToday("peer_hash", row.peer_hash, ["confirm"]) >= CONFIRMS_PER_ADDRESS || sentToday("wallet", row.wallet, ["confirm"]) >= CONFIRMS_PER_WALLET) return forget(row.id, "dropped");
-      if (!domainRoom()) return;
+      if (row.paid_at === null) return;
+      // Past this the address is not written to, and nobody is told: asking says the same whatever happens here.
+      if (today(["confirm"], "peer_hash", row.peer_hash) >= CONFIRMS_PER_ADDRESS) return forget(row.id, "dropped");
+      if (!room()) return;
       if ((await send(row, "confirm", task)) === "sent") run("update notice_requests set state = 'confirming', asked_at = ?, tries = 0 where id = ?", now(), row.id);
       return;
     }
     if (row.state !== "confirmed" || outcome === null) return;
     if (outcome === "none") return forget(row.id, "done");
-    if (sentToday("peer_hash", row.peer_hash, ["ready", "stopped"]) >= NOTICES_PER_ADDRESS || !domainRoom()) return;
+    if (today(["ready", "stopped"], "peer_hash", row.peer_hash) >= NOTICES_PER_ADDRESS || !room()) return;
     if ((await send(row, outcome, task)) === "sent") {
       run("update notice_requests set sent = ?, sealed = null, state = 'done' where id = ?", outcome, row.id);
       log(`notices: the ${outcome} email for task ${task.id} went out`);
@@ -236,16 +276,14 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
      * the request or the wallet, never about the address: one is answered the same whether or not it was ever seen.
      */
     check(address: string, wallet: string): string {
-      if (!enabled) throw new DeskError(400, "notices_off", NOTICES_OFF);
       const bare = mailable(address);
       if (!bare) throw new DeskError(400, "bad_request", "notifyEmail: Give one email address, such as you@example.com.");
       if (bare.endsWith(`@${mail.domain}`)) throw new DeskError(400, "bad_request", "notifyEmail: Give an address outside this desk's own mail domain.");
-      const asked = sentToday("wallet", wallet.toLowerCase(), ["confirm"]);
-      if (asked >= CONFIRMS_PER_WALLET) throw new DeskError(429, "notice_limit", `This wallet has asked for email updates on ${CONFIRMS_PER_WALLET} hires today, the most a day. Ask again without notifyEmail, or tomorrow.`, 3_600);
+      if (today(["paid"], "wallet", wallet.toLowerCase()) >= PAID_PER_WALLET) throw new DeskError(429, "notice_limit", `This wallet has paid for ${PAID_PER_WALLET} hires with email updates today, the most a day. Ask again without notifyEmail, or tomorrow.`, 3_600);
       return bare;
     },
 
-    /** Keeps a checked address, sealed by the quote's id, until its hire is paid or the quote is long over. */
+    /** Keeps a checked address, sealed by the quote's id, for the hire the quote becomes, or until the quote is long over. */
     ask(quoteId: string, wallet: string, address: string, quoteEnds: number) {
       const id = randomUUID();
       run(
@@ -262,6 +300,12 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
 
     /** One pass: links to confirm for hires just paid, the one email for hires just done, and the deletes that are due. */
     async tick() {
+      // What is due is deleted whether or not mail can go out: an ended hire's window, and a quote nobody paid.
+      run("delete from notice_requests where ends_at is not null and ends_at < ?", now());
+      for (const row of all<Pick<Row, "id" | "quote_id">>("select id, quote_id from notice_requests where task_id is null and quote_ends < ?", now() - QUOTE_GRACE)) {
+        if (!tasks.forQuote(row.quote_id)) run("delete from notice_requests where id = ?", row.id);
+      }
+      run("delete from notice_log where at < ?", now() - 2 * DAY);
       if (provider === null) return;
       // A request that is done is still looked at until its hire ends, which starts the window it is deleted after.
       const rows = all<Row>("select * from notice_requests where state in ('quoted', 'confirming', 'confirmed') or ends_at is null order by created_at");
@@ -272,8 +316,6 @@ export function createNotices({ db, sealer, provider, mail, on, publicUrl, tasks
           log(`notices: a request could not be handled (${(error as Error).message.slice(0, 160)})`, "warn");
         }
       }
-      run("delete from notice_requests where ends_at is not null and ends_at < ?", now());
-      run("delete from notice_log where at < ?", now() - 2 * DAY);
     },
 
     /** The confirming link: true once the request it names is confirmed, false for any link that does not hold now. */

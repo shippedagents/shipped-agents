@@ -205,8 +205,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
       seats.wake(holding, wake);
     },
   });
-  const notices = createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, on: config.notices, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), now: () => Math.floor(Date.now() / 1000) });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys, notices: notices.enabled ? notices : null });
+  const notices = config.notices && createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), now: () => Math.floor(Date.now() / 1000) });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys, notices: notices && notices.enabled ? notices : null });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
