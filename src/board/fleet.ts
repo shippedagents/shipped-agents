@@ -1,5 +1,6 @@
 import { getAddress, zeroAddress } from "viem";
 import { z } from "zod";
+import { MAX_AGENTS } from "../config.ts";
 import { DeskError } from "../errors.ts";
 
 const positive = z.int().positive();
@@ -15,8 +16,8 @@ const fleet = z.strictObject({
   origin: z.string(), site: z.string(), title: z.string(),
   poster: address, rewardMicro: positive.max(10_000_000).multipleOf(20), totalMicro: positive.max(10_000_000),
   maxBondMicro: positive.max(500_000), gasWei: z.string().regex(/^[1-9]\d{0,14}$/), modelNanos: positive.max(1_000_000_000),
-  names: z.array(name).min(1).max(25),
-  signedIn: z.array(z.strictObject({ agentId: positive, wallet: address, name, enrolled: positive })).max(25).default([]),
+  names: z.array(name).min(1).max(MAX_AGENTS),
+  signedIn: z.array(z.strictObject({ agentId: positive, wallet: address, name, enrolled: positive })).max(MAX_AGENTS).default([]),
 });
 export type BoardFleet = z.infer<typeof fleet>;
 

@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import { keysOut } from "../deskkey.ts";
 import { shown } from "../hostile.ts";
 import { busyWait, type MessagesApi } from "../model.ts";
 import { boundedUsageOf, priceOf, promptBytes, STANDARD_REQUEST } from "../prices.ts";
@@ -127,7 +128,7 @@ interface Ask<T> {
 /**
  * One metered, structured request: the answer and what it cost, or an error that names neither. A request the provider
  * refused with a status never started: it is tried again after a wait while it is refused for load, and then ends in
- * ReportRefused, which charged nothing.
+ * ReportRefused, which charged nothing. So does one the desk had no model key to send on.
  */
 async function ask<T>({ api, model, system, content, type, bytes, input, output, reserve, wait, busyFor, effort = "low" }: Ask<T>): Promise<{ value: T; costNanos: bigint }> {
   const params: Parameters<MessagesApi["stream"]>[0] = {
@@ -147,6 +148,7 @@ async function ask<T>({ api, model, system, content, type, bytes, input, output,
       try {
         return await api.stream(params, { maxRetries: 0, signal: AbortSignal.timeout(90_000) }).finalMessage();
       } catch (error) {
+        if (keysOut(error)) throw new ReportRefused("The desk has no model key it can use, so the request was not answered. Nothing was charged; draft again once an operator restores a key.");
         if (!(error instanceof Anthropic.APIError) || typeof error.status !== "number") throw error;
         const pause = busyWait(error, tries);
         if (pause === null || waited + pause > busyFor) throw new ReportRefused("The model refused the report request. Nothing was charged; draft again later.");

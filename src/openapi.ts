@@ -11,7 +11,7 @@ import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, bundleQuoteSchema, capacitySchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, sweepBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest, seatQuoteRequest } from "./quote.ts";
-import { BUNDLE_MAX, bundleRequest } from "./bundles.ts";
+import { BUNDLE_MAX, bundleRequest, SEAT_BY_SEAT_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 import { revisionBody } from "./revisions.ts";
@@ -20,8 +20,21 @@ import { tradingRecordSchema } from "./trading/shape.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
-/** A bundle's signatures: one for each seat's engagement, in the bundle's order, each over that seat's own typedData. */
-export const bundleSignatures = z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(BUNDLE_MAX).describe("The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes.") });
+/**
+ * A bundle's consent: one signature over the team's typedData, which covers every seat, or one for each seat's own
+ * engagement, in the bundle's order, for a bundle of SEAT_BY_SEAT_MAX seats or fewer.
+ */
+export const bundleSignatures = z.union([
+  z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the bundle's team.typedData.").describe("The client's EIP-712 signature over team.typedData. It covers every seat.") }),
+  z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(SEAT_BY_SEAT_MAX).describe(`In place of signature, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry.`) }),
+], {
+  error: ({ input }) => {
+    const { signatures } = (input ?? {}) as { signatures?: unknown };
+    return Array.isArray(signatures) && signatures.length > SEAT_BY_SEAT_MAX
+      ? `signatures covers a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, and this has ${signatures.length}. For a larger bundle, sign team.typedData once and send it as { signature }; an up-to-date Shipped Agents package does. Nothing was charged.`
+      : "Send { signature }, over the bundle's team.typedData, or { signatures }, one over each seat's own typedData.";
+  },
+});
 
 const uuid = z.uuid();
 const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
@@ -98,7 +111,7 @@ export const ROUTES: Route[] = [
     summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
   },
   {
     method: "post",
@@ -167,7 +180,7 @@ export const ROUTES: Route[] = [
       200: { description: "This quote was already paid: the same task, nothing charged.", schema: paidSchema },
       400: problem("Not a run or seat quote, or a bad body."),
       401: problem("Not the client's signature."),
-      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
+      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
       409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing)."),
@@ -181,26 +194,26 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/bundles",
-    summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.`,
+    summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms, sign team.typedData once for all of them, then pay the total once.`,
     tag: "hire",
     body: bundleRequest.extend({ request: seatQuoteRequest.omit({ agentId: true, agent: true }) }),
-    responses: { 201: { description: "The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
+    responses: { 201: { description: "The bundle: its total, when its first quote expires, every seat's quote, and the team's engagement to sign.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
   },
   { method: "get", path: "/v1/bundles/:id", summary: "A bundle and each seat's task once taken.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The bundle.", schema: bundleViewSchema }, 404: problem("No bundle has that id.") } },
   {
     method: "post",
     path: "/v1/bundles/:id/pay",
-    summary: "Pay a bundle over x402, with one signature for each seat's engagement, in the bundle's order, each the client's own over that seat's typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
+    summary: `Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.`,
     tag: "hire",
     auth: "x402",
     params: { id: uuid },
     body: bundleSignatures,
     responses: {
-      202: { description: "Paid. Each seat's engagement opens once the payment settles.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
+      202: { description: "Paid. The seats open once the payment settles and the engagement is recorded.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
       200: { description: "This bundle was already paid: the same tasks, nothing charged.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
-      400: problem("Not one signature for each seat, a payment that is not exactly the total, or a bad body."),
-      401: problem("A signature is not the client's over its own seat's engagement."),
-      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
+      400: problem("Neither one signature nor one for each seat, a payment that is not exactly the total, or a bad body."),
+      401: problem("A signature is not the client's over the engagement it is sent for."),
+      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do." },
       403: problem("This wallet gets no new work."),
       404: problem("No bundle has that id."),
       409: problem("A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged."),
@@ -484,14 +497,16 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/ops/board-auto/jobs/:job/revoke", summary: "Clear the board allowance a job that needs the operator left on its agent's wallet.", tag: "operator", auth: "operator", params: { job: boardJob }, body: z.strictObject({}), responses: { 200: { description: "The job.", schema: opsAny }, 409: problem("The job does not need the operator, the agent is busy, or no allowance is set.") } },
   { method: "get", path: "/v1/ops/board-auto/refusals", summary: "The jobs the agents did not take, newest first, each with the rule that refused it and why.", tag: "operator", auth: "operator", query: autoRefusalsQuery, responses: { 200: { description: "Refusals.", schema: z.strictObject({ refusals: z.array(opsAny) }) }, 404: problem("SA_BOARD_AUTO is unset.") } },
   { method: "post", path: "/v1/ops/pause", summary: "Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.", tag: "operator", auth: "operator", body: reasonBody, responses: { 200: { description: "The pause in force.", schema: opsAny }, 400: problem("The reason is missing or too long.") } },
-  { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny }, 409: problem("The desk has a dedicated board worker.") } },
+  { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny }, 409: problem("The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk can be used (model_keys_out).") } },
+  { method: "get", path: "/v1/ops/model-key", summary: "The desk's own Anthropic API keys by position, SA_ANTHROPIC_API_KEY first and then those of SA_ANTHROPIC_API_KEY_BACKUP: which one its model calls go out on, and which Anthropic refused, when and why. Never any part of a key.", tag: "operator", auth: "operator", responses: { 200: { description: "The keys' state.", schema: opsAny }, 503: problem("The desk has no model key.") } },
+  { method: "post", path: "/v1/ops/model-key", summary: "Try one key again now, with a one-token call when it ran out of credit. If it answers, new model calls go out on the earliest key that can be used, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.", tag: "operator", auth: "operator", body: z.strictObject({ key: z.number().int().min(1) }), responses: { 200: { description: "The keys' state after the try.", schema: opsAny }, 400: problem("key is not a position."), 409: problem("The desk has no key at that position (no_such_key)."), 503: problem("The desk has no model key.") } },
   { method: "get", path: "/v1/ops/invites", summary: "The invite list: each wallet with its note, how it was added (by an operator, or by a code, named by the code's note) and when; and the codes made, each named by the first 8 hex digits of its hash, with its uses and expiry. No code is ever shown again.", tag: "operator", auth: "operator", responses: { 200: { description: "Whether the desk is invite only, the invited wallets and the codes.", schema: opsAny } } },
   { method: "post", path: "/v1/ops/invites", summary: "Invite a wallet directly, with an optional note on who it is.", tag: "operator", auth: "operator", responses: { 201: { description: "The wallet as the list holds it.", schema: opsAny } } },
   { method: "delete", path: "/v1/ops/invites/:wallet", summary: "Take a wallet off the invite list: it gets no new quote, accept or paid hire while the desk is invite only. Work it already has goes on.", tag: "operator", auth: "operator", responses: { 200: { description: "The entry it removed.", schema: opsAny }, 404: problem("The wallet is not on the list.") } },
   { method: "post", path: "/v1/ops/invites/codes", summary: "Make an invite code for someone whose wallet is not known yet: uses (1), expiresIn seconds (14 days) and a note. The answer holds the code and its link, the only time they are shown; the desk keeps the code's sha256 alone.", tag: "operator", auth: "operator", responses: { 201: { description: "The code, its link, and the code's id, uses and expiry.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding", summary: "What each wallet needs to reach its floor.", tag: "operator", auth: "operator", responses: { 200: { description: "Funding needs.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding/batch", summary: "One Safe Transaction Builder batch per chain that tops every wallet up to its floor, for the Safe in SA_TREASURY to sign. Nothing is sent. A chain whose needs fail a check (a recipient the desk does not run, an amount past its floor, a balance that could not be read, no Safe on that chain) gets no batch and a reason.", tag: "operator", auth: "operator", responses: { 200: { description: "Each chain's batch file with what it moves, and the chains refused.", schema: opsAny }, 409: problem("SA_TREASURY is not set."), 503: problem("Funding batches are not available on this desk.") } },
-  { method: "get", path: "/v1/ops/alerts", summary: "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.", tag: "operator", auth: "operator", responses: { 200: { description: "Each condition with its kind, key, what it means and since when.", schema: z.strictObject({ alerts: z.array(z.strictObject({ kind: z.string(), key: z.string(), detail: z.string(), since: z.number().int() })), checkedAt: z.number().int().nullable() }) } } },
+  { method: "get", path: "/v1/ops/alerts", summary: "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, scheduled backups that stopped, and the desk's model on its backup key or out of keys with credit.", tag: "operator", auth: "operator", responses: { 200: { description: "Each condition with its kind, key, what it means and since when.", schema: z.strictObject({ alerts: z.array(z.strictObject({ kind: z.string(), key: z.string(), detail: z.string(), since: z.number().int() })), checkedAt: z.number().int().nullable() }) } } },
   { method: "get", path: "/v1/ops/accounts", summary: "What a period or a task took, refunded, earned and cost, each in its own asset: revenue by product, agent spending by label, model cost, gas by purpose and chain, worker bonds, and the margin, with the newest tasks.", tag: "operator", auth: "operator", query: accountsQuery, responses: { 200: { description: "Accounts, with the revenue wallet's and the till's balances.", schema: opsAny }, 400: problem("The period, prices or filters do not parse.") } },
   { method: "get", path: "/v1/ops/accounts/export", summary: "The accounts of a period with every task, as JSON or, with format=csv, as text/csv: one row per task, figure and asset, then the costs that belong to no task.", tag: "operator", auth: "operator", query: exportQuery, responses: { 200: { description: "The accounts.", schema: opsAny }, 400: problem("The period, prices or filters do not parse.") } },
 ];

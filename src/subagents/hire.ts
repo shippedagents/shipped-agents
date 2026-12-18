@@ -1,6 +1,7 @@
 import type { Address, Hash, Hex, PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { partRecordOf } from "../delivery.ts";
+import { keysOut } from "../deskkey.ts";
 import type { Line, Step } from "../lines.ts";
 import type { Note } from "../log.ts";
 import type { Runs } from "../runs.ts";
@@ -136,6 +137,12 @@ async function workPart(hire: HireWork, part: number, deps: HireDeps): Promise<v
       if (runs.delivery(work.key)) continue;
       errors = 0;
     } catch (error) {
+      // No model key of the desk's can be used: the part waits with the whole hire, losing neither a try nor its time.
+      if (keysOut(error)) {
+        const saved = runs.load(work.key);
+        if (saved && saved.heldAt === undefined) runs.save(work.key, { ...saved, heldAt: now() });
+        throw error;
+      }
       log(`task ${id}: part ${part}: ${(error as Error).message.slice(0, 300)}`, "warn");
       why = PART_WHY.failed;
       errors++;

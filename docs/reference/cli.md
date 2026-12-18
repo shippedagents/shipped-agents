@@ -258,8 +258,8 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
-  --seats <n>           Take n new seats in one bundle: one engagement signed for each seat, then one payment for
-                        all of them. Every seat is taken or none is. Needs --max, the most for all of them.
+  --seats <n>           Take n new seats in one bundle, up to 100 where the desk has them free: one signature and one
+                        payment for all of them. Every seat is taken or none is. Needs --max, the most for all of them.
   --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
                         billed on your next renewal, so this bounds that bill. The desk's cap without it.
   --spend-cap <usdg>    The same for what the agent spends from its wallet.
@@ -540,7 +540,9 @@ Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
-  resume                       Take new work again.
+  resume                       Take new work again. Refused while no model key can be used.
+  model-key [<position>]       Which of the desk's Anthropic API keys its model calls go out on, and which Anthropic
+                               refused, by position. Naming one tries it now; calls go to the earliest that works.
   invite <wallet> [--note <who>]
                                Put a wallet on the invite list: while SA_INVITE_ONLY is on, it gets quotes and hires.
   invite --code [--uses 1] [--expires 14d] [--note <who>]

@@ -221,7 +221,7 @@ A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SK
 
 1. Check \`GET ${base}/v1/config\` for prices and usage limits and \`GET ${base}/v1/agents\` for free seats. A bundle takes 2 to ${limit} seats, subject to availability.
 2. Send \`POST ${base}/v1/bundles\` with \`{ seats, request }\`. Use a new seat request without \`agent\` or \`agentId\`. Set \`request.caps.model\` and \`request.caps.spend\` per seat and \`request.caps.allSeats\` for combined usage across all seats this wallet holds. These are decimal USDG strings. The shared cap replaces the previous one. Usage is billed on renewal.
-3. Check every quote and the total before signing. Sign each seat's typed data in order. Send \`{ signatures }\` with one x402 payment of the total to \`POST ${base}/v1/bundles/{id}/pay\`. Check each task in \`GET ${base}/v1/bundles/{id}\` and send work only to active seats. The local signing MCP tool is \`take_seats\`. Its \`maxPrice\` covers the whole payment.`;
+3. Check every quote, that \`team.terms\` lists exactly those seats by agent and terms hash, and the total. Sign \`team.typedData\` once for all of them. Send \`{ signature }\` with one x402 payment of the total to \`POST ${base}/v1/bundles/{id}/pay\`. Check each task in \`GET ${base}/v1/bundles/{id}\` and send work only to active seats. The local signing MCP tool is \`take_seats\`. Its \`maxPrice\` covers the whole payment.`;
 
   const team = `${hiring}
 

@@ -117,7 +117,7 @@ test("the desk's gas floor follows what gas costs now, and never drops below 0.0
   assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
 });
 
-test("registration and one advertised bundle fit the gas floors, and funded balances need no more", async () => {
+test("registration and a team of seats fit the gas floors, and funded balances need no more", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_LIMITS: JSON.stringify({ quoteIp: { burst: 40, perMinute: 1 } }) });
   const queued = Array.from({ length: BUNDLE_MAX + 3 }, () => ({ wallet: privateKeyToAccount(generatePrivateKey()).address, kind: "seat" }));
   const idle = queued.map(({ wallet }, i) => ({ id: BigInt(i + 1), account: { address: wallet }, row: { kind: "seat", status: "idle", evidence: "registered" } }));
@@ -129,10 +129,11 @@ test("registration and one advertised bundle fit the gas floors, and funded bala
   const chains = { reads: { getBalance: async ({ address }: { address: string }) => balances.get(address) ?? 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
   const needs = () => fundingNeeds({ config, chains, pool, desk });
   const listed = await needs();
-  const opening = BigInt(BUNDLE_MAX) * 375_000n + 200_000n;
+  // One signature opens one engagement for a whole team; ten is room for clients that still sign seat by seat.
+  const opening = 10n * 375_000n + 200_000n;
   const evidence = BigInt(BUNDLE_MAX + 1) * 200_000n;
   assert.equal(listed[0]!.units, ((opening + evidence) * fee).toString(), "no more than one batch and the pool");
-  assert.equal(listed[1]!.units, "400000000000000", "registration, agent URI and provider");
+  assert.equal(listed[1]!.units, "1000000000000000", "registration, agent URI and provider, and ten payments");
   for (const need of listed) balances.set(need.address, BigInt(need.units!));
   assert.deepEqual(await needs(), []);
   balances.set(desk, balances.get(desk)! - 1n);
@@ -140,15 +141,35 @@ test("registration and one advertised bundle fit the gas floors, and funded bala
   balances.clear();
   pending = [];
   agents = idle;
-  assert.equal((await needs())[0]!.units, (opening * fee).toString(), "registered seats need no registration or initial evidence");
+  const renewals = BigInt(agents.length) * 110_000n;
+  const registered = await needs();
+  assert.equal(registered[0]!.units, (renewals * fee).toString(), "a release records every agent's evidence again");
+  assert.equal(registered[1]!.units, (600_000n * fee).toString(), "a registered seat keeps ten payments of gas, less than registering leaves of 1,000,000");
   for (const agent of agents) agent.row.status = "active";
-  assert.equal((await needs())[0]!.units, "5000000000000000", "hired seats need no fresh engagement");
+  const hired = await needs();
+  assert.equal(hired[0]!.units, (renewals * fee).toString());
+  assert.equal(hired[1]!.units, (600_000n * fee).toString(), "and a hired one the same, so a hire asks for no top-up");
+  assert.deepEqual([hired[0]!.agent, hired[1]!.agent, hired[1]!.why], [undefined, "seat", "seat agent 1: gas for ten payments it sends itself"]);
+
+  // A working seat is topped up while it still has five payments of gas left, back to ten, before any can fail.
+  const seat = agents[0]!.account.address;
+  const transfer = 56_952n * fee;
+  const left = (payments: bigint) => {
+    balances.set(seat, 600_000n * fee - payments * transfer);
+    return needs().then((list) => list.find((n) => n.address === seat));
+  };
+  assert.equal(await left(5n), undefined, "five payments made: no top-up yet");
+  const asked = await left(6n);
+  assert.deepEqual([asked!.units, asked!.floor], [(6n * transfer).toString(), (600_000n * fee).toString()], "the sixth asks for what brings it back to ten");
   agents = [];
   pending = queued.slice(0, 5);
   fee = 24_900_000n;
   const small = await needs();
   assert.equal(small[0]!.amount, "0.0001245");
-  assert.equal(small[1]!.amount, "0.00005", "the usual floor already covers registration at this fee");
+  assert.equal(small[1]!.amount, "0.0000249", "a seat's floor follows what gas costs");
+  fee = 1_000_000n;
+  const cheap = await needs();
+  assert.equal(cheap[1]!.amount, "0.00001", "and is reckoned at 0.01 gwei when gas is cheaper, so what is left still covers the seat");
 });
 
 test("a chain that cannot be read lists its needs with no amount, and the other chains' needs still show", async () => {

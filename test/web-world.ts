@@ -105,9 +105,19 @@ const reply = (content: string) => {
 };
 
 /** With `devWallet`, the desk serves its pages as a scripted desk does: with the development wallet on that key. */
+const settling = { pending: false };
+
 export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet, env = {} }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex; env?: Record<string, string> }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
+    // A test sets `settling.pending` to have the next payments land while their settlement reports no receipt yet.
+    facilitator: (inner) => ({
+      ...inner,
+      async settle(payload, requirements) {
+        const result = await inner.settle(payload, requirements);
+        return settling.pending ? { success: false, errorReason: "settlement_pending", errorMessage: "No receipt yet.", transaction: result.transaction, network: result.network } : result;
+      },
+    }),
     mailProvider: mail,
     // The four settings the desk publishes mail as on with; the stand-in provider is what it sends through.
     env: { ...(mail ? { SA_EMAIL_PROVIDER: mail.name, SA_EMAIL_API_KEY: "test-mail-key", SA_EMAIL_WEBHOOK_SECRET: "test-mail-webhook-secret", SA_EMAIL_DOMAIN: "mail.agents.test" } : {}), SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }), ...env },
@@ -276,6 +286,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
 
   return {
     ...h,
+    settling,
     dir,
     open,
     wallet,

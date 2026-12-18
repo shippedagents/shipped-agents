@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, http, parseEther, parseUnits, type Address } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, formatEther, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
@@ -58,7 +58,7 @@ process.on("exit", () => {
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(signal === "SIGINT" ? 130 : 143));
 
 const fund = async (to: Address, eth: string, usdg: string) => {
-  await test.setBalance({ address: to, value: parseEther(eth) });
+  if (eth !== "0") await test.setBalance({ address: to, value: parseEther(eth) });
   if (usdg === "0") return;
   await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
 };
@@ -104,10 +104,13 @@ async function poolAgent(): Promise<string | null> {
   return null;
 }
 
-/** Sends what the desk's funding needs list, as the treasury would; a new agent's bond float shows once it exists. */
+/**
+ * Sends what the desk's funding needs list, as the treasury would; a new agent's bond float shows once it exists. A
+ * wallet's ETH is set to its floor and 0.01 ETH more, since gas on the fork costs far more than on Robinhood Chain.
+ */
 async function fundNeeds() {
-  const { needs } = JSON.parse((await get("/v1/ops/funding", await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }))).text) as { needs: { address: Address; amount: string | null; token: string }[] };
-  for (const need of needs) await fund(need.address, need.token === "ETH" ? "0.01" : "0", need.token === "USDG" ? (need.amount ?? "0") : "0");
+  const { needs } = JSON.parse((await get("/v1/ops/funding", await signOperator(operator, { desk: API, method: "GET", path: "/v1/ops/funding" }))).text) as { needs: { address: Address; amount: string | null; token: string; floor: string }[] };
+  for (const need of needs) await fund(need.address, need.token === "ETH" ? formatEther(BigInt(need.floor) + parseEther("0.01")) : "0", need.token === "USDG" ? (need.amount ?? "0") : "0");
 }
 
 let agentId: string | null = null;

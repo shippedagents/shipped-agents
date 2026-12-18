@@ -241,12 +241,17 @@ minutes.
 
 ### `takeSeats(request, count, options?)`
 
-[Hire a team](../hire/seat.md#several-seats-at-once) of 2 to 25 new seats with the same seat request.
+[Hire a team](../hire/seat.md#several-seats-at-once) of 2 to 100 new seats with the same seat request.
 Omit `agent` and `agentId`. The desk picks free agents. `maxPrice` in the options limits the whole payment.
 Use `request.caps` to limit the usage billed on renewal separately. The client checks every quote and confirms once.
-A wallet signs one engagement per seat and one payment for the bundle. This returns `{ bundleId, quotes, tasks }`.
-Record the bundle id and check `GET /v1/bundles/{id}` for each task before retrying a payment.
+The wallet signs one engagement for the team, whose terms the client checks against every quote, and one payment. This
+returns `{ bundleId, quotes, tasks }`. Record the bundle id and check `GET /v1/bundles/{id}` before retrying a payment.
 A bundle has no `resume` option.
+
+### `waitForSeats(bundleId, options?)`
+
+Follows a paid bundle with one request at a time until every seat has opened or stopped, and returns their tasks in the
+bundle's order.
 
 ### Resume a hire
 

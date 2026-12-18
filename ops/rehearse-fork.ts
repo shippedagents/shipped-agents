@@ -44,6 +44,7 @@ import { createClient as libraryClient } from "../src/client.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
+import { createClient as createDeskClient } from "../src/client.ts";
 import { checkDelivery, DELIVERY_V2 } from "../src/delivery.ts";
 import { checkReport, SEALED_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
@@ -60,6 +61,7 @@ import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
 import { bytesText, leaks, routePaths } from "./marker-scan.ts";
 import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
+import { verifyNumbers } from "../src/verify.ts";
 import { conceded, SENT } from "../src/worker.ts";
 import { REORG_SECONDS } from "../src/payments.ts";
 
@@ -1322,6 +1324,76 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     },
   },
   {
+    // A team hired by the published client on seat agents funded with exactly what the desk asks for, so what a seat's
+    // registration and first payment take on the live Identity Registry and live USDG has to fit what it is sent.
+    name: "team-hired",
+    async run() {
+      const SEATS = 3;
+      const idle = config.idleSeats;
+      config.idleSeats = SEATS + 1;
+      for (let i = 0; i < 10 && app.store.agents.idle("seat").filter(app.pool.ready).length < config.idleSeats; i++) {
+        await app.pool.keep();
+        for (const need of await needsOf(API)) await fund(need.address, need.token === "ETH" ? need.amount! : "0", need.token === "USDG" ? need.amount! : "0");
+      }
+      config.idleSeats = idle;
+
+      const client = fresh();
+      await fund(client.address, "0", "10");
+      const signed: string[] = [];
+      const wallet = { ...client, signTypedData: async (data: never) => (signed.push((data as { primaryType: string }).primaryType), client.signTypedData(data)) } as PrivateKeyAccount;
+      const library = createDeskClient({ desk: API, chainId: 4663, registry, rpc: LOCAL, wallet, limit: "9" });
+      const { bundleId } = await library.takeSeats({ product: "seat", client: client.address, brief: "Answer our partner inbox and keep notes on every thread." }, SEATS, { maxPrice: "9" });
+      const tasks = await library.waitForSeats(bundleId);
+      assert.deepEqual(tasks.map((t) => t.state), Array(SEATS).fill("working"));
+      assert.deepEqual(signed, ["Engagement", "TransferWithAuthorization"], "one signature for the team and one for the payment");
+      assert.equal(await usdgOf(client.address), 1_000_000n, "three months at 3 USDG, in one payment");
+      const [first, second, third] = tasks.map((t) => t.agentId) as [string, string, string];
+      const id = BigInt(tasks[0]!.engagementId!);
+      const engagement = await reader.engagement(id);
+      assert.deepEqual([engagement.agentId.toString(), engagement.client], [first, client.address]);
+      assert.deepEqual([tasks.every((t) => t.engagementId === id.toString()), await reader.agentEngagements(BigInt(second))], [true, []], "one engagement, under the first seat's agent");
+      const agents = tasks.map((t) => getAddress(app.store.agents.get(t.agentId)!.wallet));
+      const short = (await needsOf(API)).filter((n) => agents.includes(getAddress(n.address)));
+      assert.deepEqual(short.map((n) => n.token), Array(SEATS).fill("USDG"), "each seat needs its spending float, and none needs gas");
+
+      // A seat the registry does not name on its own works as any other, on the gas its registration left it.
+      for (const need of short) await fund(need.address, "0", need.amount!);
+      const work = await seatWork(client, second);
+      const bought = await work.result((await work.message(DATASET)).taskId);
+      assert.deepEqual(bought.result.payments.map((p) => [p.amount, p.status]), [["850000", "settled"]]);
+      await publicHolds(second, [bought.result.payments[0]!.tx]);
+
+      // The first seat ends early. Its agent goes to another client while the team's engagement still names it.
+      await app.holdings.end(first, { reason: "The client needs one seat fewer.", grace: false });
+      await until(async () => {
+        await app.holdings.tick();
+        await app.till.push();
+        return app.store.agents.get(first)!.status === "idle" && (await usdgOf(client.address)) > 3_900_000n;
+      }, "the first seat's unused month to come back and its agent to be free");
+      assert.equal((await reader.engagement(id)).end, engagement.end, "the engagement stays open for the other two");
+      const next = fresh();
+      await fund(next.address, "0", "5");
+      const taken = await takeSeat(next, undefined, { agent: first });
+      assert.equal(taken.seatId, first);
+      assert.deepEqual(await Promise.all([client, next].map((c) => reader.isEngaged(BigInt(first), c.address, BigInt(nowS())))), [true, true], "the registry lists it for both until the team's month ends");
+
+      await test.mine({ blocks: 25 });
+      await desk.syncIndex();
+      const shown = async (agentId: string) => ((await (await fetch(`${API}/agents/${agentId}/data.json`)).json()) as { hirers: { client: Address; engagements: { id: string; active: boolean; team?: number }[] }[] }).hirers.flatMap((h) => h.engagements.map((e) => [h.client, e.team ?? null, e.active]));
+      assert.deepEqual(await shown(first), [[client.address, SEATS, false], [next.address, null, true]], "its page says the team's seat ended and who holds it now");
+      for (const agentId of [second, third]) assert.deepEqual(await shown(agentId), [[client.address, SEATS, true]]);
+      const numbers = await verifyNumbers({ registry, reads: pub as never, desk: API, allowUnattested: true });
+      // The agents' ledgers have their own checks; this desk keeps no checkpoints of them while the scenarios run.
+      const held = ["hires_complete", "payments", "till_complete", "figure_paying_hirers", "figure_fees"];
+      assert.deepEqual(numbers.checks.filter((c) => c.ok && held.includes(c.name)).map((c) => c.name), held, numbers.report);
+
+      await app.holdings.end(second, { reason: "The client is done.", grace: false });
+      await app.holdings.end(third, { reason: "The client is done.", grace: false });
+      assert.ok((await reader.engagement(id)).end < engagement.end, "the last seat to end closes the team's engagement");
+      return `one signature and one ${usdg(9_000_000n)} payment hired seats ${first}, ${second} and ${third} under engagement ${id}, with no gas sent after their registration; seat ${second} paid ${usdg(850_000n)} for its client; seat ${first} ended early, its unused month came back and its agent took a new client, each shown on its page; the hires, the payment and the fees in the public numbers checked out, and the engagement ended with the team's last seat`;
+    },
+  },
+  {
     name: "seat-race",
     async run() {
       await idleSeat();
@@ -1360,6 +1432,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     async run() {
       const holder = fresh();
       await fund(holder.address, "0", "10");
+      await treasury();
       const seat = await takeSeat(holder, undefined, { funded: false });
       let alert: Awaited<ReturnType<typeof fundingAlert>>;
       await until(async () => Boolean((alert = await fundingAlert(seat.wallet))), "the funding alert for the new seat's agent", 10_000);
@@ -2025,6 +2098,8 @@ const deskProcess = (env: Record<string, string>, logs: { text: string }) => {
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve(void children.delete(child))));
   return { child, exited };
 };
+/** What a desk's funding list asks for on this chain. */
+const needsOf = async (base: string) => ((await opsGet(base, "/v1/ops/funding")).needs as Need[]).filter((n) => n.chainId === chain.id && n.amount !== null);
 /** Waits for a second desk to answer and its pool agent to be registered, funding it as it asks. */
 const deskReady = async (base: string, logs: { text: string }, elsewhere?: (need: Need) => Promise<void>) => {
   await until(async () => (await fetch(`${base}/health`).catch(() => null))?.ok === true, () => `the second desk to start:\n${logs.text.slice(-2000)}`, 60_000);
@@ -2036,8 +2111,8 @@ const deskReady = async (base: string, logs: { text: string }, elsewhere?: (need
   await treasury(base, elsewhere);
 };
 
-/** The funding alert the desk raised for `wallet`, as an operator reads it, or undefined. */
-const fundingAlert = async (wallet: Address) => ((await opsGet(API, "/v1/ops/alerts")).alerts as { kind: string; key: string; detail: string }[]).find((a) => a.kind === "funding" && a.key.endsWith(`:USDG:${wallet}`));
+/** The funding alert the desk raised for `wallet` alone among its seats, as an operator reads it, or undefined. */
+const fundingAlert = async (wallet: Address) => ((await opsGet(API, "/v1/ops/alerts")).alerts as { kind: string; key: string; detail: string }[]).find((a) => a.kind === "funding" && a.key.endsWith(":USDG:seats") && a.detail.endsWith(` ${wallet}.`));
 
 await treasury();
 for (let i = 0; i < 10 && !(app.pool.pick("pool")?.row.evidence && app.store.agents.idle("seat").some((a) => a.evidence)); i++) {
@@ -2224,9 +2299,9 @@ async function idleSeat() {
 }
 
 /** A seat bought over x402 by `holder`, with its signed actions. The treasury funds its agent unless told not to. */
-async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner inbox and keep notes on every thread.", { funded = true } = {}) {
+async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner inbox and keep notes on every thread.", { funded = true, agent }: { funded?: boolean; agent?: string } = {}) {
   await idleSeat();
-  const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief })) as Quoted;
+  const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief, ...(agent ? { agent } : {}) })) as Quoted;
   const seatId = quote.terms.agentId;
   const paid = await payQuote(holder, quote, await sign(holder, quote));
   const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
@@ -2234,6 +2309,11 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
   await until(() => app.store.agents.get(seatId)!.status === "active", "the seat to start");
   // A seat agent is on the funding list once a client holds it: it pays from a float of its own.
   if (funded) await treasury();
+  return { seatId, taskId, ...(await seatWork(holder, seatId)) };
+}
+
+/** What the holder of a seat does with it: signed reads and messages, and the results that come back. */
+async function seatWork(holder: PrivateKeyAccount, seatId: string) {
   const signed = async (hash: string) => {
     const at = nowS();
     return { at, signature: await holder.signMessage({ message: seatMessage(seatId, API, at, hash) }) };
@@ -2244,7 +2324,7 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
     await drive(id, "delivered", "the seat's message");
     return (await read(`/v1/seats/${seatId}/messages/${id}`)) as { state: string; notice: string | null; result: { summary: string; stuck: string[]; payments: { amount: string; mark: string; status: string; tx: string | null }[] } };
   };
-  return { seatId, taskId, signed, read, message, result, wallet: await agentWallet(seatId) };
+  return { signed, read, message, result, wallet: await agentWallet(seatId) };
 }
 
 /** A renewal quoted and paid. */

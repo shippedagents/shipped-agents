@@ -20,11 +20,11 @@ const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
   // The recorded attestation predates the blocked payees and wallets, the per-chain RPC endpoints, the alert webhook's
-  // secret, the required prices, operators and invite setting, the ingress without tappd.sock and the PROXY protocol path that carries
-  // each client's address to the desk. The first four arrive as encrypted variables and the rest is measured; comments
+  // secret, the backup model key, the required prices, operators and invite setting, the ingress without tappd.sock and the PROXY protocol path that carries
+  // each client's address to the desk. The first five arrive as encrypted variables and the rest is measured; comments
   // aside, the next simulator recording measures all of them and nothing else changes.
   const added =
-    /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_INVITE_ONLY: "[01]"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
+    /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_(?:ALERT_WEBHOOK_SECRET|ANTHROPIC_API_KEY_BACKUP): \$\{SA_(?:ALERT_WEBHOOK_SECRET|ANTHROPIC_API_KEY_BACKUP)\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_INVITE_ONLY: "[01]"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
   const comments = /^ *#.*\n/gm;
   const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");

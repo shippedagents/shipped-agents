@@ -19,13 +19,14 @@ All notable changes to this project are recorded here. The format follows
   `/v1/tasks/{taskId}/parts/transcripts`, which the web app reads after the report; logs it cannot read in full are not
   checked, and the report shows all the same. Each part starts with a header line naming its number and its subagent's
   key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
-  text is made plain before it is signed: one kind of line break and space, closed code blocks, HTML as text and no link
-  definitions. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  text is made plain before it is signed: one kind of line break and space, tabs before its text as spaces, closed code
+  blocks, every `<` but an address's as text, and no link definitions. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
   app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
 - A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
   reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered
   is given up. A revision note on such a hire starts with its part (`name_the_part`), and the others stand as they were
-  signed. After a restart, a part that delivered is not run again and one cut short goes on from its checkpoint.
+  signed. After a restart, a part that delivered is not run again and one cut short goes on from its checkpoint. When no
+  model key of the desk's can be used, the hire waits whole and its parts lose neither a try nor the time they waited.
 - Step one of such a hire is `shipped-agents/delivery/v3`: every part with the client's title, whether it was delivered
   and its section's size, in place of the outline, and the hash of the agent's signed list. Clients and verifiers before
   this release do not read it. Shipped's council does not review these hires yet (`subagents_unavailable`).
@@ -38,6 +39,40 @@ All notable changes to this project are recorded here. The format follows
   `SA_MODEL_ITPM` and `SA_MODEL_OTPM`, hires and seats taking turns, and a refusal that names a wait holds them all back
   that long. A request that delivers goes first, and after four of them in a row one that does not. A part of a
   hire quoted before `SA_SUBAGENTS` was unset still waits there.
+- A team of up to 100 seats in one hire, with one signature and one payment. `POST /v1/bundles` takes 2 to 100 seats and
+  answers with `team`: terms (`shipped-agents/team-terms/v1`) that name every seat by its agent, its price and the hash
+  of its own terms, and one engagement over them to sign. `POST /v1/bundles/{id}/pay` takes `{ signature }`; a client
+  that signs each seat's own engagement still pays with `{ signatures }`, for up to 10 seats. The Engagement Registry holds one engagement
+  for the team, under its first seat's agent. Each seat's page on the public record lists it, a report by any seat
+  checks against it, `verify ledger` finds each seat's terms through it, and `verify numbers` holds the hires export to
+  exactly the seats it names. Earlier clients, `verify` included, read a team's engagement as its first
+  seat's alone: update them. Version 0.1.0 cannot check the renewal of a seat hired in a team, so the desk answers it
+  with 409 `client_outdated` and says to update. If the engagement cannot be recorded, every seat is refunded. `takeSeats`, the CLI's
+  `hire seat --seats`, the web app and the MCP tool `take_seats` sign once; `waitForSeats` follows a whole bundle; the
+  web app folds a long list of seats and keeps a team as one entry. `take_seats` now answers with each seat's agent, task and state.
+- `SA_IDLE_SEATS` and `SA_POOL_AGENTS` go up to 100, and so do the names a board opened to the pool may list. A bundle
+  spends the address's quote limit once for every ten seats, so 100 seats fit the default limit and can be asked for
+  again. New agents register, and every agent's evidence is renewed after a release, eight at a time and apart from the
+  loop that opens paid hires. The balances of every wallet the desk funds or offers for jobs are read in one call where
+  the chain has Multicall3. A new seat agent's wallet is funded at the current cost of 1,000,000 gas in place of 0.00005
+  ETH and kept at 600,000 from then on, ten payments, so a hire asks for no gas. It is topped up once it holds less than
+  half that, and the desk reads the needs again whenever a seat agent's payment lands. The desk's floor covers recording
+  every agent's evidence again.
+- One `funding` alert for all the seat agents short of one token on a chain, and one for the pool agents, in place of one
+  for each wallet. Webhook events that wait for the receiver are kept in three sorts with room of their own, so funding
+  alerts no longer push out one about a client's refund.
+- A failed opening is tried again without holding up other clients' hires or payment checks. A payment that cannot
+  settle frees the agents it held at once; they used to wait for its authorization to lapse, about six minutes. One
+  whose settlement reports a failure although the money reached the till is answered as paid. A payment still waiting
+  for its receipt is answered with `settlement_pending` and where to follow it, and the client keeps it counted and says
+  not to pay again; it used to say the authorization was not used. The web app follows such a team itself and holds
+  paying again until the payment lands or lapses. Each seat of a bundle refunded at settlement says so,
+  with its part, as a seat paid alone does.
+- The hires export lists each bundle's payment once, under `bundles`, where every seat used to repeat it:
+  `shipped-agents/hires/v2`, at `/numbers/hires.json?format=v2`. Without the query the desk serves v1, one hire for each
+  engagement, which verifiers published before v2 read. The repeat rate counts a team hired with one signature as one
+  hire.
+- A `funding` alert for several wallets is sent again when the wallets in it change, at most every ten minutes.
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.
@@ -98,6 +133,15 @@ All notable changes to this project are recorded here. The format follows
   in equal or custom shares, the CLI takes `--parts <n>` or `--parts-file`, the MCP server's `hire_job` takes
   `parts`, `revise --part <n>` names the part a note is about, and the task page lists the parts. A desk without
   these settings quotes and works exactly as before.
+- Backup model keys for the desk: `SA_ANTHROPIC_API_KEY_BACKUP`, an encrypted variable, holds one Anthropic API key or
+  up to four, used in their order after `SA_ANTHROPIC_API_KEY`. When Anthropic refuses a call for credit or billing, and
+  a one-token call on the same key confirms it, the desk sends that call once more on the next key and meters it once.
+  A key out of credit is tried again once a day, and new calls go back to the earliest key that works. Every key is
+  checked at no cost as the desk starts and every ten minutes, so one that Anthropic no longer takes is passed over. The
+  desk raises `model_key_moved`, `model_key_last` and `model_key_refused`. With no key left it pauses itself, raises
+  `model_keys_out` and holds work under way, report readings included, without failing it or counting the wait as its
+  time. `ops model-key` shows the keys by position and tries one again; `ops resume` is refused until one works. The
+  public `/ready` and the reports say nothing of it.
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for

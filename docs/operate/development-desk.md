@@ -133,7 +133,7 @@ npm run cli -- ops funding
     },
     {
       "address": "0x460892CdA8f48FcE851a4A997c3cc479AE74106d",
-      "amount": "0.00005",
+      "amount": "0.0000144",
       "token": "ETH",
       "chain": "Robinhood Chain",
       "why": "new seat agent: registers itself on ERC-8004"
@@ -143,7 +143,7 @@ npm run cli -- ops funding
 ```
 
 Until these needs are met, `/ready` also fails its `attention` check, "Needs a person: funding.", and
-`npm run cli -- ops alerts` lists one `funding` alert per need ([Alerts](operations.md#alerts)). Give each of those
+`npm run cli -- ops alerts` lists them as `funding` alerts ([Alerts](operations.md#alerts)). Give each of those
 wallets 0.01 ETH on the fork:
 
 ```sh

@@ -2,7 +2,7 @@ import { getAddress, isAddressEqual, keccak256, stringToBytes, zeroAddress, zero
 import { z } from "zod";
 import type { Agent, AgentPool } from "../agents.ts";
 import { CHAIN_ID, type Chains } from "../chain.ts";
-import type { Config } from "../config.ts";
+import { MAX_AGENTS, type Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
 import { poolFloor } from "../funding.ts";
@@ -27,7 +27,7 @@ const schema = z.strictObject({
   origin: z.string(),
   site: z.string(),
   title: z.string(),
-  agents: z.array(z.strictObject({ agentId: positive, wallet: address, name: z.string().regex(NAME) })).min(1).max(25),
+  agents: z.array(z.strictObject({ agentId: positive, wallet: address, name: z.string().regex(NAME) })).min(1).max(MAX_AGENTS),
   houseFunded: z.boolean().default(false),
   maxRewardMicro: positive.max(50_000_000).default(5_000_000),
   maxBondMicro: positive.max(2_500_000).default(250_000),
@@ -190,7 +190,7 @@ function unsettled(db: Store["db"]) {
  * Pool agents taking report jobs on an outside board by themselves, under `SA_BOARD_AUTO`. Unset, nothing here runs.
  * Taking starts only after `ops board-auto start`, and stops at `ops board-auto stop` or while the desk is paused.
  */
-export function openBoardAuto({ config, enclave, pool, store, pause, log }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger }, chains: Chains) {
+export function openBoardAuto({ config, enclave, pool, store, pause, log, messages }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger; messages?: MessagesApi }, chains: Chains) {
   const env = config.env ?? process.env;
   const raw = env.SA_BOARD_AUTO;
   if (raw === undefined) {
@@ -214,7 +214,7 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
     identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
     wallet: (address) => boardWallet(chains, address, floor),
     journals: poolJournals({ config, enclave, pool }, s, stepChain, Object.fromEntries(s.agents.map((a) => [String(a.agentId), a.name]))),
-    api: claudeMessages(config),
+    api: messages ?? claudeMessages(config),
     own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],
   });
 }
@@ -448,7 +448,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   /**
    * One model call for the job. It is marked on the job before it starts and its cost added when it ends, so a restart
    * in between counts it at its reserve instead of calling again. A failed call counts at its reserve too, apart from one
-   * the provider refused for load, which never started and cost nothing.
+   * the provider refused, for load or for the desk's credit, which never started and cost nothing.
    */
   async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "screen" | "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
     update(row.job, { calling, calling_nanos: Number(reserveNanos) });
@@ -520,7 +520,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         const checkHold = checkReserve(model, checkExtra(brief, source, draft.text));
         if (get(row.job)!.model_nanos + Number(checkHold) > row.held) return drop(row, "self_check", "What is left of the job's model budget cannot cover a check of this report. The draft's spend counts.");
         const check = await metered(row, "check", checkHold, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkHold, busyFor: BUSY_FOR }));
-        if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check for load. The draft's spend counts.");
+        if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check. The draft's spend counts.");
         if (check instanceof Error) return drop(row, "self_check", "The self-check did not return one metered verdict.");
         if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`);
         const costNanos = draft.costNanos + check.costNanos;

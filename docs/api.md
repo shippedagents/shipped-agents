@@ -132,7 +132,7 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
-- `409` The chosen agent is unavailable or the seat cannot be renewed now. See detail.
+- `409` The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -354,7 +354,7 @@ Answers:
 - `202` Paid. The engagement opens once the payment settles. Fields: `task`.
 - `400` Not a run or seat quote, or a bad body.
 - `401` Not the client's signature.
-- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
+- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
 - `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing).
@@ -368,7 +368,7 @@ Answers:
 
 ### `POST /v1/bundles`
 
-Hire a team in one bundle. The protocol allows 2 to 25 seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.
+Hire a team in one bundle. The protocol allows 2 to 100 seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms, sign team.typedData once for all of them, then pay the total once.
 
 Body:
 
@@ -404,7 +404,7 @@ Body:
 
 Answers:
 
-- `201` The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent. Fields: `bundleId`, `total`, `expiresAt`, `quotes`.
+- `201` The bundle: its total, when its first quote expires, every seat's quote, and the team's engagement to sign. Fields: `bundleId`, `total`, `expiresAt`, `quotes`, `team`.
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `409` The desk has fewer seats free than asked (not_enough_seats); detail says how many.
@@ -423,7 +423,7 @@ A bundle and each seat's task once taken.
 
 Answers:
 
-- `200` The bundle. Fields: `bundleId`, `client`, `total`, `expiresAt`, `paid`, `seats`.
+- `200` The bundle. Fields: `bundleId`, `client`, `total`, `expiresAt`, `paid`, `engagementId`, `seats`.
 - `404` No bundle has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -431,7 +431,7 @@ Answers:
 
 ### `POST /v1/bundles/{id}/pay`
 
-Pay a bundle over x402, with one signature for each seat's engagement, in the bundle's order, each the client's own over that seat's typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.
+Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of 10 seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.
 
 Use **x402**.
 
@@ -441,17 +441,25 @@ Use **x402**.
 
 Body:
 
+One of:
+
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `signatures` | string[] | yes | The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes. At most 25. |
+| `signature` | string | yes | The client's EIP-712 signature over team.typedData. It covers every seat. |
+
+One of:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `signatures` | string[] | yes | In place of signature, for a bundle of 10 seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry. At most 10. |
 
 Answers:
 
 - `200` This bundle was already paid: the same tasks, nothing charged. Fields: `tasks`.
-- `202` Paid. Each seat's engagement opens once the payment settles. Fields: `tasks`.
-- `400` Not one signature for each seat, a payment that is not exactly the total, or a bad body.
-- `401` A signature is not the client's over its own seat's engagement.
-- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
+- `202` Paid. The seats open once the payment settles and the engagement is recorded. Fields: `tasks`.
+- `400` Neither one signature nor one for each seat, a payment that is not exactly the total, or a bad body.
+- `401` A signature is not the client's over the engagement it is sent for.
+- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do.
 - `403` This wallet gets no new work.
 - `404` No bundle has that id.
 - `409` A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged.
@@ -3098,10 +3106,63 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The desk has a dedicated board worker.
+- `409` The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk can be used (model_keys_out).
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/model-key`
+
+The desk's own Anthropic API keys by position, SA_ANTHROPIC_API_KEY first and then those of SA_ANTHROPIC_API_KEY_BACKUP: which one its model calls go out on, and which Anthropic refused, when and why. Never any part of a key.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The keys' state.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk has no model key.
+
+### `POST /v1/ops/model-key`
+
+Try one key again now, with a one-token call when it ran out of credit. If it answers, new model calls go out on the earliest key that can be used, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `key` | integer | yes |  |
+
+Answers:
+
+- `200` The keys' state after the try.
+- `400` key is not a position.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The desk has no key at that position (no_such_key).
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk has no model key.
 
 ### `GET /v1/ops/invites`
 
@@ -3238,7 +3299,7 @@ Answers:
 
 ### `GET /v1/ops/alerts`
 
-What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.
+What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, scheduled backups that stopped, and the desk's model on its backup key or out of keys with credit.
 
 Use **operator**.
 

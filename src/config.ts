@@ -7,7 +7,7 @@ import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
 import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
-import { bondOf } from "./terms-shape.ts";
+import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
@@ -83,7 +83,7 @@ export interface Config {
   taskCostNanos: number | null;
   /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
   taskModelShareBps: number | null;
-  model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
+  model: { apiKey: string | null; backupKeys: string[]; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
@@ -211,8 +211,8 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-const MAX_IDLE_SEATS = 25;
-const MAX_POOL_AGENTS = 25;
+/** The most agents of one kind a desk keeps ready: as many seats as one bundle takes. */
+export const MAX_AGENTS = BUNDLE_MAX;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -537,9 +537,10 @@ const list = (value: string | undefined): Address[] =>
  * stops when the code reads a setting it does not list, or it lists one nothing reads.
  *
  * In a TDX release every setting but the secrets is written into the measured compose (ops/release-compose.ts) and the
- * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY, SA_RPC_URL and each
- * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, SA_ALERT_WEBHOOK_SECRET, and the blocked payees
- * (SA_BLOCKED_PAYEES or BLOCKED_PAYEES), and the blocked wallets (SA_BLOCKED_WALLETS). Everything else here is measured.
+ * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY and its backup
+ * SA_ANTHROPIC_API_KEY_BACKUP, SA_RPC_URL and each SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET,
+ * SA_ALERT_WEBHOOK_SECRET, and the blocked payees (SA_BLOCKED_PAYEES or BLOCKED_PAYEES), and the blocked wallets
+ * (SA_BLOCKED_WALLETS). Everything else here is measured.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const caps: AssetRule[] = env.SA_CAPS
@@ -628,10 +629,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
     requestAccessUrl,
     // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
-    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
-    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
+    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_AGENTS),
+    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
-    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,

@@ -9,13 +9,14 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
 import { CheckFailed, createClient, describeState } from "../src/client.ts";
+import { ModelKeysOut } from "../src/deskkey.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkDelivery, DELIVERY_V3, type DeliveryDocument } from "../src/delivery.ts";
 import type { Deliverable } from "../src/envelope.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { revisionMessage } from "../src/signing.ts";
 import { checkManifest } from "../src/subagents/check.ts";
-import { partsNow, progressOf } from "../src/subagents/table.ts";
+import { openParts, partsNow, progressOf } from "../src/subagents/table.ts";
 import { transcript } from "../src/transcript.ts";
 import { createWorker } from "../src/worker.ts";
 import { leaks, routePaths } from "../ops/marker-scan.ts";
@@ -293,6 +294,31 @@ test("a desk that stops in the middle of a hire goes on with the parts that had 
   const d = deliverableOf(taskId);
   assert.deepEqual(await checkManifest(d), []);
   assert.ok(d.subagents!.parts.every((p) => p.tries === 1), "a restart is not a second try");
+  await restarted.stop();
+});
+
+test("a hire whose desk has no model key left waits whole, and its parts lose neither a try nor the time they waited", async () => {
+  const { taskId } = await hired(3);
+  const turns = (part: number): Turn[] => [begin(part), deliver(`Seller ${part}, with its source.`)];
+  // Part 2's second request finds every key of the desk out of credit.
+  const first = model(turns, async (part, turn) => {
+    if (part === 2 && turn === 1) throw new ModelKeysOut();
+  });
+  const worker = workerWith(first.driver);
+  await worker.tick();
+  await worker.stop();
+  assert.equal(h.store.tasks.get(taskId)!.state, "working", "the hire neither fails nor delivers");
+  assert.ok(progressOf(h.store.db, taskId)!.parts.every((p) => p !== "not_delivered"));
+  const row = openParts(h.store.db, h.enclave.sealer).row(taskId, 2);
+  assert.equal(row.try, 1, "no other subagent takes the part over");
+
+  const second = model(turns);
+  const restarted = workerWith(second.driver);
+  await restarted.tick();
+  const task = h.store.tasks.get(taskId)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  const d = deliverableOf(taskId);
+  assert.ok(d.subagents!.parts.every((p) => p.state === "delivered" && p.tries === 1), "a key that ran out is not a failed try");
   await restarted.stop();
 });
 

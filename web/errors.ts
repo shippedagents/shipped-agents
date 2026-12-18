@@ -32,6 +32,8 @@ const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
   no_agent: { title: "No agent is free right now", detail: "Every agent that does this work is busy. Ask again in a few minutes; nothing was charged." },
   quote_expired: { title: "This quote has expired", detail: "Quotes are open for an hour. Ask for a new one; nothing was signed or charged." },
   no_wallet: { title: "Connect a wallet first", detail: "This step needs a wallet to sign." },
+  settlement_pending: { title: "Your payment is still settling", detail: "The payment was sent and is not confirmed yet. It may still land, so do not pay again. Reload this page in a few minutes to see where the hire stands." },
+  payment_not_settled: { title: "The payment did not go through", detail: "The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new quote to pay again." },
 };
 
 /** Titles for the desk's other refusals. The detail under them is the desk's own message, which says what to do. */
@@ -68,6 +70,8 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof DeskRefusal) {
     const wait = error.retryAfter;
     if (error.code === "no_agent") return { kind: "busy", ...DESK.no_agent!, wait, code: error.code };
+    // The desk's words for these name an API address to follow; the page says what to do in its own.
+    if (error.code === "settlement_pending" || error.code === "payment_not_settled") return { kind: "desk", ...DESK[error.code]!, wait: null, code: error.code };
     // The engagement is recorded and the job could not open on it, so this quote is spent: only a new one goes on.
     if (error.code === "not_opened") return { kind: "expired", title: "The job could not be opened", detail: error.message, wait: null, code: error.code };
     // The desk's own words name the upload route; the page sends the files itself when the client continues.
