@@ -8,6 +8,40 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
+  many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
+  quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one
+  engagement, one payment, one bond, one agent and one ruling. A subagent has no wallet, is on no registry and is in no
+  count of the desk's agents: the desk makes it a key in the enclave for its part, the agent's wallet certifies the key,
+  the key signs what the part delivered and its work log, and the agent signs a list of every part. The client checks
+  all of it as `subagents`, against the parts in the signed terms, and as `part_logs`, against each part's own work log.
+  The logs are at `/v1/tasks/{taskId}/parts/{n}/transcript` (`client.partLog`) and together at
+  `/v1/tasks/{taskId}/parts/transcripts`, which the web app reads after the report; logs it cannot read in full are not
+  checked, and the report shows all the same. Each part starts with a header line naming its number and its subagent's
+  key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
+  text is made plain before it is signed: one kind of line break and space, tabs as spaces where blocks turn on them,
+  closed code blocks, every `<` outside code written `&lt;`, and no link definitions; titles in headers are made plain
+  too. The signed list names that way (`plain`), and clients hold each part to the way it names and keep every earlier
+  one. The web app reads character references in a report's text as other Markdown readers do, but never into a
+  control, format, direction or separator character. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
+- A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
+  reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered
+  is given up. A revision note on such a hire starts with its part (`name_the_part`), and the others stand as they were
+  signed. After a restart, a part that delivered is not run again and one cut short goes on from its checkpoint. When no
+  model key of the desk's can be used, the hire waits whole and its parts lose neither a try nor the time they waited.
+- Step one of such a hire is `shipped-agents/delivery/v3`: every part with the client's title, whether it was delivered
+  and its section's size, in place of the outline, and the hash of the agent's signed list. Clients and verifiers before
+  this release do not read it. Shipped's council does not review these hires yet (`subagents_unavailable`).
+- Each part has its own model budget, its share of its own price, and its share of what one job may pay out
+  (`over_part_share`), and sees no other part's payments or cards. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and the
+  desk does not start when the least a part pays could not hold one request of work and two to deliver after it at
+  `SA_SUBAGENT_OUTPUT_TOKENS`. A hire keeps the model, the limits and the turns it was quoted with until it ends.
+- A hire worked by subagents is screened once, whole, and its client is charged a review for each piece of it.
+- On a desk with `SA_SUBAGENTS`, every request to the model waits until the minute has room for it under `SA_MODEL_RPM`,
+  `SA_MODEL_ITPM` and `SA_MODEL_OTPM`, hires and seats taking turns, and a refusal that names a wait holds them all back
+  that long. A request that delivers goes first, and after four of them in a row one that does not. A part of a
+  hire quoted before `SA_SUBAGENTS` was unset still waits there.
 - A team of up to 100 seats in one hire, with one signature and one payment. `POST /v1/bundles` takes 2 to 100 seats and
   answers with `team`: terms (`shipped-agents/team-terms/v1`) that name every seat by its agent, its price and the hash
   of its own terms, and one engagement over them to sign. `POST /v1/bundles/{id}/pay` takes `{ signature }`; a client

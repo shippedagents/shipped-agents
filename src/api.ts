@@ -42,9 +42,11 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
 import { HttpError, signatures } from "./skills/signed.ts";
-import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
+import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, partNamed, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
 import { firstEvidence } from "./runs.ts";
 import { formatTime } from "./client/checks.ts";
+import { partKey, progressOf } from "./subagents/table.ts";
+import { transcriptText } from "./transcript.ts";
 import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { roster } from "./roster.ts";
@@ -175,7 +177,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const reads = chains.reads as PublicClient;
   const revisions = openRevisions(store.db);
   const margin = deadlineMargin(config.env ?? process.env);
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) } };
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) }, parts: (taskId) => progressOf(store.db, taskId) };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
@@ -638,7 +640,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   /** A v2 preview quotes the agent, so even a public job's preview stays private until release. */
   async function forParties(c: Context, task: TaskRow, body: string, what?: string, stepOne = false) {
     const terms = desk.termsOf(task);
-    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne === DELIVERY_V2 && sealedWhy(task, terms, config.publicUrl) !== null);
+    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne !== undefined && sealedWhy(task, terms, config.publicUrl) !== null);
     // Shipped's council rules on step one: its members read it with their own keys, and nothing more.
     const member = stepOne && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
     if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}), ...(member ? { member } : {}) });
@@ -650,6 +652,43 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
     unsealed(task);
     return forParties(c, task, task.report);
+  });
+
+  // Every delivered part's work log, by its number, one part at a time: a check of the whole report reads them all.
+  app.get("/v1/tasks/:id/parts/transcripts", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The parts' work logs come with the report, which is not ready yet. Follow the task until it is delivered.");
+    const listed = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).subagents?.parts.flatMap((e) => (e.state === "delivered" ? [e] : []));
+    if (!listed) throw new DeskError(404, "no_part", "This task's hire was not worked by subagents, so it has no parts' work logs.");
+    unsealed(task);
+    const head = await forParties(c, task, "", "the work logs of this task's parts");
+    const encoder = new TextEncoder();
+    let next = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const entry = listed[next];
+        if (!entry) {
+          controller.enqueue(encoder.encode(listed.length ? "}" : "{}"));
+          return controller.close();
+        }
+        controller.enqueue(encoder.encode(`${next++ ? "," : "{"}"${entry.part}":${transcriptText(config.dataDir, partKey(task.id, entry.part, entry.tries), entry.record.lines) ?? "[]"}`));
+      },
+    });
+    return c.body(body, 200, Object.fromEntries(head.headers));
+  });
+
+  // One part's own work log, for a hire worked by subagents: the report's manifest names each one by its head.
+  app.get("/v1/tasks/:id/parts/:part/transcript", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "A part's work log comes with the report, which is not ready yet. Follow the task until it is delivered.");
+    const part = Number(c.req.param("part"));
+    const entry = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).subagents?.parts.find((e) => e.part === part);
+    if (entry?.state !== "delivered") throw new DeskError(404, "no_part", "This task's report lists no delivered part with that number.");
+    unsealed(task);
+    // As far as the part's subagent signed it: a revision that brought no delivery adds lines after those.
+    const lines = transcriptText(config.dataDir, partKey(task.id, part, entry.tries), entry.record.lines);
+    if (lines === null) throw new DeskError(404, "not_found", "This part has no work log.");
+    return forParties(c, task, lines, "this part's work log");
   });
 
   // What a workroom hire delivered from /work/out, as the one tar its report names by sha256: under the report's rule.
@@ -747,6 +786,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const reviewer = terms.review?.reviewer;
     const role = wallet === getAddress(task.client) ? "client" : reviewer && reviewer !== "council" && wallet === getAddress(reviewer) ? "reviewer" : null;
     if (!role) throw new DeskError(403, "not_a_party", "Only the job's client and its reviewer wallet can ask for a revision.");
+    if (terms.subagents) {
+      const part = partNamed(body.note);
+      if (part === null || part < 1 || part > terms.parts!.length) throw new DeskError(400, "name_the_part", `Each part of this hire is worked by its own subagent, so a note is about one of them. Start it with the part's number, 1 to ${terms.parts!.length}, such as "Part 3: ".`);
+    }
     const n = list.length + 1;
     try {
       await signedOnce.check(wallet, revisionMessage(task.id, n, config.publicUrl, body.at, body.note), body.at, body.signature);

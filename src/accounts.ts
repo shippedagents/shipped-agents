@@ -8,6 +8,7 @@ import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
 import type { Product, Store, TaskRow } from "./store.ts";
+import { ofKey } from "./subagents/table.ts";
 
 /**
  * The gas every transaction this process signs cost, one row per signed version: written as it is signed, completed
@@ -356,7 +357,8 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
     }
 
     for (const u of all<{ task_id: string; agent_id: string; cost: number; at: number }>("select task_id, agent_id, sum(cost_nanos) as cost, max(at) as at from run_usage where at >= ? and at < ? group by task_id, agent_id", period.from, period.to)) {
-      add({ item: "model", label: "", taskId: u.task_id, agentId: u.agent_id, chainId: null, asset: null, symbol: "USD", decimals: 9, units: BigInt(u.cost), at: u.at });
+      const { taskId, part } = ofKey(u.task_id);
+      add({ item: "model", label: part === null ? "" : `part ${part}`, taskId, agentId: u.agent_id, chainId: null, asset: null, symbol: "USD", decimals: 9, units: BigInt(u.cost), at: u.at });
     }
     // A report's readings are the desk's model cost too, metered apart from the run's own turns.
     const checked = all<{ n: number }>("select count(*) as n from sqlite_master where type = 'table' and name = 'check_usage'")[0]?.n;

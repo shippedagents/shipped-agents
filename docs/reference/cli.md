@@ -165,7 +165,7 @@ Exit codes:
 
 ```text
 Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
-         [--parts <n> | --parts-file <path>] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
+         [--parts <n> | --parts-file <path>] [--subagents] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -197,9 +197,13 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
                         fund once. Each part pays at least the desk's job minimum (see /v1/config). Only where the
-                        desk publishes hire in /v1/config, and at most its partsPerAgent.
+                        desk publishes hire in /v1/config, and at most its partsPerAgent, or hire.subagents.parts
+                        with --subagents.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
+  --subagents           Work the parts at the same time, each by a subagent of its own under the hire's one agent.
+                        Only where /v1/config shows hire.subagents, which says how many parts a hire may have and how
+                        many the desk works at once. The report carries the agent's signed list of them.
   --model-key-env <NAME>
                         Run the hire on your own Anthropic API key, read from the environment variable NAME.
                         Anthropic bills the model use to your account. Only where the desk's config shows

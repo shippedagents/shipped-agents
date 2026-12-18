@@ -8,6 +8,7 @@ import { signOperator } from "../src/access.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { keysOut, KEYS_OUT } from "../src/deskkey.ts";
+import { gateOf } from "../src/model.ts";
 import { logger } from "../src/log.ts";
 import { PAUSED_DETAIL } from "../src/pause.ts";
 import { world, type World } from "./anvil.ts";
@@ -25,6 +26,8 @@ const operator = privateKeyToAccount(generatePrivateKey());
 const lines: string[] = [];
 const sent: string[] = [];
 const credit = { first: true, second: true };
+/** Seconds Anthropic asks the next call to wait, once. */
+let limited = 0;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const anthropic = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -33,6 +36,11 @@ const anthropic = (async (url: string | URL | Request, init?: RequestInit) => {
   // Whether Anthropic takes a key is asked at the models endpoint, which no credit is needed for.
   if (!String(url).endsWith("/v1/messages")) return json(200, { type: "model", id: MODEL, display_name: "Claude Opus 5.5", created_at: "2026-06-01T00:00:00Z" });
   if ((JSON.parse(String(init?.body)) as { max_tokens: number }).max_tokens > 1) sent.push(name);
+  if (limited) {
+    const after = limited;
+    limited = 0;
+    return new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "Slow down." } }), { status: 429, headers: { "content-type": "application/json", "retry-after": String(after) } });
+  }
   if (name === "other") return json(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
   if (!credit[name]) return json(400, { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." } });
   return json(200, { id: "msg", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
@@ -128,4 +136,10 @@ test("the desk moves to its next key when the first runs dry, pauses itself when
   assert.ok(!said.includes("p".repeat(40)) && !said.includes("b".repeat(40)));
   assert.match(said, /model: the desk's Anthropic API key 1 of 2 was refused \(its credit balance is too low\), so its model calls now go out on key 2/);
   assert.match(said, /desk: paused itself: no Anthropic API key can be used/);
+});
+
+test("a refusal on the desk's own keys that names a wait holds every request at the model gate that long", async () => {
+  limited = 40;
+  await assert.rejects(call(), /429/);
+  assert.ok(gateOf(desk.booted.config).pausedFor() > 30, "the gate heard the wait through the keys' client");
 });

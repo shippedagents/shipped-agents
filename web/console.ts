@@ -503,9 +503,9 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 }
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
-export function requestOf(build: Build, client: Address): QuoteInput {
+export function requestOf(build: Build, client: Address, config: Pick<DeskConfig, "hire"> = {}): QuoteInput {
   const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
-  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...roomOf(build), ...figure };
+  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills, config), ...roomOf(build), ...figure };
   if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   const caps = seatCapsOf(build);
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...(Object.keys(caps).length ? { caps } : {}), ...figure };

@@ -148,6 +148,7 @@ without your asking.
 | `too_many_key_checks` | Too many keys were checked for this address or wallet in a short time. Try again after `Retry-After`. |
 | `model_key_missing` | The desk holds no key for a seat or a quote that runs on yours. Store one, renew with `modelKey: null`, or ask for a new quote. |
 | `model_key_public` | A public hire runs on the desk's model. Ask again with `visibility: "parties"`, or leave `visibility` out. |
+| `subagents_unavailable` | A hire whose parts are [worked at the same time](job.md#have-the-parts-worked-at-the-same-time) runs on the desk's key. Leave `modelKey` out, or leave `subagents` out so one agent works the parts in turn on your key. |
 | `client_outdated` | Version 0.1.0 of the packages cannot check a renewal that keeps your seat's key. Update them, or renew with `modelKey: null`. |
 | `not_on_own_key` | The hire runs on the desk's key, so there is no key to replace. |
 | `hire_ended` | The hire makes no more model calls, so its key is already deleted. |

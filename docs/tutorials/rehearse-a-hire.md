@@ -1,8 +1,8 @@
 # Rehearse a whole hire
 
-Run thirty-eight scenarios of jobs, runs, seats, wallet rotations and an invite-only desk on a local fork of Robinhood
-Chain, with a script in place of the model, and see each one checked end to end. The whole rehearsal takes six to ten
-minutes.
+Run thirty-nine scenarios of jobs, runs, seats, a hire of 100 parts, wallet rotations and an invite-only desk on a
+local fork of Robinhood Chain, with a script in place of the model, and see each one checked end to end. The whole
+rehearsal takes eight to twelve minutes.
 
 ## What the rehearsal does
 
@@ -13,7 +13,7 @@ account the fork impersonates, so nothing reaches the real network.
 
 Each scenario uses wallets of its own, checks money and state end to end (balances before and after, Shipped's
 registry, the Engagement Registry, the till, the agent's ledger and its public ledger) and prints one line. The
-scenarios run in sixteen groups, each in a process of its own on a fresh fork at the latest block, because a public
+scenarios run in seventeen groups, each in a process of its own on a fresh fork at the latest block, because a public
 endpoint serves a forked block's state for only about ten minutes and the whole list can take longer than that. Within
 a group a scenario that fails does not stop the others. A group whose failures all come from the fork (state the
 endpoint no longer serves, an endpoint turning the machine away, a request to the fork timing out) runs once more on a
@@ -60,11 +60,11 @@ npm run rehearse:fork
 If you downloaded anvil 1.5.1 into a folder of its own, also set `ANVIL_BIN=~/foundry-1.5.1/anvil`; the first line
 then names that path and ends "(from ANVIL_BIN)". The rehearsal keeps to ports of its own, so it can run while a
 scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612, the crash scenario's second desk on 8613,
-the rotation on Base its local chain on 8614 and its desk on 8615, and the invite-only desk on 8616. `FORK_PORT` moves
-them all.
+the rotation on Base its local chain on 8614 and its desk on 8615, the invite-only desk on 8616, and the desk for the hire
+of 100 parts on 8617. `FORK_PORT` moves them all.
 
 ```text
-# Group 1 of 15: crash-mid-payment, rotation-on-base, invite-only
+# Group 1 of 17: crash-mid-payment, rotation-on-base, invite-only
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
 - fork up at block 128051754
 - Engagement Registry deployed on the fork against the live Identity Registry
@@ -148,7 +148,7 @@ PASS seat-renewal-cancelled (2 s): seat 26749's holder paid a … USDG renewal a
 PASS seat-lapsed (2 s): seat 26752 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
 …
 PASS rotation-while-hired (4 s): agent 26748's rotation was refused while a run was at work, and that run was delivered and paid out; while the rotation then ran, the desk refused a quote asked meanwhile (no agent free) and a quote made before it (expired), with nothing signed or paid; afterwards a quote named the new wallet 0xb901F9A7…, which holds the whole … USDG float, and its run was delivered. Clients … USDG, … USDG and 0 USDG, revenue … USDG
-38 of 38 scenarios passed in 571 s, in 16 of 16 groups, each on a fresh fork.
+39 of 39 scenarios passed in … s, in 17 of 17 groups, each on a fresh fork.
 No group ran twice.
 ```
 
@@ -167,7 +167,7 @@ npm run rehearse:fork -- --only seat-topup,seat-lapsed
 `npm run rehearse:fork -- --one-fork` runs them all on one fork, which suits an archive endpoint in `FORK_RPC_URL`: it
 serves old state for as long as the run takes.
 
-## The thirty-eight scenarios
+## The thirty-nine scenarios
 
 | Scenario | What it asserts |
 | --- | --- |
@@ -207,6 +207,7 @@ serves old state for as long as the run takes.
 | `seat-renewed` | A renewal quoted in the last week carries the month's fee and the usage as totals, itemised in the holder's statement; it waits in the till, starts where the first month ends, and the seat takes a message in its second month. |
 | `seat-renewal-cancelled` | A renewal cancelled before its month begins is refunded in full from the till, the seat ends with its first month, and a second cancel answers `409 no_renewal`. |
 | `seat-lapsed` | A seat's sealed key reaches only its skill's own host and is scrubbed from what the agent reads; in grace, messages are refused and the data stays readable; at release the seat's data is wiped and checked on disk and in the database, the month's fee reaches revenue, and the agent is offered again with nothing of the last client's. |
+| `hire-in-parts` | A second desk at the release's settings for hires in parts (Claude Sonnet 5.5 at 8,192 output tokens, half of each part's price for model use, 125 USDG a hire, 25 parts at once, parts from 2 USDG) quotes 100 parts of 5 USDG with long briefs in a three-byte script and refuses the same at 2 USDG with `brief_over_price`. A client then hires 100 parts of 2 USDG with one signature and one payment; the desk works them 25 at once and delivers all 100, the reviewer accepts, and the released report passes every check, the manifest and each part's work log among them. |
 | `rotation-while-hired` | On the working desk, a rotation through the operator route is refused while a run is at work, and that run is delivered and paid out. While the rotation then runs, a quote asked meanwhile is refused (no agent free) and a quote made before it has expired, with nothing signed or paid. Afterwards a quote names the new wallet, which holds the whole float, its run is delivered, and the engagement signed before the rotation still stands. |
 
 [Review and accept the work](../hire/review.md) and [How a job settles](../concepts/bond-registry.md) cover each

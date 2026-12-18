@@ -56,6 +56,15 @@ const usdgWords = (units: bigint) => {
 export const MAX_REVISIONS = 3;
 /** The longest revision note, in characters. */
 export const NOTE_MAX = 2_000;
+
+/**
+ * The part a note is about, from its first words, "Part 3: ", as the CLI and the web app write them. A hire worked by
+ * subagents is revised one part at a time, by that part's subagent.
+ */
+export const partNamed = (note: string): number | null => {
+  const n = /^\s*part (\d{1,3})\s*:/i.exec(note)?.[1];
+  return n === undefined ? null : Number(n);
+};
 /** A note's length as the desk counts it: in characters, so a letter outside the basic plane counts once. */
 export const noteLength = (note: string) => [...note].length;
 /**

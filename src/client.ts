@@ -6,7 +6,7 @@ import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePayment
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./quote-request.ts";
-import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
+import { DELIVERY_FORMATS, DELIVERY_V1, DELIVERY_V3, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
@@ -19,15 +19,18 @@ import { seatTerms } from "./team.ts";
 import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
+import { verifyLines, type Line } from "./lines.ts";
+import { checkLogs, checkManifest, checkTitles } from "./subagents/check.ts";
+import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type Check, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
-import { endingLine } from "./client/endings.ts";
+import { endingLine, partsLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage, taskMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, partNamed, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage, taskMessage } from "./signing.ts";
 import { mandateLines, RESUME_TRADING, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
@@ -241,7 +244,7 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions">> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions" | "parts">> & { notice?: string | null }) => {
   // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
@@ -251,6 +254,7 @@ export const describeState = (task: Pick<TaskView, "state" | "error" | "product"
   if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
+  if (task.state === "working" && task.parts) return partsLine(task.parts);
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
 };
 
@@ -503,8 +507,16 @@ export function createClient(options: ClientOptions = {}) {
       }
     }
     if (words.parts?.length) {
-      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. The agent is asked for one report with a section for each part, and your reviewer checks that each is there and rules on the hire as a whole.`);
-      for (const [n, part] of words.parts.entries()) lines.push(`Part ${n + 1}: ${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG${part.brief ? "" : ", from the hire's brief"}.`);
+      const how = words.subagents ? `Each part is worked by a subagent of its own, at the same time as the others as far as the desk has room. Agent ${t.agentId} certifies each one and answers for the whole hire, in one report with a section for each part` : "The agent is asked for one report with a section for each part";
+      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. ${how}, and your reviewer checks that each is there and rules on the hire as a whole.`);
+      // Parts that follow each other with the same title and share, and no brief of their own, read as one line.
+      const said = words.parts.map((part) => ({ text: `${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG`, own: part.brief !== null }));
+      for (let n = 0; n < said.length; ) {
+        let to = n;
+        while (!said[n]!.own && said[to + 1]?.text === said[n]!.text && !said[to + 1]!.own) to++;
+        lines.push(`${to > n ? `Parts ${n + 1} to ${to + 1}` : `Part ${n + 1}`}: ${said[n]!.text}${to > n ? " each" : ""}${said[n]!.own ? "" : ", from the hire's brief"}.`);
+        n = to + 1;
+      }
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -936,7 +948,7 @@ export function createClient(options: ClientOptions = {}) {
         onProgress?.({ step: "retry", detail: `${error.message.split(".")[0]}. Still waiting.` });
       }
       if (task) {
-        const key = `${task.state}:${task.updatedAt}:${task.notice}`;
+        const key = `${task.state}:${task.updatedAt}:${task.notice}:${task.parts ? partsLine(task.parts) : ""}`;
         if (key !== last) {
           // A job's payment landing changes what its state means, so a new description is news even in the same state.
           const said = describeState(task);
@@ -992,7 +1004,7 @@ export function createClient(options: ClientOptions = {}) {
         return null;
       }
     };
-    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw), proof };
   }
 
   /**
@@ -1018,8 +1030,8 @@ export function createClient(options: ClientOptions = {}) {
    * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
    * and `verdict.ok` false; it is never passed silently.
    */
-  async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw, deliveryRaw, report: served } = await readRaw(taskId, headers);
+  async function report(taskId: string, { allowUnattested = false, termsHash, headers, partLogs = true }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string>; partLogs?: boolean } = {}): Promise<ReportResult> {
+    const { task, raw, envelopeRaw, deliveryRaw, report: served, proof } = await readRaw(taskId, headers);
     const f = await facts();
     const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
     // The run check is loaded for a run's report alone. When it cannot be, the report is still read and every other
@@ -1044,12 +1056,104 @@ export function createClient(options: ClientOptions = {}) {
       if (!(error instanceof ShippedError)) throw error;
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
-    const [onChain, enclave] = await Promise.all([
+    const asked = await subagentsAsked(offline.report);
+    const [onChain, enclave, parts] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw, terms: async (hash) => (await api.send("GET", `/v1/terms/${hash}`)).text }) : { checks: [], notChecked: [], warnings: [] },
       runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
+      asked ? partChecks(offline.report, proof, partLogs) : { checks: [], notChecked: [] },
     ]);
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...parts.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...parts.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    if (partLogs === false && offline.report.deliverable.subagents) proofs.set(task.id, proof);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+  }
+
+  /** The read proofs of reports whose parts' logs are still to be read, by task. */
+  const proofs = new Map<string, Record<string, string> | undefined>();
+  const LOGS_LATER = "The parts' work logs are read after the report.";
+
+  /**
+   * What a report of subagents is held to: the manifest and the parts the client signed, and then, unless `logs` is
+   * false, the parts' own work logs. Parts not compared with the signed ones are not checked, never passed.
+   */
+  async function partChecks({ deliverable, transcript }: Report, proof: Record<string, string> | undefined, logs: boolean): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    const signed = await signedParts(deliverable.termsHash, proof);
+    const titles = "titles" in signed ? signed.titles : undefined;
+    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript }))];
+    const count = deliverable.subagents?.parts.length ?? 0;
+    const signatures = `each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts`;
+    const checks: Check[] = [];
+    const notChecked: Verdict["notChecked"] = [];
+    if (problems.length) checks.push({ name: "subagents", ok: false, detail: problems.join(" ") });
+    else if ("unread" in signed) notChecked.push({ name: "subagents", detail: `The parts were not compared with the ones the client signed: ${signed.unread} Apart from that, ${signatures}.` });
+    else checks.push({ name: "subagents", ok: true, detail: `${signatures[0]!.toUpperCase()}${signatures.slice(1)}, as the client signed them.` });
+    if (!deliverable.subagents) return { checks, notChecked };
+    if (!logs) return { checks, notChecked: [...notChecked, { name: "part_logs", detail: LOGS_LATER }] };
+    const read = await logChecks(deliverable, proof);
+    return { checks: [...checks, ...read.checks], notChecked: [...notChecked, ...read.notChecked] };
+  }
+
+  /** The parts' own work logs, read and recounted. One that cannot be read in full leaves them not checked, whatever went wrong. */
+  async function logChecks(deliverable: Report["deliverable"], proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    const unread = (why: string) => ({ checks: [], notChecked: [{ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${why}` }] });
+    let logs: unknown;
+    try {
+      logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text);
+    } catch (error) {
+      return unread(error instanceof ShippedError ? error.message : "the answer was cut short or is not JSON.");
+    }
+    const lines = (value: unknown) => Array.isArray(value) && value.every((l) => typeof l === "object" && l !== null && !Array.isArray(l));
+    if (typeof logs !== "object" || logs === null || Array.isArray(logs) || !Object.values(logs).every(lines)) return unread("the answer is not a work log for each part.");
+    const wrong = await checkLogs(deliverable.subagents!, logs as Record<string, Line[]>);
+    return { checks: [{ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." }], notChecked: [] };
+  }
+
+  /**
+   * A report read with `partLogs: false`, with its parts' work logs read and checked now: the report shows first, and a
+   * hundred logs follow it.
+   */
+  async function partLogs(result: ReportResult): Promise<ReportResult> {
+    const deliverable = result.report?.deliverable;
+    if (!deliverable?.subagents || !result.verdict.notChecked.some((c) => c.name === "part_logs" && c.detail === LOGS_LATER)) return result;
+    const read = await logChecks(deliverable, proofs.get(result.task.id));
+    proofs.delete(result.task.id);
+    const checks = [...result.verdict.checks, ...read.checks];
+    const failures = [...result.verdict.failures, ...read.checks.filter((c) => !c.ok).map((c) => c.name)];
+    return { ...result, verdict: { ...result.verdict, ok: failures.length === 0, checks, failures, notChecked: [...result.verdict.notChecked.filter((c) => c.name !== "part_logs"), ...read.notChecked] } };
+  }
+
+  /** The titles of a hire's parts in the terms the client signed: the private part of them, held to the hash they carry. */
+  async function signedParts(termsHash: string, proof?: Record<string, string>): Promise<{ titles: string[] } | { failed: string } | { unread: string }> {
+    try {
+      const terms = await termsOf(termsHash);
+      const part = await api.get<{ title: string; parts?: { title: string | null }[]; subagents?: boolean }>(`/v1/terms/${termsHash}/private`, { headers: proof });
+      if (keccak256(stringToBytes(canonical(part))) !== terms.private) return { failed: "What the desk serves as the hire's private terms is not what the client signed." };
+      if (!part.parts || !part.subagents) return { failed: "The terms the client signed have no parts worked by subagents." };
+      return { titles: part.parts.map((p) => p.title ?? part.title) };
+    } catch (error) {
+      if (error instanceof CheckFailed) return { failed: error.message };
+      if (error instanceof ShippedError) return { unread: error.message };
+      throw error;
+    }
+  }
+
+  /** Whether a report has to carry a manifest of subagents: it does, or the terms it was hired under say v3 of step one. */
+  async function subagentsAsked(served: Report): Promise<boolean> {
+    if (served.deliverable.subagents) return true;
+    return served.deliverable.product === "job" && (await stepOneFormat(served.deliverable.termsHash)) === DELIVERY_V3;
+  }
+
+  /**
+   * One part's own work log, for a hire worked by subagents: its lines, once they chain to the head the report's
+   * manifest names for it. Read the report first; `manifest` is its deliverable's `subagents`.
+   */
+  async function partLog(taskId: string, part: number, manifest: Manifest, { headers }: { headers?: Record<string, string> } = {}): Promise<Line[]> {
+    const entry = manifest.parts.find((e) => e.part === part);
+    if (!entry || entry.state !== "delivered") throw new ShippedError("no_part", `The report lists no delivered part ${part}.`);
+    const task = await getTask(taskId);
+    const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
+    const lines = JSON.parse((await api.send("GET", `/v1/tasks/${taskId}/parts/${part}/transcript`, { headers: proof })).text) as Line[];
+    if (verifyLines(lines) !== null || lines.at(-1)?.hash !== entry.record.transcript) throw new CheckFailed("transcript", `The work log the desk serves for part ${part} is not the one its subagent signed.`);
+    return lines;
   }
 
   /**
@@ -1096,9 +1200,18 @@ export function createClient(options: ClientOptions = {}) {
     const own = { name: "step_one", ok: wrong.length === 0, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.` };
     // The format is the terms', never step one's own word for it: a v1 step one for a v2 job hides what the client
     // signed for. Terms that cannot be read leave the format not checked, never passed.
-    const named = doc.format === DELIVERY_V1 || doc.format === DELIVERY_V2 ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
+    const named = DELIVERY_FORMATS.includes(doc.format) ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
     const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
     const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
+    const listed = [];
+    if (doc.format === DELIVERY_V3) {
+      const signed = await signedParts(doc.termsHash, proof);
+      if ("unread" in signed) unread.push({ name: "parts", detail: `The parts step one lists were not compared with the ones the client signed: ${signed.unread}` });
+      else {
+        const wrong = "failed" in signed ? [signed.failed] : checkTitles(doc.parts ?? [], signed.titles);
+        listed.push({ name: "parts", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : `Step one lists the ${plural(doc.parts!.length, "part")} the client signed, in their order.` });
+      }
+    }
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -1113,7 +1226,7 @@ export function createClient(options: ClientOptions = {}) {
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
     const enclave = await runtimeContext(task.agentId, f, doc.delivered.at).then((context) => enclaveChecks({ attestation: doc.report.attestation } as Report, { ...context, verifyQuote: options.verifyQuote, allowUnattested }));
-    return { verdict: verdictOf([own, ...format, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+    return { verdict: verdictOf([own, ...format, ...listed, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
   }
 
   /**
@@ -1242,6 +1355,12 @@ export function createClient(options: ClientOptions = {}) {
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", stepOne ? `Step one failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.` : `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
     if (decision === "accept" && stepOne && !result.verdict.checks.some((c) => c.name === "format" && c.ok) && !force) throw new CheckFailed("format", "Step one's format was not checked against the job's terms. Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options.");
+    // Parts worked by subagents are paid for as the client signed them: parts not held to those terms are not accepted.
+    const parted = terms.stepOne === DELIVERY_V3 && !result.verdict.checks.some((c) => c.name === (stepOne ? "parts" : "subagents") && c.ok);
+    if (decision === "accept" && parted && !force) {
+      const why = result.verdict.notChecked.find((c) => c.name === "parts" || c.name === "subagents")?.detail;
+      throw new CheckFailed("parts", ["The parts were not checked against the ones the client signed.", why, "Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options."].filter(Boolean).join(" "));
+    }
     // An acceptance pays the agent, so the job's evidence must have been read and found to match: a read that failed
     // is not a pass.
     const unread = result.verdict.checks.some((c) => c.name === "evidence" && c.ok) ? null : (result.verdict.notChecked.find((c) => c.name === "evidence" || c.name === "chain")?.detail ?? "The job's evidence was not read from the chain.");
@@ -1288,8 +1407,9 @@ export function createClient(options: ClientOptions = {}) {
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
     const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
     const sections = d.outline?.reduce((sum, s) => sum + (s.more ?? (s.heading === null ? 0 : 1)), 0) ?? 0;
+    const parts = d.parts ? ` ${d.parts.filter((p) => p.state === "delivered").length} of ${d.parts.length} parts delivered, with ${plural(d.parts.reduce((sum, p) => sum + p.words, 0), "word")}.` : "";
     const outline = d.outline ? ` The report's outline holds ${plural(sections, "section")} and ${plural(words, "word")}.` : "";
-    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
+    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${parts}${outline}`;
   }
 
   /**
@@ -1311,6 +1431,7 @@ export function createClient(options: ClientOptions = {}) {
     if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
     if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
     if (part !== undefined && !r.parts) throw new ShippedError("bad_note", `Task ${taskId}'s hire is not split into parts, so a note names no part. Send it without one.`);
+    if (task.parts && partNamed(text) === null) throw new ShippedError("bad_note", `Each part of task ${taskId}'s hire is worked by its own subagent, so a note is about one of them. Name the part, 1 to ${task.parts.total}.`);
     if (part !== undefined && part > r.parts!) throw new ShippedError("bad_note", `Task ${taskId}'s hire has ${r.parts} parts, so there is no part ${part}.`);
     const n = r.asked + 1;
     const f = await facts();
@@ -1877,6 +1998,8 @@ export function createClient(options: ClientOptions = {}) {
     },
     readRaw,
     deliveredFiles,
+    partLog,
+    partLogs,
     redeemInvite,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),

@@ -6,7 +6,7 @@ import { balancesOf } from "./balances.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { taskModelNanos, type Config } from "./config.ts";
+import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -19,7 +19,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -29,6 +29,8 @@ import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, t
 import { bundleLimit, bundleRequest, bundleSeat, openBundles, type BundleRow } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
+import { sizeHire, type Sized } from "./subagents/sized.ts";
+import { firstStart } from "./subagents/table.ts";
 import { PUBLIC_TITLES, type TeamTerms } from "./terms-shape.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
 import { modelSettings } from "./model-settings.ts";
@@ -129,9 +131,10 @@ const paymentKeyOf = (payload: unknown) => {
 
 /**
  * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
- * nothing is charged for a brief the desk does not take.
+ * nothing is charged for a brief the desk does not take. A hire worked by subagents comes with all its `pieces`, which
+ * are read as one hire.
  */
-export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
+export type Screening = (terms: Terms, pieces?: readonly Terms[]) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
   config: Config;
@@ -234,12 +237,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * Screens what the agent will work from. A hire in parts is screened as the brief the agent reads, in pieces no longer
    * than the screen reads at once: the hire's brief with as many whole parts as fit, then the rest, so every part's own
-   * brief is reviewed before anything is recorded or charged.
+   * brief is reviewed before anything is recorded or charged. One worked by subagents is screened once, whole.
    */
   async function screened(terms: Terms) {
     if (!screen) return;
-    for (const piece of screenPieces(terms)) {
-      const verdict = await screen(piece);
+    const pieces = screenPieces(terms);
+    for (const piece of terms.subagents ? pieces.slice(0, 1) : pieces) {
+      const verdict = await (terms.subagents ? screen(piece, pieces) : screen(piece));
       if (verdict.decision === "take") continue;
       const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
       const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
@@ -373,6 +377,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const renewal = request.product === "seat" && request.agentId ? request.agentId : null;
     const keeps = holder && renewal !== null && request.modelKey === undefined && latestTerms(renewal)?.model !== undefined;
     if (typeof request.modelKey !== "string" && !keeps) return null;
+    // A hire's parts at once share the desk's one gate to the model, and their budgets are their shares of the price.
+    if (request.product === "job" && request.subagents) throw new DeskError(400, "subagents_unavailable", "A hire worked by subagents runs on the desk's model key. Leave modelKey out, or leave subagents out to have one agent work the parts in turn. Nothing was quoted.");
     // Anyone reads a public hire's terms, so they would show that it runs on its client's key: it runs on the desk's.
     if (visibilityOf(request) === "public") throw new DeskError(400, "model_key_public", PUBLIC_DESK_MODEL);
     // A client that sends no X-Team-Terms is 0.1.0, which cannot check a quote that keeps the seat's key: it says so.
@@ -445,10 +451,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
       const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, ...(figure ? { figure } : {}) });
-      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
-      // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
-      // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
+      const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
+      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
       // The key is sealed under the quote, never with it: the seat takes it when its month is recorded, a job or a run
       // reads it from here, and it is shredded once the hire can make no more model calls.
       if (own?.key) {
@@ -462,7 +467,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const notices = [
         ...(seat && !holder ? [RENEWAL_CAPS] : []),
         ...(own ? [request.product === "seat" ? OWN_KEY_SEAT : config.taskCostNanos === null ? OWN_KEY_TASK : OWN_KEY_CAPPED] : []),
-        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : []),
+        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, request.subagents ? request.parts!.length : 0) : []),
       ];
       return notices.length ? { ...q, notices } : q;
     } catch (error) {
@@ -488,10 +493,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * A job or a run whose first request, with its brief and the skills it loads, needs more than its model budget holds
    * to work one request and deliver after it is not quoted. The client is told what to change, never the budget.
    */
-  function refuseOversized(terms: Terms) {
+  function refuseOversized(terms: Terms, sized: Sized | null) {
     const budget = taskModelNanos(config, terms);
     if (budget === null || !skillsPrompt || !modelPrice(config.model.name)) return;
     const model = modelSettings(config.env);
+    if (sized) {
+      // Each part is a run of its own, held to its own share of the price.
+      const output = Math.min(128_000, sized.outputTokens, sized.taskOutputTokens);
+      const prompt = skillsPrompt(terms);
+      for (const [i, room] of sized.budgets.entries()) {
+        const input = quotedInput(partTerms(terms, i + 1), prompt, { model: config.model.name, effort: config.model.effort, maxTokens: output, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
+        const least = leastBudget(config.model.name, output, input);
+        if (room >= least) continue;
+        // What one hire may use in all is shared out over its parts, so a share that would hold it alone can still fall short.
+        if (jobModelBudget(config, BigInt(terms.parts![i]!.amount))! >= least) throw new DeskError(400, "brief_over_price", `This hire's ${terms.parts!.length} parts together need more model use than this desk gives one hire, which leaves part ${i + 1} too little for its brief and the skills it names. Shorten the briefs, name fewer skills, or split the work into fewer parts. Nothing was quoted.`);
+        throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
+      }
+      return;
+    }
     const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
     if (terms.model) throw new DeskError(400, "brief_over_price", terms.product === "job" ? "This job's brief and the skills it names are more than this desk lets one hire use on your own model key. Shorten the brief or name fewer skills. Nothing was quoted." : "This run's brief is more than this desk lets one hire use on your own model key. Shorten the brief. Nothing was quoted.");
@@ -653,9 +672,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     let total = 0;
     for (const t of store.tasks.forAgent(agentId)) {
       if (!holds(t)) continue;
-      const started = (firstTurn.get(t.id) as { at: number | null }).at ?? at;
-      const deadline = termsOf(t).deadline;
-      const end = Math.min(started + run.maxSeconds, deadline ? deadline - run.margin : Infinity);
+      const terms = termsOf(t);
+      const started = (terms.subagents ? firstStart(store.db, t.id) : (firstTurn.get(t.id) as { at: number | null }).at) ?? at;
+      const deadline = terms.deadline;
+      // A hire worked by subagents takes as many rounds of runs as its parts need of the desk's turns.
+      const rounds = terms.subagents ? Math.ceil(terms.parts!.length / (JSON.parse(store.quotes.get(t.quote_id)!.sized!) as Sized).atOnce) : 1;
+      const end = Math.min(started + run.maxSeconds * rounds, deadline ? deadline - run.margin : Infinity);
       total += Math.max(0, end - at);
     }
     return total;
@@ -736,7 +758,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** What a job quote on a desk that takes hires says before signing: the bond, and how many agents can take it now. */
-  function hireNotices(price: bigint, agentId: string): string[] {
+  function hireNotices(price: bigint, agentId: string, subagents: number): string[] {
     if (!config.hire) return [];
     const bond = jobBond(price, config);
     const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap !== null ? `, up to ${usdg(config.bondCap)}` : ""}`;
@@ -744,7 +766,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const able = of === 1 ? "This desk's one agent can" : `${agents} of this desk's ${of} agents can`;
     return [
       `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`,
-      `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+      subagents
+        ? `${able} take a hire of ${usdg(price)} now. This quote is for agent ${agentId}. It answers for the whole hire, and each of the ${subagents} parts is worked by a subagent it certifies. The desk works up to ${plural(config.hire.subagents!.atOnce, "part")} at once, every hire's together, and the rest wait their turn.`
+        : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+      ...(subagents ? ["If a part cannot be delivered after a second try, the report says which and why, and your reviewer rules on the hire as it stands. If no part can be, the agent gives the job up and you get everything back."] : []),
     ];
   }
 

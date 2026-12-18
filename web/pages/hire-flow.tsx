@@ -78,18 +78,28 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
     );
     const parts = quote.private?.parts;
     if (parts && parts.length > 1) {
+      const list = (
+        <ol>
+          {parts.map((part, i) => (
+            <li key={i}>
+              {part.title ?? terms.title}: {usdg(part.amount)}
+              {part.brief ? "" : ", from the hire's brief"}
+            </li>
+          ))}
+        </ol>
+      );
+      if (quote.private?.subagents) fields.push({ k: "Worked by", v: `${parts.length} subagents, one for each part, certified by agent ${terms.agentId}`, wide: true });
       fields.push({
         k: `${parts.length} parts`,
-        v: (
-          <ol>
-            {parts.map((part, i) => (
-              <li key={i}>
-                {part.title ?? terms.title}: {usdg(part.amount)}
-                {part.brief ? "" : ", from the hire's brief"}
-              </li>
-            ))}
-          </ol>
-        ),
+        v:
+          parts.length > 10 ? (
+            <details class="fold">
+              <summary>Every part and its share</summary>
+              {list}
+            </details>
+          ) : (
+            list
+          ),
         wide: true,
       });
     }

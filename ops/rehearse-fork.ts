@@ -40,6 +40,7 @@ import { submitHash } from "../src/catalog.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
 import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
+import { createClient as libraryClient } from "../src/client.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
@@ -69,6 +70,28 @@ import { REORG_SECONDS } from "../src/payments.ts";
 process.env.SA_PAY_CHAINS = "";
 const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
+/** The settings the release runs with for hires in parts, less the part's least price, which a scenario names. */
+const RELEASE = {
+  SA_MODEL: "claude-sonnet-5-5",
+  SA_EFFORT: "high",
+  SA_MAX_ITERATIONS: "12",
+  SA_MAX_TOKENS_PER_TURN: "8192",
+  SA_SUBAGENT_OUTPUT_TOKENS: "8192",
+  SA_TASK_MAX_INPUT_TOKENS: "300000",
+  SA_TASK_MAX_OUTPUT_TOKENS: "20000",
+  SA_TASK_MODEL_CAP: "4",
+  SA_TASK_MODEL_SHARE_BPS: "5000",
+  SA_HIRE_MODEL_CAP: "125",
+  SA_SUBAGENTS: "25",
+  SA_SUBAGENT_PARTS: "100",
+  SA_PRICE_JOB_MIN: "2",
+  SA_PRICE_JOB_MAX: "1000",
+  SA_HIRE_MIN: "20",
+  SA_HIRE_BOND_CAP: "10",
+  SA_REPORT_READING: "0",
+  SA_REPORT_EDIT: "0",
+  SA_RUN_REPORT: "0",
+};
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const API = `http://127.0.0.1:${API_PORT}`;
 const ROOT = join(import.meta.dirname, "..");
@@ -1594,6 +1617,67 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
     },
   },
   {
+    // A hire of 100 parts on a second desk at the release's settings: Sonnet 5.5 at 8,192 output tokens a request, half
+    // of each part's price for model use, 125 USDG for one hire, 25 parts at once, parts from 2 USDG.
+    name: "hire-in-parts",
+    async run() {
+      const dir = mkdtempSync(join(tmpdir(), "shipped-agents-parts-"));
+      const port = PORT + 6;
+      const base = `http://127.0.0.1:${port}`;
+      const revenueTo = fresh().address;
+      const logs = { text: "" };
+      const second = deskProcess({ ...RELEASE, SA_DATA_DIR: dir, SA_PORT: String(port), SA_PUBLIC_URL: base, SA_REVENUE_WALLET: revenueTo, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "", SA_WEB_DIR: join(dir, "no-web") }, logs);
+      try {
+        await deskReady(base, logs);
+        const published = (await call("/v1/config", undefined, {}, base)) as { hire: { subagents: { parts: number; atOnce: number; partMin: string } } };
+        assert.deepEqual(published.hire.subagents, { parts: 100, atOnce: 25, partMin: "2000000" });
+        const [hirer, reviewer] = [fresh(), fresh()];
+        await fund(hirer.address, "1", "200");
+        await fund(reviewer.address, "1", "0");
+        const library = (wallet: PrivateKeyAccount) => libraryClient({ desk: base, chainId: 4663, rpc: LOCAL, wallet, limit: "200", maxWait: 5 });
+        const hire = (each: string, brief: string, { client = hirer.address, own }: { client?: Address; own?: string } = {}) => ({ product: "job" as const, client, title: "Seller profiles", brief, amount: String(Number(each) * 100), deadline: nowS() + 5 * 3_600, reviewer: reviewer.address, parts: Array.from({ length: 100 }, () => ({ amount: each, ...(own ? { brief: own } : {}) })), subagents: true as const });
+        // Long briefs in a script that takes three bytes a character: the hire's at its full length, and one of its own
+        // for each part. At 5 USDG a part they are quoted; at 2, a part's share holds about 450 such characters beside it.
+        const [longest, ownBrief] = ["\u6f22".repeat(1_500), "\u6f22".repeat(500)];
+        // The desk reads its agents' funds on its own passes, and takes a hire only once a pass has seen them.
+        await until(async () => {
+          const { agents } = (await call("/v1/capacity?amount=500", undefined, {}, base)) as { agents: number };
+          if (!agents) await treasury(base);
+          return agents > 0;
+        }, () => `an agent of the second desk to take a hire of 100 parts:\n${logs.text.slice(-2000)}`, 180_000);
+        const asked = async (each: string, brief: string) => {
+          const quoting = await raw("/v1/quotes", hire(each, brief, { client: fresh().address, own: ownBrief }), {}, base);
+          return [quoting.status, ((await quoting.json()) as { error?: string }).error ?? null];
+        };
+        assert.deepEqual(await asked("5", longest), [201, null], "parts of 5 USDG take long briefs");
+        assert.deepEqual(await asked("2", longest), [400, "brief_over_price"], "parts of 2 USDG take them shorter");
+
+        const started = performance.now();
+        const { task } = await library(hirer).hireJob(hire("2", "Profile the x402 seller this part names: what it sells, its prices and a source for each."));
+        await treasury(base);
+        const delivered = await library(hirer).waitFor(task.id, { until: (t) => t.state === "delivered" || t.state === "failed", timeout: 600_000 });
+        assert.equal(delivered.state, "delivered", delivered.error ?? logs.text.slice(-2000));
+        assert.deepEqual([delivered.parts?.total, delivered.parts?.delivered], [100, 100]);
+        const working = Math.round((performance.now() - started) / 1000);
+        const ruled = await library(reviewer).accept(task.id, "All 100 sellers profiled.", { allowUnattested: true });
+        assert.equal(ruled.verdict.failures.length, 0, JSON.stringify(ruled.verdict.checks));
+        await test.mine({ blocks: 20, interval: 0 });
+        const report = () => library(hirer).report(task.id, { allowUnattested: true });
+        await until(async () => (await report().catch(() => null)) !== null, "the report's release once the acceptance is deep enough", 300_000);
+        const read = await report();
+        assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+        for (const check of ["subagents", "part_logs"]) assert.ok(read.verdict.checks.some((c) => c.name === check && c.ok), check);
+        assert.equal(read.report!.deliverable.subagents!.parts.length, 100);
+        await until(async () => (await usdgOf(revenueTo)) > 0n, "the hire's revenue to be swept", 300_000);
+        return `a desk at the release's settings quoted 100 parts of 5 USDG with a 1,500-character brief and a 500-character brief for each part in a three-byte script, and refused the same at 2 USDG; a client hired 100 parts of 2 USDG with one signature and one payment, the desk worked them 25 at once and delivered all 100 in ${working} s, the reviewer accepted, and the released report's ${read.verdict.checks.length} checks passed, the manifest and the 100 parts' work logs among them`;
+      } finally {
+        second.child.kill("SIGTERM");
+        await second.exited;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
     // What a client writes stays with the hire's parties. Each hire here carries words found nowhere else: a job its
     // reviewer accepts, one the agent concedes, a run and a seat with a skill of its own staged at hire, all private.
     // Then every transaction and event since the scenario began (opening, bond, evidence, ruling, concession, the
@@ -1958,7 +2042,7 @@ const FAIL_ONCE = "Fail the first attempt.";
 /** Briefs marked with FAIL_ONCE or BEHIND, in the order their attempts started. */
 const attempts: string[] = [];
 const BEHIND = "Wait behind the job.";
-const scripted = scriptedDriver(script);
+const scripted = scriptedDriver(script, { model: config.model.name });
 const driver: Driver = {
   ...scripted,
   async run(run) {

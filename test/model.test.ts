@@ -840,6 +840,15 @@ test("a request's hold bounds what it can cost: every token read a cache write, 
   assert.equal(consumed(boundedUsageOf(responding([step(30_000, 8_000, 30_000)]), "claude-opus-5-5", 8_000, undefined, plain)), plain.holdNanos, "the costliest response it can get costs exactly the hold");
   for (const over of [step(30_001, 8_000, 30_001), step(30_000, 8_001)]) assert.throws(() => boundedUsageOf(responding([over]), "claude-opus-5-5", 8_000, undefined, plain), Unmetered, "one token more is outside it");
   assert.equal(requestBound("claude-opus-5-5", params({ cache_control: { type: "ephemeral", ttl: "1h" } }), 30_000).holdNanos, (30_000 * 8 + 8_000 * 20) * 1000, "an hour's cache write is the dearest input");
+  // Wherever the hour is asked for, it is found without reading the conversation's text: a bound is worked out many times a turn.
+  const hour = { type: "ephemeral", ttl: "1h" };
+  let read = 0;
+  const text = { toJSON: () => (read++, "a long conversation") };
+  for (const content of [[{ type: "text", text, cache_control: hour }], [{ type: "tool_result", tool_use_id: "t", content: [{ type: "text", text, cache_control: hour }] }]]) {
+    assert.equal(requestBound("claude-opus-5-5", params({ messages: [{ role: "user", content }] }), 30_000).holdNanos, (30_000 * 8 + 8_000 * 20) * 1000);
+  }
+  assert.equal(requestBound("claude-opus-5-5", params({ messages: [{ role: "user", content: [{ type: "text", text: 'a page that says "ttl":"1h"' }, { type: "text", text }] }] }), 30_000).holdNanos, plain.holdNanos, "words about it are not a request for it");
+  assert.equal(read, 0);
 
   // Fetches each limited to 20,000 tokens: the server's 10 steps each read the request and five fetches, and write 8,000.
   const fetch = { type: "web_fetch_20260209", name: "web_fetch", max_uses: 5, max_content_tokens: 20_000 };
@@ -1102,6 +1111,18 @@ test("the scripted driver plays its steps through the same loop", async () => {
     .run({ system: "", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, delivered: t.delivered });
   assert.equal(outcome.stop, "delivered");
   assert.deepEqual(t.ran, ["notes_write:a", "deliver"]);
+});
+
+test("the scripted driver answers as the desk's model, so a run held to a model budget is priced and delivers", async () => {
+  const room = allowance(5_000_000_000);
+  for (const model of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
+    const tx = transcript(join(temp(), `${model}.jsonl`));
+    const t = tools();
+    const asked: string[] = [];
+    const driver = scriptedDriver([{ tool: "deliver", input: { summary: "ok" } }], { model });
+    const outcome = await driver.run({ system: "", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, delivered: t.delivered, limits: limits({ budget: room.budget, outputTokens: 8_192 }), now: () => 2_000, onTurn: (_turn, message) => void asked.push(message.model) });
+    assert.deepEqual([outcome.stop, asked], ["delivered", [model]], model);
+  }
 });
 
 const connector = (skill: string, name: string, over: Partial<Connector> = {}): Connector => ({ skill, name, server: `${skill}_${name}`, url: `https://${name}.mcp.test/mcp`, secret: null, tools: null, ready: true, ...over });
