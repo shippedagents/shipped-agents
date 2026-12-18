@@ -101,6 +101,7 @@ test("a pinned message names its domain exactly, its type string, a rule for eve
     [{ payers: [] }, /payers lists 1 to 10/],
     [{ payers: [WALLET] }, /own wallet is not a payer/],
     [{ hosts: ["https://api.example.test"] }, /lists 1 to 5 host names/],
+    [{ skill: { hash: `0x${"ab".repeat(32)}`, hosts: ["other.example.test"] } }, /at least one host/],
     [{ skill: { hash: "0x12", hosts: ["api.example.test"] } }, /skill: hash is the skill's hash/],
     [{ skill: { hash: `0x${"ab".repeat(32)}` } }, /skill has no hosts/],
     [{ skill: { hash: `0x${"ab".repeat(32)}`, hosts: [], extra: 1 } }, /has no field "extra"/],

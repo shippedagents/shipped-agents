@@ -819,7 +819,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
       const current = usable(row.agent_id);
-      if (terms.invitedSingle && (!config.invitedSingleJobs || !listed(terms.client))) {
+      const discounted = config.hire && BigInt(row.price) < config.hire.min;
+      if ((discounted || terms.invitedSingle) && (!terms.invitedSingle || !config.invitedSingleJobs || !listed(terms.client))) {
         throw new DeskError(403, "not_invited", "The invitation for this private job is no longer active. Nothing was charged.");
       }
       if (!worksFor(current.row, terms.client) || !isAddressEqual(current.account.address, terms.agentWallet)) {

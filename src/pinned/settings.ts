@@ -364,6 +364,8 @@ export function signingPins(raw: string | undefined): SigningPin[] {
     if (missing.length) throw new Error(`${at}: fields has no rule for ${missing.join(", ")}. Every field of a pinned message has one.`);
     const fields = shape.map((f) => ({ ...f, rule: ruleOf(f, rules[f.path], at) }));
     hostsOf(entry.hosts, `${at}: hosts, where the signature may be sent,`);
+    const hosts = [...new Set(entry.hosts as string[])];
+    if (skill && !hosts.some((h) => skill.hosts.includes(h))) throw new Error(`${at}: the skill needs at least one host that may receive the signature.`);
     return {
       agentId: entry.agentId,
       wallet,
@@ -374,7 +376,7 @@ export function signingPins(raw: string | undefined): SigningPin[] {
       structs,
       fields,
       perWeek: whole(entry.perWeek, `${at}: perWeek`, 1, 7),
-      hosts: [...new Set(entry.hosts as string[])],
+      hosts,
       ...(skill ? { skill } : {}),
     };
   }), key);

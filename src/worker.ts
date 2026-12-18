@@ -1355,6 +1355,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
     if (unloaded.length) return part ? PART_WHY.skill : `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
+    const pinnedSign = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
+    if (terms.signs && !pinnedSign) return "The agent can no longer sign the message in the job's terms and gave the job up.";
     // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
@@ -1485,7 +1487,6 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       input: { used: state?.input ?? 0, limit: limits.inputTokens },
       output: { used: state?.output ?? 0, limit: limits.outputTokens },
     });
-    const pinnedSign = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
     const tools = [
       ...buildTools({
         config,
@@ -1555,6 +1556,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
           ]
         : []),
     ];
+    if (pinnedSign && (!tools.some((t) => t.name === "sign_pinned_message") || set.tools?.some((t) => ["http_request", "sign_pinned_message", "sign_typed_data"].includes(t.name)))) {
+      return "The job's signed message cannot be sent with the agreed skill, so the agent gave the job up.";
+    }
     // A skill's tool replaces a runtime tool of the same name: the API refuses a request that names a tool twice.
     for (const extra of set.tools ?? []) {
       const at = tools.findIndex((t) => t.name === extra.name);

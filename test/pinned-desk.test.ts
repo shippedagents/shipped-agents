@@ -139,3 +139,29 @@ test("an invited single job passes the public client, with the invitation bound 
     d.invites.add(payer.address, "the commissioning client");
   }
 });
+
+test("the signed skill has to load at quote and acceptance", async () => {
+  const agent = d.store.agents.get(free)!;
+  const { loadSkills } = await import("../src/skills/load.ts");
+  const hash = loadSkills({ dataDir: d.config.dataDir }).active.find((s) => s.name === "research")!.hash;
+  const assign = (skillHash: string) => {
+    const skill = { hash: skillHash, hosts: ["api.example.test"] };
+    d.config.pinnedSigning = signingPins(JSON.stringify([signing({ agentId: free, wallet: agent.wallet, payers: [payer.address], skill })]));
+  };
+  const missing = `0x${"aa".repeat(32)}`;
+  try {
+    assign(missing);
+    const request = job(payer.address, { agent: free });
+    assert.equal((await ask(request)).json.error, "skill_unavailable");
+    assign(hash);
+    const quote = await d.quote(request);
+    assert.equal(quoteViewSchema.parse(quote).private?.signs?.skillHash, hash);
+    const signature = await d.sign(payer, quote);
+    assign(missing);
+    const res = await d.post("/v1/quotes/" + quote.quoteId + "/accept", { signature });
+    assert.equal(res.status, 409);
+    assert.equal(d.store.tasks.forQuote(quote.quoteId) ?? null, null);
+  } finally {
+    d.config.pinnedSigning = [];
+  }
+});

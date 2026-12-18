@@ -202,7 +202,7 @@ test("the skill in the signing pin must match the signed job, including when eit
 
 test("a skill a pinned message names reaches the declared hosts in that message's jobs alone, and no host anywhere else", () => {
   const hash = `0x${"cd".repeat(32)}`;
-  const pin = pinFor({ skill: { hash, hosts: ["api.lines.test"] } });
+  const pin = pinFor({ hosts: ["api.lines.test"], skill: { hash, hosts: ["api.lines.test"] } });
   const skills = [{ name: "weekly", hash, hosts: ["api.other.test"] }, { name: "plain", hash: `0x${"ef".repeat(32)}`, hosts: ["api.plain.test"] }];
   assert.deepEqual(pinnedHosts(skills, [pin], pin).map((s) => s.hosts), [["api.lines.test"], ["api.plain.test"]]);
   assert.deepEqual(pinnedHosts(skills, [pin], null).map((s) => s.hosts), [[], ["api.plain.test"]]);
