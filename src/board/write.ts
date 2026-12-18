@@ -107,7 +107,14 @@ export class ReportRefused extends Error {}
 /** The connection was lost or timed out before the answer was whole, so the request may have been charged. */
 export class ReportLost extends Error {}
 /** The writer answered with no report to deliver: it declined the job, or its text failed the checks. */
-export class ReportDeclined extends Error {}
+export class ReportDeclined extends Error {
+  /** What the answer cost. */
+  costNanos: bigint;
+  constructor(message: string, costNanos: bigint) {
+    super(message);
+    this.costNanos = costNanos;
+  }
+}
 
 /** Provider, parser and metering errors can hold private job data, so each ends in this. */
 const FAILED = "The model failed to return one complete, metered report.";
@@ -203,11 +210,11 @@ export async function writeReport({ brief, source, model, api, budgetNanos, wait
     api, model, system: SYSTEM, content: JSON.stringify({ brief, source }), type: response,
     bytes: REQUEST_BYTES + extra, input: INPUT + extra, output: OUTPUT, reserve, wait, busyFor,
   });
-  if (report.status !== "complete") throw new ReportDeclined("The reference cannot support this report.");
+  if (report.status !== "complete") throw new ReportDeclined("The reference cannot support this report.", costNanos);
   const evidence = report.evidence.trim();
-  if (evidence.length < 8 || evidence.length > 240 || !source.includes(evidence)) throw new ReportDeclined("The report lacks matching evidence.");
+  if (evidence.length < 8 || evidence.length > 240 || !source.includes(evidence)) throw new ReportDeclined("The report lacks matching evidence.", costNanos);
   if (!plain(report.text, TEXT_BYTES) || report.text.trim().length < 8 || !/\p{L}/u.test(report.text)) {
-    throw new ReportDeclined("The report failed plain text screening.");
+    throw new ReportDeclined("The report failed plain text screening.", costNanos);
   }
   return { text: report.text.trim(), costNanos };
 }

@@ -57,6 +57,10 @@ interface Journal {
     job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"];
     /** The reference the writer declined the job with: the same request is not paid for again. */
     declined?: Hash;
+    /** What the model screen found the job asks for when it refused it: the job is not screened again. */
+    refused?: string;
+    /** What the model calls on the job cost. */
+    modelNanos?: number;
   }[];
 }
 
@@ -541,11 +545,16 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       const brief = [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
       validateReportInput(brief, req.source);
       requireBoard(!journal.done?.some((d) => d.job === req.job && d.declined === digest(req.source)), "The writer declined this job with this reference. Supply another reference.");
+      requireBoard(!journal.done?.some((d) => d.job === req.job && d.refused), "The model screen refused this job for this agent before.");
       const screen = screenReserve(screenExtra(brief));
       const held = reportReserve(model, reportExtra(brief, req.source));
       requireBoard(screen + held <= BigInt(s.modelNanos), "This brief and reference need a larger model reserve than modelNanos. Shorten the reference.");
       const verdict = await screenBrief({ brief, api, budgetNanos: screen, wait: own?.wait, busyFor: 60 }).catch(() => null);
       if (!verdict) throw new DeskError(409, "board_hold", "The model screen gave no clear answer, so the job is not claimed. Draft it again later.");
+      if (!verdict.allowed) {
+        journal.done = [...journal.done ?? [], { job: req.job, status: row.status, reportHash: null, transactions: [], refused: verdict.asks, modelNanos: Number(verdict.costNanos) }];
+        save(journal);
+      }
       if (!verdict.allowed) throw new DeskError(409, "board_hold", `The model screen found the job asks for more than writing (${verdict.asks}), so the job is not claimed.`);
       journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(held + verdict.costNanos) };
       save(journal);
@@ -555,7 +564,9 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       } catch (error) {
         if (error instanceof ReportDeclined) {
           // No report exists and nothing of the agent's is at stake, so it is free for its next job.
-          journal.done = [...journal.done ?? [], { job: req.job, status: row.status, reportHash: null, transactions: [], declined: digest(req.source) }];
+          journal.done = [...journal.done ?? [], {
+            job: req.job, status: row.status, reportHash: null, transactions: [], declined: digest(req.source), modelNanos: Number(verdict.costNanos + error.costNanos),
+          }];
           delete journal.reservation;
           save(journal);
           throw new DeskError(409, "board_hold", `${error.message} The model spend counts. The job is not claimed, and the agent is free for another.`);

@@ -9,7 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { autoSettings, boardAuto, openBoardAuto, type AutoDeps, type AutoSettings } from "../src/board/auto.ts";
 import { board, codeHash, type Call } from "../src/board/chain.ts";
 import { boardGateway, createGateway } from "../src/board/gateway.ts";
-import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Rule, type Snapshot } from "../src/board/rules.ts";
+import { RULES, lengthProblem, scopeOf, screenTerms, screenText, statedLimits, type Rule, type Snapshot } from "../src/board/rules.ts";
 import { APPEAL, mayLand, SILENCE, stepState } from "../src/board/settle.ts";
 import { witness } from "../src/board/witness.ts";
 import { checkExtra, checkReserve, reportExtra, reportReserve, SCREEN_MODEL, screenExtra, screenReserve } from "../src/board/write.ts";
@@ -513,7 +513,7 @@ test("model screen: one slow pass on a busy host does not cost a good job", asyn
   assert.deepEqual(refusal(desk, 73), [], "and the slow pass is forgotten");
 });
 
-test("lost connection: ten good jobs wait out a ten-minute outage on their tickets, under one alert", async (t) => {
+test("lost connection: ten good jobs wait out a ten-minute outage, and none is taken while the model does not answer", async (t) => {
   const { h, make, post, minute } = harness(t, { agents: 10, settings: { totalBondMicro: 2_500_000 } });
   for (let id = 301; id <= 310; id++) post({ id });
   const desk = make();
@@ -521,42 +521,48 @@ test("lost connection: ten good jobs wait out a ten-minute outage on their ticke
   desk.start();
   await desk.tick();
   for (let i = 1; i < 10; i++) await minute(desk);
+  // The jobs claimed before the first screen was lost keep their tickets; the rest wait on the board.
   const waiting = desk.jobs({ limit: 500 });
-  assert.deepEqual(waiting.map((r) => r.state), Array(10).fill("ticketed"));
+  const claimed = waiting.length;
+  assert.ok(claimed >= 1 && claimed < 10, String(claimed));
+  assert.deepEqual(waiting.map((r) => r.state), Array(claimed).fill("ticketed"));
+  for (let id = 301 + claimed; id <= 310; id++) assert.deepEqual(refusal(desk, id), ["model"]);
+  assert.equal(h.tickets.length, claimed);
   assert.match(waiting[0]!.note!, /connection to the model was lost during the screen, try 4 of 5\. Its hold counts\. The job keeps its ticket and tries again at \d\d:\d\d UTC\./);
   assert.equal(waiting[0]!.modelNanos, 4 * Number(screenReserve()), "each try counts at its hold");
   const held = Number(screenReserve() * 5n + reportReserve(model) + checkReserve(model));
-  assert.equal(desk.status().today.modelNanos, 10 * held, "which the caps counted from the claim");
+  assert.equal(desk.status().today.modelNanos, claimed * held, "which the caps counted from the claim");
   const alerts = desk.alerts().filter((a) => a.kind === "board_job");
   assert.equal(alerts.length, 1);
-  assert.match(alerts[0]!.detail, /lost its connection to the model while screening board jobs\. Waiting to try again: 301, 302, .*, 310\./);
-  assert.equal(h.model.length, 40, "five tries span the outage, not one a pass");
+  assert.match(alerts[0]!.detail, /lost its connection to the model while screening board jobs, so it takes no new job until the model answers again\. It tries every five minutes\. Waiting to try again: 301[,.]/);
+  assert.equal(h.model.length, 4 * claimed, "five tries span the outage, not one a pass, and nothing else is tried meanwhile");
 
   h.lost.clear();
   for (let i = 0; i < 4; i++) await minute(desk);
   const done = desk.jobs({ limit: 500 });
   assert.deepEqual(done.map((r) => r.state), Array(10).fill("delivered"));
-  for (const r of done) {
-    assert.ok(r.modelNanos > 4 * Number(screenReserve()) && r.modelNanos < held);
-  }
-  assert.equal(h.tickets.length, 10, "each on the ticket it had");
+  for (const r of done.filter((r) => r.job < 301 + claimed)) assert.ok(r.modelNanos > 4 * Number(screenReserve()) && r.modelNanos < held);
+  assert.equal(h.tickets.length, 10, "those that waited on the ticket they had");
   assert.ok(!desk.alerts().some((a) => a.key === "board-model:lost"));
 });
 
-test("lost connection: the last try, or a ticket running out, gives the job up with the reason, and a restart counts as a lost try", async (t) => {
+test("lost connection: the last try, or a ticket running out, gives the job back with the reason, and a restart counts as a lost try", async (t) => {
   const { h, auto, post, minute } = harness(t, { agents: 1 });
   post({ id: 321 });
   h.lost.add("screen");
   auto.start();
   await auto.tick();
   for (let i = 0; i < 15; i++) await minute();
-  const row = job(auto, 321)!;
-  assert.deepEqual([row.state, refusal(auto, 321)], ["dropped", ["lost"]]);
-  assert.match(row.note!, /lost on all 5 tries of the screen/);
-  assert.equal(row.modelNanos, 5 * Number(screenReserve()));
-  assert.deepEqual(h.model, Array(5).fill("screen"));
-  assert.match(auto.alerts().find((a) => a.key === "board-model:lost")!.detail, /Given up in the last day: 321\./);
-  h.now += 86_401;
+  assert.equal(job(auto, 321), undefined, "given back to the board");
+  assert.deepEqual(refusal(auto, 321), ["model", "lost"], "and held off while the model does not answer");
+  assert.match(auto.refusals().find((r) => r.job === 321 && r.rule === "lost")!.reason, /lost on all 5 tries of the screen\. Their holds count, and the job is taken again once the model answers/);
+  // Five tries, then a check of the model every five minutes once nothing waits: each counts at its hold, on the day.
+  assert.ok(h.model.length > 5);
+  assert.equal(auto.status().today.modelNanos, h.model.length * Number(screenReserve()), "its spend stays on the day");
+  assert.match(auto.alerts().find((a) => a.key === "board-model:lost")!.detail, /Given back, to be taken again: 321\./);
+  h.lost.clear();
+  for (let i = 0; i < 6; i++) await minute();
+  assert.equal(job(auto, 321)!.state, "delivered", "taken again once the model answered");
   assert.ok(!auto.alerts().some((a) => a.key === "board-model:lost"));
 
   const cut = harness(t, { agents: 1 });
@@ -582,8 +588,8 @@ test("lost connection: the last try, or a ticket running out, gives the job up w
   late.auto.start();
   await late.auto.tick();
   for (let i = 0; i < 8; i++) await late.minute();
-  assert.deepEqual([job(late.auto, 323)!.state, refusal(late.auto, 323)], ["dropped", ["lost"]]);
-  assert.match(job(late.auto, 323)!.note!, /lost 3 times during the screen, and too little of the ticket is left/);
+  assert.deepEqual([job(late.auto, 323), refusal(late.auto, 323).includes("lost")], [undefined, true]);
+  assert.match(late.auto.refusals().find((r) => r.job === 323 && r.rule === "lost")!.reason, /lost 3 times during the screen, and too little of the ticket is left/);
   // One that leaves less than the screen, the draft, the check and the bond may take is not used at all.
   const short = harness(t, { agents: 1 });
   short.h.ticketFor = 740;
@@ -591,6 +597,32 @@ test("lost connection: the last try, or a ticket running out, gives the job up w
   short.auto.start();
   await short.auto.tick();
   assert.deepEqual([job(short.auto, 324), refusal(short.auto, 324), short.h.model], [undefined, ["ticket"], []]);
+});
+
+test("lost connection: a three-hour outage gives no good job up for good, and every one is delivered once the model answers", async (t) => {
+  const { h, make, post, minute } = harness(t, { agents: 12, settings: { totalBondMicro: 3_000_000, totalModelNanos: 7_000_000_000 } });
+  for (let id = 401; id <= 412; id++) post({ id });
+  const desk = make();
+  h.lost.add("screen");
+  desk.start();
+  await desk.tick();
+  for (let i = 0; i < 180; i++) await minute(desk);
+  assert.deepEqual(desk.jobs({ limit: 500 }), [], "every job claimed before the loss was given back");
+  for (let id = 401; id <= 412; id++) assert.ok(!refusal(desk, id).some((r) => scopeOf(r) === "job"), `job ${id} is not refused for good`);
+  const claimed = h.tickets.length;
+  assert.ok(claimed >= 1 && claimed < 12, "no job is taken once the model is lost");
+  // Five tries for each job taken, then a check of the model every five minutes: never one call a pass.
+  const probes = h.model.length - 5 * claimed;
+  assert.ok(probes >= 30 && probes <= 36, String(probes));
+  const spent = desk.status().today.modelNanos;
+  assert.equal(spent, (5 * claimed + probes) * Number(screenReserve()), "each lost call at its hold, on the day's caps");
+  assert.ok(desk.alerts().some((a) => a.key === "board-model:lost"));
+
+  h.lost.clear();
+  for (let i = 0; i < 10; i++) await minute(desk);
+  assert.deepEqual(desk.jobs({ limit: 500 }).map((r) => r.state), Array(12).fill("delivered"));
+  assert.ok(!desk.alerts().some((a) => a.key === "board-model:lost"));
+  assert.ok(h.logs.some((l) => l.message === "board-auto: tried the model" && l.fields?.answered === true));
 });
 
 /** `unit` repeated to the most whole copies that fit `bytes`. */

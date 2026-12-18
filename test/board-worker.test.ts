@@ -10,7 +10,7 @@ import { boardSettings, dedicatedBoard, type BoardChain } from "../src/board/cha
 import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
-import { boundedUsage, MIN_OUTPUT, PRICED_MODELS } from "../src/prices.ts";
+import { boundedUsage, MIN_OUTPUT, PRICED_MODELS, priceOf } from "../src/prices.ts";
 import { reportExtra, reportReserve, SCREEN_MODEL, screenReserve } from "../src/board/write.ts";
 import { sealer } from "../src/seal.ts";
 import { opsMain, opsRoutes } from "../src/operator.ts";
@@ -506,9 +506,14 @@ test("a job the screen refuses, or cannot read, never claims the agent, and a de
   const { run, open, state } = setup(t);
   await run(enroll);
   const reservation = async () => Reflect.get(await open().run({ action: "status" }), "reservation");
+  const done = async () => Reflect.get(await open().run({ action: "status" }), "done") as { job: number; refused?: string; declined?: string; modelNanos: number }[];
   state.asks = "money";
-  await assert.rejects(run(draft), /more than writing \(money\), so the job is not claimed/);
+  await assert.rejects(run({ ...draft, job: 2 }), /more than writing \(money\), so the job is not claimed/);
+  assert.deepEqual((await done()).map((d) => [d.job, d.refused, d.modelNanos > 0]), [[2, "money", true]], "the screen's spend is on the record");
   state.asks = "report";
+  const screens = state.calls.length;
+  await assert.rejects(run({ ...draft, job: 2 }), /model screen refused this job for this agent before/);
+  assert.equal(state.calls.length, screens, "and it is not paid for twice");
   state.failed = "screen";
   await assert.rejects(run(draft), /gave no clear answer, so the job is not claimed/);
   assert.equal(await reservation(), undefined);
@@ -517,6 +522,11 @@ test("a job the screen refuses, or cannot read, never claims the agent, and a de
   state.failed = "declined";
   await assert.rejects(run(draft), /cannot support this report\. The model spend counts\. The job is not claimed, and the agent is free/);
   assert.equal(await reservation(), undefined);
+  const declined = (await done()).find((d) => d.declined)!;
+  // The screen on Claude Haiku 5.5 and the draft on the desk's model, each at 300 tokens read and 80 written.
+  const screenCost = (300 * 0.1 + 80 * 0.5) * 1_000;
+  const draftCost = (300 * priceOf(PRICED_MODELS[0]!)!.input + 80 * priceOf(PRICED_MODELS[0]!)!.output) * 1_000;
+  assert.deepEqual([declined.job, declined.declined, declined.modelNanos], [1, digest(source), screenCost + draftCost]);
   state.failed = "";
   const calls = state.calls.length;
   await assert.rejects(open().run(draft), /declined this job with this reference/);
