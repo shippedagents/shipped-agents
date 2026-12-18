@@ -16,7 +16,8 @@ import type { Deliverable } from "../src/envelope.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { revisionMessage } from "../src/signing.ts";
 import { checkManifest } from "../src/subagents/check.ts";
-import { openParts, partsNow, progressOf } from "../src/subagents/table.ts";
+import { openParts, partKey, partsNow, progressOf } from "../src/subagents/table.ts";
+import { openRuns } from "../src/runs.ts";
 import { transcript } from "../src/transcript.ts";
 import { createWorker } from "../src/worker.ts";
 import { leaks, routePaths } from "../ops/marker-scan.ts";
@@ -297,20 +298,37 @@ test("a desk that stops in the middle of a hire goes on with the parts that had 
   await restarted.stop();
 });
 
-test("a hire whose desk has no model key left waits whole, and its parts lose neither a try nor the time they waited", async () => {
-  const { taskId } = await hired(3);
-  const turns = (part: number): Turn[] => [begin(part), deliver(`Seller ${part}, with its source.`)];
-  // Part 2's second request finds every key of the desk out of credit.
-  const first = model(turns, async (part, turn) => {
-    if (part === 2 && turn === 1) throw new ModelKeysOut();
+test("when the desk's model keys run out, every part at work meets the outage itself, keeps its try and is not charged the wait", async () => {
+  const { taskId } = await hired(4);
+  // Part 3 pays for something before anything else.
+  const pay: Turn = { tool: "pay_transfer", input: { to: h.w.accounts.desk.address, amount: "0.01", asset: "USDG", purpose: "Data the part needed" } };
+  const turns = (part: number): Turn[] => [...(part === 3 ? [pay] : []), begin(part), deliver(`Seller ${part}, with its source.`)];
+  // Part 2's second request finds every key of the desk out of credit. Parts 1, 3 and 4 are mid-request then, as a request
+  // to the model is, and their own requests fail on the outage a moment later; a part cut off instead would lose its wait.
+  let out = false;
+  const first = model(turns, (part, turn, signal) => {
+    if (turn === 0) return Promise.resolve();
+    if (part === 2) {
+      out = true;
+      return Promise.reject(new ModelKeysOut());
+    }
+    return new Promise<void>((_, reject) => {
+      const meet = setInterval(() => out && (clearInterval(meet), reject(new ModelKeysOut())), 5);
+      signal?.addEventListener("abort", () => (clearInterval(meet), reject(new Error("aborted"))), { once: true });
+    });
   });
   const worker = workerWith(first.driver);
   await worker.tick();
   await worker.stop();
   assert.equal(h.store.tasks.get(taskId)!.state, "working", "the hire neither fails nor delivers");
-  assert.ok(progressOf(h.store.db, taskId)!.parts.every((p) => p !== "not_delivered"));
-  const row = openParts(h.store.db, h.enclave.sealer).row(taskId, 2);
-  assert.equal(row.try, 1, "no other subagent takes the part over");
+  const paid = () => h.books(h.agentId).payments((e) => e.scope === `task:${taskId}` && e.kind === "payment").filter((e) => e.status === "settled").length;
+  assert.equal(paid(), 1, "part 3 paid before the outage");
+  const parts = openParts(h.store.db, h.enclave.sealer);
+  const runs = openRuns(h.store.db, h.enclave.sealer, { publicUrl: h.config.publicUrl });
+  for (const part of [1, 2, 3, 4]) {
+    assert.equal(parts.row(taskId, part).try, 1, `part ${part} is not taken over`);
+    assert.notEqual(runs.load(partKey(taskId, part, 1))?.heldAt, undefined, `part ${part} counts the wait as held, not worked`);
+  }
 
   const second = model(turns);
   const restarted = workerWith(second.driver);
@@ -319,6 +337,8 @@ test("a hire whose desk has no model key left waits whole, and its parts lose ne
   assert.equal(task.state, "delivered", task.error ?? "");
   const d = deliverableOf(taskId);
   assert.ok(d.subagents!.parts.every((p) => p.state === "delivered" && p.tries === 1), "a key that ran out is not a failed try");
+  assert.deepEqual(second.asked.map((a) => [a.part, a.turn]).sort(), [[1, 1], [2, 1], [3, 1], [3, 2], [4, 1]].sort(), "each part goes on from where it met the outage");
+  assert.equal(paid(), 1, "the part that had paid is neither handed on nor started over, and pays once");
   await restarted.stop();
 });
 

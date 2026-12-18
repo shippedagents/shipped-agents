@@ -472,3 +472,19 @@ export const hostOf = (src: string) => {
     return null;
   }
 };
+
+const NAMED: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: "\u00a0" };
+
+/**
+ * Text with its character references read as Markdown readers read them: `&lt;` is `<`. For the page alone: a report's
+ * step one counts its text as `parse` gives it, so `parse` keeps references as written. Named references beyond the
+ * few a report's text uses stay as written; a numbered one that is no character reads as U+FFFD.
+ */
+export function withReferences(text: string): string {
+  return text.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z][a-zA-Z0-9]{1,31}));/g, (found, decimal?: string, hex?: string, name?: string) => {
+    if (name) return NAMED[name] ?? found;
+    const point = decimal ? Number(decimal) : Number.parseInt(hex!, 16);
+    return point === 0 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff) ? "\ufffd" : String.fromCodePoint(point);
+  });
+}
+

@@ -19,8 +19,9 @@ All notable changes to this project are recorded here. The format follows
   `/v1/tasks/{taskId}/parts/transcripts`, which the web app reads after the report; logs it cannot read in full are not
   checked, and the report shows all the same. Each part starts with a header line naming its number and its subagent's
   key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
-  text is made plain before it is signed: one kind of line break and space, tabs before its text as spaces, closed code
-  blocks, every `<` but an address's as text, and no link definitions. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  text is made plain before it is signed: one kind of line break and space, tabs as spaces where blocks turn on them,
+  closed code blocks, every `<` outside code written `&lt;`, and no link definitions; titles in headers are made plain
+  too. The web app reads character references in a report's text as other Markdown readers do. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
   app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
 - A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
   reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered

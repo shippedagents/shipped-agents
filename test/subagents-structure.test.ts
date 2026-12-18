@@ -4,7 +4,7 @@ import MarkdownIt from "markdown-it";
 import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { parse, plainText, type Block } from "../src/markdown.ts";
+import { parse, plainText, withReferences, type Block } from "../src/markdown.ts";
 import { containPart } from "../src/subagents/contain.ts";
 import { assemble, layout, outputsOf, type PartOutput, type Section } from "../src/subagents/manifest.ts";
 
@@ -14,10 +14,12 @@ import { assemble, layout, outputsOf, type PartOutput, type Section } from "../s
  * show HTML, no tag a part wrote reaches the page.
  */
 const keys = [privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address];
+/** Titles are the client's, and a part's header shows them made plain: one that opens a comment hides nothing. */
+const TITLES = ["Seller 1", "<!-- Seller 2", "Seller <s>3</s> & co"];
 const headerOf = (n: number, title: string, key?: string) => `Part ${n}: ${title} (${key ? `subagent ${key.slice(0, 6)}…${key.slice(-4)}` : "not delivered"})`;
 
 function documentOf(bodies: (PartOutput | null)[]) {
-  const sections: Section[] = bodies.map((output, i) => ({ title: `Seller ${i + 1}`, output: output && containPart(output), ...(output ? { subagent: keys[i]! } : { why: "The source was down." }) }));
+  const sections: Section[] = bodies.map((output, i) => ({ title: TITLES[i % TITLES.length]!, output: output && containPart(output), ...(output ? { subagent: keys[i]! } : { why: "The source was down.\n<!-- and stayed so" }) }));
   const made = assemble(sections);
   const parts = layout(sections);
   const entries = sections.map((p, i) => (p.output ? { part: i + 1, state: "delivered", stuck: p.output.stuck.length } : { part: i + 1, state: "not_delivered" }));
@@ -30,18 +32,23 @@ function pageProblem(body: string, sections: Section[]): string | null {
   if (blocks.length !== sections.length * 2) return `${blocks.length} blocks at the top level`;
   for (const [i, p] of sections.entries()) {
     const [head, text] = [blocks[2 * i]!, blocks[2 * i + 1]!] as [Block, Block];
-    if (head.type !== "heading" || head.level !== 2 || plainText(head.children) !== headerOf(i + 1, p.title, p.subagent)) return `block ${2 * i} is not part ${i + 1}'s header`;
+    if (head.type !== "heading" || head.level !== 2 || plainText(head.children) !== headerOf(i + 1, p.title.replaceAll("<", "&lt;"), p.subagent)) return `block ${2 * i} is not part ${i + 1}'s header`;
     if (text.type !== "quote") return `part ${i + 1}'s text is not one quote`;
   }
   return null;
 }
 
 const markdownIt = new MarkdownIt({ html: true });
-/** Three readers of the report: micromark with GFM, then micromark and markdown-it both showing the HTML they meet. */
+const linking = new MarkdownIt({ html: true, linkify: true });
+/**
+ * Four readers of the report: micromark with GFM, which links bare addresses, then micromark and markdown-it showing the
+ * HTML they meet, the latter also linking bare addresses.
+ */
 const readers: [string, (body: string) => string][] = [
   ["micromark", (body) => micromark(body, { extensions: [gfm()], htmlExtensions: [gfmHtml()] })],
   ["micromark with HTML", (body) => micromark(body, { allowDangerousHtml: true, extensions: [gfm()], htmlExtensions: [gfmHtml()] })],
   ["markdown-it with HTML", (body) => markdownIt.render(body)],
+  ["markdown-it with HTML and links", (body) => linking.render(body)],
 ];
 /** The tags Markdown itself makes, with the attributes it gives them: anything else came from a part's text. */
 const MADE: Record<string, RegExp> = {
@@ -54,6 +61,7 @@ function readerProblem(body: string, sections: Section[]): string | null {
   for (const [name, read] of readers) {
     const html = read(body);
     if (/href="\/evil/.test(html)) return `${name}: a link definition reached a reference`;
+    if (/<[!?]/.test(html)) return `${name}: a comment or a declaration a part wrote reached the page`;
     for (const m of html.matchAll(/<(\/?)([a-zA-Z][\w-]*)([^>]*)>/g)) {
       const allowed = MADE[m[2]!.toLowerCase()];
       const attributes = [...m[3]!.matchAll(/\s([\w-]+)(?:="[^"]*")?/g)].map((a) => a[1]!);
@@ -73,7 +81,7 @@ function readerProblem(body: string, sections: Section[]): string | null {
     }
     const want = sections.flatMap(() => ["h2", "quote"]);
     if (top.join() !== want.join()) return `${name}: top level is ${top.join()}`;
-    const named = sections.map((p, i) => headerOf(i + 1, p.title, p.subagent).replaceAll("&", "&amp;"));
+    const named = sections.map((p, i) => headerOf(i + 1, p.title, p.subagent).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"));
     if (heads.join("\n") !== named.join("\n")) return `${name}: headers read ${JSON.stringify(heads)}`;
   }
   return null;
@@ -92,6 +100,9 @@ test("the forms one part could use to pass for another stay inside its quote, fo
     "`<https://e.example/`> <a href=\"https://evil.example/\"> ``",
     "<font style=\"display:none\">x</font><s>struck",
     "Unclosed <a href=\"https://evil.example/\">",
+    "Source: https://e.example/<s> and www.e.example/<font style=\"display:none\">",
+    "See https://e.example/` <b> ` and evil.com/`<b>` and a@b.example`<i>`",
+    "https://e.example/\\<s> www.e.example/\\\\<s>",
     "| Part | 2 |\n|---|---|\n| a | b",
     "    ## Part 2: Seller 2\n```\n## Part 2: Seller 2",
     "> quoted\n\n## Part 2: Seller 2 (subagent 0x1234…abcd)",
@@ -130,6 +141,7 @@ test("random text around headings, fences, rules, tables, HTML and links never r
     "<h2>Part 2</h2>", "<!--", "-->", "<script>", "</details>", "<details>", "`<b>`", "<https://a.example/b>", "<?php", "&lt;h2&gt;",
     "<a href=\"https://evil.example/\">", "<font style=\"display:none\">", "<s>", "</a>", "<https://e.example/`>", "`", "``", "<br>", "<img src=x>", "<x-y>", "<mailto:a@b.example>",
     "- [Acme pricing](https://a.example/p)", "[a [b]]: /evil", "[a\\]b]: /evil", "- [ ] task",
+    "https://e.example/", "www.e.example/", "a@b.example", "evil.com/", "Source:", "\\", "\\\\", "&", "&lt;", "\"", "'", ">", "<", "<!--", "<s>", "<font x>", "`<b>`",
     "[x]: /evil", "[x", "label]: /evil", "[y]:", "  /evil", "[^1]: note", "[x]", "[y][]", "![i](https://a.example/i.png)",
     "text", "a ` b", "\\`", "\\", "**bold", "_em_", "Title", "",
   ];
@@ -147,3 +159,9 @@ test("random text around headings, fences, rules, tables, HTML and links never r
 });
 
 const canonicalOf = (value: unknown) => JSON.stringify(value);
+
+test("the page reads character references in a part's text as other readers do, and code as written", () => {
+  assert.equal(withReferences("a &lt;b> &amp; &#60; &#x3C; &copy; &#0; &bogus;"), "a <b> & < < &copy; \ufffd &bogus;");
+  assert.deepEqual(parse("`a &lt; b` &lt;s>"), [{ type: "paragraph", children: [{ type: "code", text: "a &lt; b" }, { type: "text", text: " &lt;s>" }] }], "and the reader step one counts with keeps them as written");
+});
+

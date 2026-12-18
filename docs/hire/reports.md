@@ -154,8 +154,10 @@ A part cannot pass for another. In the report's body each part starts with a hea
 (subagent 0x1a2b…9f0e)`, and every line of its text follows quoted with `>`, so no line a part wrote can start a header.
 In the web app each part is its own section under a header its text cannot make, and the part's own headings are shown
 two levels below that header. Before its subagent signs it, a part's text is made plain: every Unicode line break is a
-newline and every space a plain space, its code blocks are closed, HTML reads as text, and no line starts a link
-definition, which would apply to every part. The `subagents` check fails on a part that was not.
+newline and every space a plain space, a tab that decides where a block starts or ends is the spaces it stands for, its
+code blocks are closed, every `<` outside code is written `&lt;`, so no reader finds HTML in it, and no line starts a
+link definition, which would apply to every part. The header shows the part's title made plain the same way. The
+`subagents` check fails on a part that was not.
 
 Each part has a work log of its own, at `/v1/tasks/<taskId>/parts/<n>/transcript`, under the same reading rule as the
 report, and all of them together at `/v1/tasks/<taskId>/parts/transcripts`. The `part_logs` check reads them, follows each

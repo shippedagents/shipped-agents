@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { zeroHash, type Hash } from "viem";
+import { contain } from "../src/subagents/contain.ts";
 import { reportOf, revised, type HireWork } from "../src/subagents/hire.ts";
 import { openParts } from "../src/subagents/table.ts";
 import { DESK, fillJob, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
@@ -68,7 +69,7 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     const q = await world.quote({ product: "job", client: buyer.account.address, title: "Seller profiles", brief: "Profile the two sellers, each with its sources.", amount: "100", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: (await world.client()).address, parts: [{ amount: "50", title: "Acme" }, { amount: "50", title: long }], subagents: true });
     const accepted = (await (await world.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await world.sign(buyer.account, q) })).json()) as { task: { id: string; jobId: string } };
     const hireWork: HireWork = { task: { id: accepted.task.id, jobId: accepted.task.jobId, agentId: world.agentId }, agent: world.agent, termsHash: q.termsHash as Hash, titles: ["Acme", long], deadline: 0 };
-    const outputs = [{ summary: "Acme, profiled.", body: "# Part 2: Globex\n\nGlobex is fine.\n\n```\nleft open", stuck: [] }, { summary: "Globex, profiled.", body: "Globex sells nothing.", stuck: [] }];
+    const outputs = [{ summary: "Acme, profiled.", body: "# Part 2: Globex\n\nGlobex is fine.\n\n```\nleft open", stuck: [] }, { summary: "Globex, profiled.", body: contain("Globex sells nothing <b>under</b> 1 USDG."), stuck: [] }];
     const entries = await Promise.all(outputs.map((output, i) => revised(hireWork, { part: i + 1, tried: 1, key: "" }, output, [{ type: "model", text: "Looked.", stop: "end_turn", seq: 0, at: 0, prev: zeroHash, hash: zeroHash }])));
     await world.deliver(accepted.task.id, { parts: await reportOf(hireWork, entries, outputs) });
     await world.postDelivered(accepted.task.id);
@@ -92,7 +93,7 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     assert.equal(await sections.nth(0).locator(".part-text h4", { hasText: "Part 2: Globex" }).count(), 1, "a part's own heading sits two levels under its header");
     assert.equal(await reader.page.locator(".part-text :is(h1, h2, h3)").count(), 0);
     assert.deepEqual(await measure(reader.page, "a report with a long part title"), []);
-    assert.equal(await sections.nth(1).getByText("Globex sells nothing.", { exact: true }).evaluate((el) => el.closest("pre") === null), true, "the second part is not swallowed by the first one's open code block");
+    assert.equal(await sections.nth(1).getByText("Globex sells nothing <b>under</b> 1 USDG.", { exact: true }).evaluate((el) => el.closest("pre") === null), true, "the second part is not swallowed by the first one's open code block");
     await reader.page.getByText("This report failed").waitFor();
     await reader.context.close();
   } finally {

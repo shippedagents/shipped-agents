@@ -1,5 +1,5 @@
 import { canonical } from "@shippedcalls/sdk";
-import { normalise, oneLine } from "./contain.ts";
+import { contain, oneLine } from "./contain.ts";
 import { keccak256, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 
 /**
@@ -90,7 +90,7 @@ export async function signManifest(account: Pick<PrivateKeyAccount, "signTypedDa
 
 /** A part's title as its heading shows it: on one line. */
 export const titleOf = oneLine;
-const missing = (why: string) => `This part was not delivered. ${normalise(why)}`;
+const missing = (why: string) => contain(`This part was not delivered. ${why}`);
 const stuckLine = (part: number, text: string) => `Part ${part}: ${text}`;
 
 /** A part as the report lists it: its title, what its subagent delivered and that subagent's key, or why there is nothing. */
@@ -102,7 +102,8 @@ export interface Section {
 }
 
 /** The line a part's section starts with, which no part's text can write: every line of that text is quoted. */
-const header = (n: number, p: Section) => `## Part ${n}: ${titleOf(p.title)} (${p.output && p.subagent ? `subagent ${p.subagent.slice(0, 6)}…${p.subagent.slice(-4)}` : "not delivered"})\n\n`;
+// The title is the client's, made plain as a part's text is: it could hold `<!--`, which would hide every part after it.
+const header = (n: number, p: Section) => `## Part ${n}: ${titleOf(p.title).replaceAll("<", "&lt;")} (${p.output && p.subagent ? `subagent ${p.subagent.slice(0, 6)}…${p.subagent.slice(-4)}` : "not delivered"})\n\n`;
 const quote = (text: string) => text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
 /** A section's text as its part wrote it, or null when a line of it is not quoted. */
 export function unquote(text: string): string | null {

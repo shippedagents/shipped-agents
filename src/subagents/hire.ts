@@ -94,12 +94,15 @@ export async function workParts(hire: HireWork, deps: HireDeps): Promise<boolean
   parts.open(id, hire.titles.length);
   const halt = new AbortController();
   const signal = AbortSignal.any([deps.signal, halt.signal]);
+  // A failure the desk cannot work past stops every part. An outage of the desk's model keys stops none: each part goes on
+  // until it meets the outage itself, so none is cut off mid-work, and each keeps its try and the time it waits.
   const ended = await Promise.allSettled(parts.rows(id).map((row) => workPart(hire, row.part, { ...deps, signal }).catch((error: unknown) => {
-    halt.abort();
+    if (!keysOut(error)) halt.abort();
     throw error;
   })));
-  const broken = ended.find((e) => e.status === "rejected");
-  if (broken) throw broken.reason;
+  const failed = ended.flatMap((e) => (e.status === "rejected" ? [e.reason as unknown] : []));
+  const broken = failed.find((reason) => !keysOut(reason)) ?? failed[0];
+  if (broken !== undefined) throw broken;
   for (const row of parts.rows(id)) if (row.state === "working") parts.waiting(id, row.part);
   return !deps.signal.aborted;
 }

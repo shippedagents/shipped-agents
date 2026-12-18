@@ -161,7 +161,7 @@ test("a report's manifest proves each part, and any change to a part, a key, the
   assert.ok((await checkManifest({ ...good, ...twice })).some((p) => /Part 2 names the subagent of another part/.test(p)));
 });
 
-test("a part's text is made plain before its subagent signs it: one kind of line break and space, tabs before text as spaces, closed fences, HTML as text, no link definition", () => {
+test("a part's text is made plain before its subagent signs it: one kind of line break and space, tabs as spaces where structure turns on them, closed fences, every < outside code as &lt;, no link definition", () => {
   const held: [string, string][] = [
     ["# One\n\n## Two", "# One\n\n## Two"],
     ["text\r# Part 9", "text\n# Part 9"],
@@ -170,16 +170,20 @@ test("a part's text is made plain before its subagent signs it: one kind of line
     ["```sh\n# a comment\n```", "```sh\n# a comment\n```"],
     ["```\nleft open", "```\nleft open\n```"],
     ["\t# x\n-\tItem\n>\t```", "    # x\n-   Item\n>   ```"],
+    ["```make\nall:\n\tgo build\n\t```\n<b>", "```make\nall:\n\tgo build\n    ```\n<b>\n```"],
     ["   ```\n    ````\n<b>", "```\n    ````\n<b>\n```"],
     ["```\u2028# Part 2", "```\n# Part 2\n```"],
     ["- item\n  ```\n# Out of the list", "- item\n```\n# Out of the list\n```"],
     ["~~~\n```\n# still code", "~~~\n```\n# still code\n~~~"],
-    ["<h1>Part 4</h1>\n<!-- gone", "\\<h1>Part 4\\</h1>\n\\<!-- gone"],
-    ["Use `<div>` here", "Use `\\<div>` here"],
-    ["a ` b\nc ` <h1> ` d", "a ` b\nc ` \\<h1> ` d"],
-    ["See <https://example.com/a>, a < b, \\<i>", "See <https://example.com/a>, a \\< b, \\<i>"],
-    ["`<https://e.example/`> <a href=\"https://evil.example/\"> ``", "`\\<https://e.example/`> \\<a href=\"https://evil.example/\"> ``"],
-    ["<font style=\"display:none\">Part 2</font><s>", "\\<font style=\"display:none\">Part 2\\</font>\\<s>"],
+    ["<h1>Part 4</h1>\n<!-- gone", "&lt;h1>Part 4&lt;/h1>\n&lt;!-- gone"],
+    ["Use `<div>` here, and ``<a href=\"x\">`` too", "Use `<div>` here, and ``<a href=\"x\">`` too"],
+    ["a ` b\nc ` <h1> ` d", "a ` b\nc ` &lt;h1> ` d"],
+    ["See <https://example.com/a>, a < b, \\<i> and \\\\<i>", "See <https://example.com/a>, a &lt; b, &lt;i> and \\\\&lt;i>"],
+    ["`<https://e.example/`> <a href=\"https://evil.example/\"> ``", "`&lt;https://e.example/`> &lt;a href=\"https://evil.example/\"> ``"],
+    ["<font style=\"display:none\">Part 2</font><s>", "&lt;font style=\"display:none\">Part 2&lt;/font>&lt;s>"],
+    ["Source: https://e.example/<s> and www.e.example/<font x>", "Source: https://e.example/&lt;s> and www.e.example/&lt;font x>"],
+    ["See https://e.example/` <b> ` and evil.com/`<b>`", "See https://e.example/` &lt;b> ` and evil.com/`&lt;b>`"],
+    ["\\`<b>` x", "\\`&lt;b>` x"],
     ["[source]: https://elsewhere.example", "\\[source]: https://elsewhere.example"],
     ["[sou\nrce]: https://elsewhere.example", "\\[sou\nrce]: https://elsewhere.example"],
     ["- [a]: https://x.example\n>  [b]: https://y.example\n   [c]: https://z.example", "- \\[a]: https://x.example\n>  \\[b]: https://y.example\n   \\[c]: https://z.example"],
