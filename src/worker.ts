@@ -62,7 +62,13 @@ import type { Sized } from "./subagents/sized.ts";
 import { openParts, partKey } from "./subagents/table.ts";
 import { turns as openTurns } from "./subagents/turns.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
-import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool } from "./workroom/tool.ts";
+import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool, type ShellContext } from "./workroom/tool.ts";
+import { browserTool } from "./runner/tool.ts";
+import { collectEvidence } from "./runner/evidence.ts";
+import { runnerPartOf } from "./runner/part.ts";
+import { runnerSettings } from "./runner/settings.ts";
+import { CONDUCT, EVIDENCE_LOST } from "./runner/wording.ts";
+import type { RunnerOpen } from "./workroom/launcher.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
 
 /** A reading as stored under its delivery's hash: the verdicts (none when it could not run), who read and how much. */
@@ -438,6 +444,7 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
     // Names and sizes only: the hashes and the checks reach the agent in its workroom, once the run is sealed.
     roomy && terms.inputs?.length ? `The client's files are in your workroom's /in, read-only: ${terms.inputs.map((f) => `${f.name} (${sizeText(f.size)})`).join(", ")}.` : null,
     roomy && terms.product === "job" && terms.checks?.length ? "The client wrote acceptance checks for this job. They are in /in/checks in your workroom. Once you deliver, the desk runs each on the files you left in /work/out, and the reviewer weighs the results." : null,
+    roomy && terms.runner ? machinePrompt(terms.runner) : null,
     `Client: ${client}`,
     `Brief:\n${brief}`,
     note ?? null,
@@ -445,6 +452,17 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** What a runner hire's agent is told of its test machine: the sites it tests, the hosts it reaches and its secrets by name. */
+const machinePrompt = (machine: NonNullable<Terms["runner"]>) =>
+  [
+    "Your workroom runs on Shipped's test machine, with a network limited to the hosts below and the public code hosts.",
+    machine.sites.length ? `The client's sites, which you may open and test${machine.browser ? " with the browser tool" : ""}: ${machine.sites.join(", ")}.` : null,
+    machine.hosts.length ? `Other hosts the work may reach: ${machine.hosts.join(", ")}.` : null,
+    machine.secrets.length ? `The client's test secrets, by name: ${machine.secrets.join(", ")}.` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
 
 /**
  * The most the desk's own tools add to a job's or a run's first request, in prompt bytes: their definitions as the
@@ -454,6 +472,8 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
  * the largest set under it.
  */
 export const DESK_TOOLS = 20_480;
+/** What a runner hire's browser tool and its longer shell description add to that, in prompt bytes. A test holds them under it. */
+export const RUNNER_TOOLS = 8_192;
 
 /**
  * An upper bound on what a job's or a run's first request reads, from its terms before it is quoted: the desk's rules
@@ -464,9 +484,12 @@ export const DESK_TOOLS = 20_480;
 export function quotedInput(terms: Terms, skills: string, settings: ModelSettings, signDomains: readonly SignDomain[] = [], pinned: readonly SigningPin[] = []): number {
   const limits = { budget: { total: 0, remaining: () => 0, reserve: () => null } } as unknown as RunLimits;
   const opening = (findings: boolean) => hirePrompt(terms, { client: terms.client, cutoff: terms.issuedAt, brief: workBrief(terms), findings, roomy: terms.workroom === true });
-  const input = (findings: boolean) => startInput({ system: `${RULES}\n\n${skills}`, prompt: opening(findings), tools: [], research: false, limits }, settings);
-  return DESK_TOOLS + signingInput(signDomains) + pinnedInput(pinned) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
+  const input = (findings: boolean) => startInput({ system: systemOf(terms, skills), prompt: opening(findings), tools: [], research: false, limits }, settings);
+  return DESK_TOOLS + (terms.runner ? RUNNER_TOOLS : 0) + signingInput(signDomains) + pinnedInput(pinned) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
 }
+
+/** A run's system prompt: the desk's rules, a runner hire's conduct on the test machine, and its skills. */
+const systemOf = (terms: Pick<Terms, "runner">, skills: string) => (terms.runner ? `${RULES}\n\n${CONDUCT}\n\n${skills}` : `${RULES}\n\n${skills}`);
 
 /** Why a part's run ended without a delivery, in its client's words; any other stop is the subagent's own. */
 const PART_STOPS: Partial<Record<string, string>> = { deadline: PART_WHY.deadline, budget: PART_WHY.spent, allowance: PART_WHY.spent, unmetered: PART_WHY.unmeasured, overrun: PART_WHY.unmeasured, unreadable: PART_WHY.unmeasured };
@@ -576,8 +599,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return tool === "shell" ? kept : card(kept);
     };
   };
-  const WORKROOM_LINES = new Set(["workroom", "archive", "checks", "workroom_closed"]);
-  const ofWorkroom = (step: Step) => WORKROOM_LINES.has(step.type) || ((step.type === "tool_call" || step.type === "tool_result") && step.name === "shell");
+  const WORKROOM_LINES = new Set(["workroom", "archive", "checks", "workroom_closed", "evidence"]);
+  const ofWorkroom = (step: Step) => WORKROOM_LINES.has(step.type) || ((step.type === "tool_call" || step.type === "tool_result") && (step.name === "shell" || step.name === "browser"));
   const transcriptOf = (task: TaskRow, secrets = scrubberOf(task), part?: PartWork) => {
     const scrub = scrubOf(task, secrets);
     return openTranscript(join(config.dataDir, "transcripts", `${part?.key ?? task.id}.jsonl`), { scrub: (step) => scrub(step, ofWorkroom(step as Step) ? "shell" : undefined), onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
@@ -1232,15 +1255,35 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return books(agent.id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment" && BigInt(e.amount) > 0n && (!calls || calls.has(e.call ?? ""))).length > 0;
   }
 
-  /** Closes the task's workroom once its work has ended, and records how, once. */
+  /**
+   * Closes the task's workroom once its work has ended, and records how, once. A runner workroom with a browser hands
+   * over its evidence first; the hire's test secrets go once it is closed.
+   */
   async function closeWorkroom(task: TaskRow, why: "delivered" | "failed") {
     const instance = runs.workroom(task.id);
     if (!instance) return;
     const tx = transcriptOf(task);
     const recorded = tx.lines().some((l) => l.type === "workroom_closed" && l.instance === instance);
+    const machine = roomyOf(task) ? termsOf(task).runner : undefined;
+    if (machine?.browser && files && !tx.lines().some((l) => l.type === "evidence" && l.instance === instance)) {
+      const room = rooms?.live(task.id, instance);
+      tx.add(room ? await collectEvidence(room, files.evidence, task.id) : { type: "evidence", instance, size: 0, sha256: null, files: [], wallet: null, dropped: { screenshots: 0, videos: 0 }, why: EVIDENCE_LOST });
+    }
     const closed = (await rooms?.close(task.id, why)) ?? null;
+    files?.secrets?.drop(baseOf(task).quote_id);
     if (recorded) return;
     tx.add({ type: "workroom_closed", ...(closed ?? { instance, why, destroyed: null, tries: 0 }) });
+  }
+
+  /** What a runner launcher opens a task's workroom with: the hire's network, browser and secrets, read only then. */
+  function openingOf(task: TaskRow, terms: Terms, kind: "build" | "acceptance"): RunnerOpen {
+    const machine = kind === "build" ? terms.runner : undefined;
+    return {
+      network: machine ? { sites: machine.sites, hosts: machine.hosts } : null,
+      browser: machine?.browser ?? false,
+      secrets: machine?.secrets.length ? (files?.secrets?.reveal(baseOf(task).quote_id) ?? {}) : {},
+      client: getAddress(task.client),
+    };
   }
 
   /** A hire worked in a workroom: a run or job whose terms ask for one. Never a seat. */
@@ -1331,7 +1374,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       writer.abort();
       throw error;
     }
-    tx.add({ type: "archive", instance: room.instance, size: answer.size, sha256: answer.sha256, entries: answer.entries, skipped: answer.skipped });
+    tx.add({ type: "archive", instance: room.instance, size: answer.size, sha256: answer.sha256, entries: answer.entries, skipped: answer.skipped, ...(answer.withheld ? { withheld: answer.withheld } : {}) });
   }
 
   /**
@@ -1362,7 +1405,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let room: Workroom;
     try {
       // It lives a minute past `until`, inside the reserve, so a check cut at `until` still answers before it goes.
-      room = await rooms.open(key, { until: until + 60, bind: () => {}, limits: LIMITS(shell), kind: "acceptance" });
+      room = await rooms.open(key, { until: until + 60, bind: () => {}, limits: LIMITS(shell), kind: "acceptance", runner: openingOf(task, terms, "acceptance") });
     } catch {
       return notRun("The workroom for the checks could not be started.");
     }
@@ -1657,25 +1700,29 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
-      ...(roomy
-        ? [
-            shellTool({
-              task: task.id,
-              settings: shell,
-              rooms: rooms!,
-              state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
-              sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
-              record: (step) => void tx.add(step),
-              until: () => until,
-              lose: (why) => {
-                lostWhy ??= why;
-                halt.abort();
-              },
-              inputs: { listed: (terms.inputs ?? []).map(({ name, size, sha256 }) => ({ name, size, sha256 })), fill: (room) => fill(task, room, { checks: task.product === "job" }) },
-            }),
-          ]
-        : []),
+      ...(roomy ? roomTools() : []),
     ];
+    /** The workroom's tools: the shell, and on a runner hire with a browser, the browser, both on the one workroom. */
+    function roomTools(): ToolSpec[] {
+      const room: ShellContext = {
+        task: task.id,
+        settings: shell,
+        rooms: rooms!,
+        state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
+        sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
+        record: (step) => void tx.add(step),
+        until: () => until,
+        lose: (why) => {
+          lostWhy ??= why;
+          halt.abort();
+        },
+        inputs: { listed: (terms.inputs ?? []).map(({ name, size, sha256 }) => ({ name, size, sha256 })), fill: (opened) => fill(task, opened, { checks: task.product === "job" }) },
+        opening: () => openingOf(task, terms, "build"),
+        ...(terms.runner ? { machine: terms.runner } : {}),
+      };
+      if (!terms.runner?.browser) return [shellTool(room)];
+      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSettings(config.env)?.steps ?? 300 })];
+    }
     // The signed message goes out only through the desk's own tools, under the skill the terms name: a job that cannot
     // offer them, or whose skills bring tools of their own in their place, ends here.
     if (pinnedSign && (!tools.some((t) => t.name === "sign_pinned_message") || set.tools?.some((t) => ["http_request", "sign_pinned_message", "sign_typed_data"].includes(t.name)))) return `The job's signed message cannot go out through the skill its terms name, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
@@ -1734,7 +1781,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A skill a pinned message names reaches nothing outside that message's jobs, its MCP servers included.
     const servers = set.mcp && config.pinnedSigning.length ? openServers(set.mcp, set.active, config.pinnedSigning, pinnedSign) : set.mcp;
     const mcp = servers?.length && !roomy ? { connectors: servers, resolve: secrets?.resolve ?? (() => null) } : undefined;
-    const system = `${RULES}\n\n${set.prompt}`;
+    const system = systemOf(terms, set.prompt);
     if (!saved && limits.budget?.total !== undefined && priceOf(asks.model)) {
       const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { ...asks, meter: model.meter });
       if (limits.budget.remaining() < leastBudget(asks.model, Math.min(128_000, asks.maxTokens, limits.outputTokens), input)) return part ? PART_WHY.spent : tooLarge(terms);
@@ -1873,6 +1920,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       ...(done.delivery.subagents ? { parts: done.delivery.parts!, subagents: done.delivery.subagents } : {}),
       ...(done.delivery.refund !== undefined ? { refund: done.delivery.refund } : {}),
       ...(roomyOf(task, terms) ? { workroom: workroomPart(tx.lines(), terms) } : {}),
+      ...(roomyOf(task, terms) && terms.runner ? { runner: runnerPartOf(tx.lines()) } : {}),
     };
   }
 
@@ -2736,11 +2784,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    */
   function admitted(task: TaskRow): boolean {
     if (!rooms || !files || !shell.on || !roomyOf(task)) return true;
-    const held = files.archives.held(task.id);
-    if (files.archives.reserve(task.id)) {
-      if (rooms.claim(task.id)) return true;
-      if (!held) files.archives.release(task.id);
-    }
+    // A runner hire with a browser holds room for its evidence too, as for its delivered files.
+    const pools = termsOf(task).runner?.browser ? [files.archives, files.evidence] : [files.archives];
+    const held = pools.map((pool) => pool.held(task.id));
+    if (pools.every((pool) => pool.reserve(task.id)) && rooms.claim(task.id)) return true;
+    for (const [n, pool] of pools.entries()) if (!held[n]) pool.release(task.id);
     return now() >= limitsOf(task, termsOf(task), runs.load(task.id)).cutoff;
   }
 
@@ -2749,6 +2797,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (store.tasks.get(task.id)?.state === "working") return;
     rooms?.release(task.id);
     files?.archives.release(task.id);
+    files?.evidence.release(task.id);
     if (roomyOf(task)) files?.drop(baseOf(task).quote_id);
   }
 

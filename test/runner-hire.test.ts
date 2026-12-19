@@ -17,6 +17,10 @@ import { openStore } from "../src/store.ts";
 import { SIGNATURE_HEADER } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { publicDns } from "./tool-world.ts";
+import { evidenceTar } from "./runner-fake.ts";
+import { signRead } from "../src/access.ts";
+import { TRUST } from "../src/runner/wording.ts";
+import { createHash } from "node:crypto";
 
 const CLIENT = "0x00000000000000000000000000000000000C1E07";
 const now = () => Math.floor(Date.now() / 1000);
@@ -217,4 +221,31 @@ test("test secrets go in with the client's signature, are listed by name and nev
   assert.ok([201, 202].includes(accepted.status), await accepted.clone().text());
   assert.deepEqual(await errorOf(await put("0xnew")), [409, "quote_used"]);
   assert.deepEqual(d.files!.secrets!.reveal(quoteId), { DEPLOYER_KEY: "0x" + "22".repeat(32) });
+});
+
+test("a runner hire's evidence is served under the report's own rule, and only the parties read it", async () => {
+  const client = await d.client();
+  const stranger = await d.client();
+  const quote = await d.quote({ product: "run", client: client.address, docsUrl: "https://docs.product.test/start", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", workroom: true, runner: { sites: ["app.example.com"], browser: true } });
+  const taskId = crypto.randomUUID();
+  d.store.tasks.add({ id: taskId, product: "run", quote_id: quote.quoteId, engagement_id: "1", agent_id: d.store.quotes.get(quote.quoteId)!.agent_id, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  const read = (signer?: Parameters<typeof signRead>[0]) => (signer ? signRead(signer, taskId, d.config.publicUrl) : Promise.resolve({})).then((headers) => d.request(`/v1/tasks/${taskId}/evidence`, { headers }));
+  assert.deepEqual(await errorOf(await read(client)), [404, "not_delivered"]);
+  const { tar } = evidenceTar();
+  d.files!.evidence.reserve(taskId);
+  const writer = d.files!.evidence.writer(taskId);
+  writer.write(tar);
+  writer.finish();
+  const runner = { trust: TRUST, wallet: null, steps: 2, egress: null, evidence: { size: tar.length, sha256: createHash("sha256").update(tar).digest("hex"), files: [] }, evidenceNote: null, dropped: { screenshots: 0, videos: 0 }, withheld: 0 };
+  d.store.tasks.update(taskId, { state: "delivered", report: JSON.stringify({ deliverable: { runner } }), deliverable: JSON.stringify({ runner }) });
+  assert.equal((await read()).status, 401);
+  assert.equal((await read(stranger)).status, 403);
+  const own = await read(client);
+  assert.equal(own.status, 200);
+  assert.deepEqual([own.headers.get("content-type"), own.headers.get("cache-control")], ["application/x-tar", "private, no-store"]);
+  assert.deepEqual(Buffer.from(await own.arrayBuffer()), tar);
+  // Deleted with the report: a task whose report is gone holds no evidence.
+  d.store.db.prepare("update tasks set report = null where id = ?").run(taskId);
+  d.files!.sweep();
+  assert.equal(d.files!.evidence.has(taskId), false);
 });

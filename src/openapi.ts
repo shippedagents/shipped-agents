@@ -257,6 +257,15 @@ export const ROUTES: Route[] = [
   },
   {
     method: "get",
+    path: "/v1/tasks/:id/evidence",
+    summary: "A runner hire's evidence from Shipped's test machine, as one tar: each browser step's screenshot, each session's video, the browser's log and its manifest. Its size and sha256 are the ones the report's runner.evidence names, and each file's too. The test machine is outside the attested enclave, so these files are as it reported them. Same reading rule as the report, and deleted with it.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The tar, streamed.", media: "binary" }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read the evidence (not_a_party), or the report it comes with is sealed until the chain shows the work accepted (sealed)."), 404: problem("No report yet, or this task has no evidence from the test machine (no_evidence)."), ...unchecked },
+  },
+  {
+    method: "get",
     path: "/v1/tasks/:id/files",
     summary: "The files a workroom hire delivered from /work/out, as one tar: regular files and folders, sorted by name, owner 0 and time 0. Its sha256 is the one the report's workroom.files names. Same reading rule as the report, and deleted with it.",
     tag: "tasks",

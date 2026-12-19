@@ -210,6 +210,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `no_evidence` | This task has no evidence from the test machine. | `GET /v1/tasks/{taskId}/evidence` |
 | `no_files` | This task delivered no files. | `GET /v1/tasks/{taskId}/files` |
 | `no_inbox` | No inbox is configured. | `POST /v1/inbound/email` |
 | `no_model_key` | This hire holds no model key. (and 1 more) | `POST /v1/tasks/{taskId}/model-key/delete`; `/v1/seats` |
@@ -219,7 +220,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_runner` | This desk runs no hires on a test machine, so it takes no test secrets. | `/v1/quotes/{quoteId}/secrets` |
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `no_workrooms` | This desk runs no workrooms, so it takes no files. | `/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom |
-| `not_delivered` | The report is not ready yet. Follow the task until it is delivered. (and 3 more) | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
+| `not_delivered` | The report is not ready yet. Follow the task until it is delivered. (and 4 more) | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
 | `not_found` | Not found. (and 26 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/ops/board-auto`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/ops/featured`; `/v1/tasks`; `/v1/ops`; `/v1/ops/holdings`; `/v1/quotes/{quoteId}/secrets`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_in_terms` | This quote's terms name no secret called …. Send each under the name you gave it in the quote request. (and 1 more) | `/v1/quotes/{quoteId}/secrets`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |

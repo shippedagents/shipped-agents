@@ -24,6 +24,7 @@ import { checkRefund, payArgs, REFUND_ABI, refundNonce, signedBy, wellFormed, ty
 import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "./subagents/check.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
+import { checkEvidence } from "./runner/part.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
@@ -1045,6 +1046,24 @@ export function createClient(options: ClientOptions = {}) {
     const tar = answer.bytes ?? new Uint8Array();
     if (tar.byteLength !== named.size || (await sha256Hex(tar)) !== named.sha256) throw new CheckFailed("files", `The files the desk sent are not the ones task ${taskId}'s report names: their size or sha256 differs.`);
     return { tar, size: named.size, sha256: named.sha256, entries: named.entries, verdict: result.verdict };
+  }
+
+  /**
+   * A runner hire's evidence from the test machine, as the one tar its report names: the report is read and verified
+   * first, and the tar is taken only when its size, its sha256 and each file's sha256 match the report's.
+   */
+  async function evidence(taskId: string, { allowUnattested = false, headers }: { allowUnattested?: boolean; headers?: Record<string, string> } = {}): Promise<{ tar: Uint8Array; size: number; sha256: string; files: number; verdict: Verdict }> {
+    const task = await getTask(taskId);
+    const proof = headers ?? (task.visibility === "parties" && task.report && !task.sealed ? await readHeaders(taskId) : undefined);
+    const result = await report(taskId, { allowUnattested, headers: proof });
+    if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the evidence it names was not fetched. Read it with report.`);
+    const runner = result.report?.deliverable.runner;
+    if (!runner?.evidence) throw new ShippedError("no_evidence", `Task ${taskId} has no evidence from the test machine${runner?.evidenceNote ? `: ${runner.evidenceNote}` : "."}`);
+    const answer = await api.send("GET", `/v1/tasks/${taskId}/evidence`, { headers: proof, raw: true, timeout: (60 + Math.ceil(runner.evidence.size / 1_000_000)) * 1000 });
+    const tar = answer.bytes ?? new Uint8Array();
+    const problems = checkEvidence(tar, runner);
+    if (problems.length) throw new CheckFailed("evidence", `The evidence the desk sent is not the one task ${taskId}'s report names: ${problems.join(" ")}`);
+    return { tar, size: runner.evidence.size, sha256: runner.evidence.sha256, files: runner.evidence.files.length, verdict: result.verdict };
   }
 
   /**
@@ -2126,6 +2145,7 @@ export function createClient(options: ClientOptions = {}) {
     },
     readRaw,
     deliveredFiles,
+    evidence,
     partLog,
     partLogs,
     redeemInvite,

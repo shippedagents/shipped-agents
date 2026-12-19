@@ -18,6 +18,8 @@ import { sectionSize } from "../delivery.ts";
 import { plural } from "../plural.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
+import type { RunnerPart } from "../runner/part.ts";
+import { withheldNote } from "../runner/wording.ts";
 import type { CheckResult } from "../lines.ts";
 import type { RunPart } from "../runreport.ts";
 import { sizeText } from "../workroom/wording.ts";
@@ -605,6 +607,7 @@ function printReport(io: Io, result: ReportResult) {
       io.out("");
     }
     if (d.workroom) printWorkroom(io, d.workroom, task.id);
+    if (d.runner) printRunner(io, d.runner, task.id);
     if (d.run) printDeskCheck(io, d.run);
   }
   io.out("Checks");
@@ -627,6 +630,25 @@ export function printWorkroom(io: Pick<Io, "out">, w: WorkroomPart, taskId: stri
     for (const r of w.checks.results) io.out(`  ${String(r.position).padStart(2)}  ${CHECK_WORDS[r.result]}`);
     if (w.checks.note) io.out(`  ${w.checks.note}`);
   }
+  io.out("");
+}
+
+export function printRunner(io: Pick<Io, "out">, r: RunnerPart, taskId: string) {
+  io.out(`Test machine\n  ${r.trust}`);
+  if (r.wallet) io.out(`  Test wallet: ${r.wallet}`);
+  io.out(`  Browser steps: ${r.steps}`);
+  if (r.egress) {
+    const reached = r.egress.hosts.map((h) => `${h.host}:${h.port} (${h.connections} ${h.connections === 1 ? "connection" : "connections"}, ${sizeText(h.bytesIn)} in, ${sizeText(h.bytesOut)} out)`);
+    const refused = r.egress.refused.map((h) => `${h.host}:${h.port}, ${h.reason.replace(/_/g, " ")}, ${h.count} ${h.count === 1 ? "time" : "times"}`);
+    io.out(`  Network: ${sizeText(r.egress.bytesIn)} in, ${sizeText(r.egress.bytesOut)} out${reached.length ? `\n    reached ${reached.join("\n    reached ")}` : ""}${refused.length ? `\n    refused ${refused.join("\n    refused ")}` : ""}`);
+  } else io.out("  Network: the test machine reported none.");
+  if (r.evidence) {
+    io.out(`  Evidence: ${r.evidence.files.length} ${r.evidence.files.length === 1 ? "file" : "files"}, ${sizeText(r.evidence.size)}, sha256 ${r.evidence.sha256}. Save it with ${CLI} report ${taskId} --evidence <file.tar>.`);
+    for (const f of r.evidence.files) io.out(`    ${f.kind.padEnd(10)} ${f.name}  ${sizeText(f.bytes)}  ${f.sha256}`);
+  }
+  if (r.evidenceNote) io.out(`  ${r.evidenceNote}`);
+  if (r.dropped.screenshots || r.dropped.videos) io.out(`  Left out at a limit: ${r.dropped.screenshots} ${r.dropped.screenshots === 1 ? "screenshot" : "screenshots"}, ${r.dropped.videos} ${r.dropped.videos === 1 ? "video" : "videos"}.`);
+  if (r.withheld) io.out(`  ${withheldNote(r.withheld)}`);
   io.out("");
 }
 
@@ -712,7 +734,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
 
 async function report(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { out: { type: "string" }, files: { type: "string" }, "allow-unattested": { type: "boolean" } });
+  const { values, positionals } = parse(argv, { out: { type: "string" }, files: { type: "string" }, evidence: { type: "string" }, "allow-unattested": { type: "boolean" } });
   if (values.help || positionals.length !== 1) return help(io, "report", values.help ? EXIT.ok : EXIT.usage);
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
   const taskId = positionals[0]!;
@@ -742,6 +764,12 @@ async function report(argv: string[], ctx: Context): Promise<number> {
     const got = await client.deliveredFiles(taskId, { allowUnattested: values["allow-unattested"] === true });
     writeFileSync(values.files, got.tar);
     io.err(`Saved the delivered files, ${got.entries} ${got.entries === 1 ? "entry" : "entries"} as one tar matching the report's sha256, to ${values.files}.`);
+  }
+  if (values.evidence) {
+    if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the evidence it names was not saved.`);
+    const got = await client.evidence(taskId, { allowUnattested: values["allow-unattested"] === true });
+    writeFileSync(values.evidence, got.tar);
+    io.err(`Saved the evidence, ${got.files} ${got.files === 1 ? "file" : "files"} as one tar matching the report's sha256 and each file's, to ${values.evidence}.`);
   }
   if (values.json) json(io, { verdict: result.verdict, report: result.report, envelope: result.envelope, task: result.task });
   else if (values.out) io.out(`Saved the report, byte for byte as served, to ${values.out}. Verdict: ${verdictLine(result.task.id, result.verdict).split(":")[0]}.`);
@@ -1318,7 +1346,7 @@ Example:
   },
   report: {
     summary: "Read a task's report and verify it.",
-    usage: `Usage: ${CLI} report <taskId> [--out <file>] [--files <file.tar>] [--allow-unattested]
+    usage: `Usage: ${CLI} report <taskId> [--out <file>] [--files <file.tar>] [--evidence <file.tar>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -1330,6 +1358,8 @@ any check fails, unless the only failure is one --allow-unattested allows.
                         with the verdict in place of the report. While the report is sealed, save step one.
   --files <file.tar>    For a workroom hire: save the files the agent delivered, as the one tar the report names,
                         once its size and sha256 match the report's.
+  --evidence <file.tar> For a hire on the test machine: save the browser's screenshots, videos and log, as the one
+                        tar the report names, once its size, its sha256 and each file's match the report's.
   --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:
