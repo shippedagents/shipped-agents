@@ -13,8 +13,6 @@ import { createZstdDecompress } from "node:zlib";
 
 export const IMAGE_FILES = ["rootfs.img", "vmlinux", "initrd.img", "image.json"] as const;
 export const SUMS = "SHA256SUMS";
-/** CI may ship the root file system compressed; SHA256SUMS still names the uncompressed file. */
-export const ZSTD_ROOTFS = "rootfs.img.zst";
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export const imageIdOf = (sums: Uint8Array) => sha256(sums);
@@ -79,8 +77,9 @@ export function removeImage(dir: string) {
 
 /**
  * Installs the image in `src` under `images/<id>/`, read-only, and answers its id. Every file is hashed after it is
- * copied, so what is installed is what SHA256SUMS names, whatever happens to `src` meanwhile. A rootfs.img.zst stands
- * in for rootfs.img and is unpacked on the way. Adding an image already installed checks it again and changes nothing.
+ * copied, so what is installed is what SHA256SUMS names, whatever happens to `src` meanwhile. Any file may come packed
+ * as `<name>.zst`, as CI's artifact ships the large ones, and is unpacked on the way. Adding an image already installed
+ * checks it again and changes nothing.
  */
 export async function addImage(src: string, images: string): Promise<{ id: string; added: boolean }> {
   const bytes = readFileSync(join(src, SUMS));
@@ -97,9 +96,9 @@ export async function addImage(src: string, images: string): Promise<{ id: strin
   mkdirSync(temp, { mode: 0o700 });
   try {
     for (const name of IMAGE_FILES) {
-      const packed = join(src, ZSTD_ROOTFS);
-      if (name === "rootfs.img" && !existsSync(join(src, name)) && existsSync(packed)) {
-        if (sums.has(ZSTD_ROOTFS) && (await hashFile(packed)) !== sums.get(ZSTD_ROOTFS)) throw new Error(`${ZSTD_ROOTFS} does not match SHA256SUMS.`);
+      const packed = join(src, `${name}.zst`);
+      if (!existsSync(join(src, name)) && existsSync(packed)) {
+        if (sums.has(`${name}.zst`) && (await hashFile(packed)) !== sums.get(`${name}.zst`)) throw new Error(`${name}.zst does not match SHA256SUMS.`);
         await pipeline(createReadStream(packed), createZstdDecompress(), createWriteStream(join(temp, name), { mode: 0o600 }));
         continue;
       }

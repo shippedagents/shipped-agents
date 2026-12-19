@@ -5,8 +5,9 @@ import { reachable, REFUSED_REASONS, type Egress } from "../src/runner/wire.ts";
 
 /**
  * A VM's only way to the internet: an HTTP proxy on the Mac, one per VM, reached over the VM's egress socket (vsock
- * port 1025, which the guest's forwarder bridges to 127.0.0.1:3128). Each connection carries one request: `CONNECT
- * host:443`, or `GET`/`HEAD http://host/...` on port 80. The host has to be on the workroom's list, exactly; the proxy
+ * port 1025, which the guest's forwarder bridges to 127.0.0.1:3128). Each connection carries one request: `CONNECT` to
+ * port 443 or 80 (Node's fetch tunnels even plain http that way), or `GET`/`HEAD http://host/...` on port 80, as curl
+ * and git send it. The host has to be on the workroom's list, exactly; the proxy
  * resolves it here, refuses it when any of its addresses is not on the public internet, and connects to the address it
  * checked, so a DNS answer that changes in between cannot reach the Mac or its network.
  */
@@ -65,7 +66,7 @@ interface Request {
 
 type Parsed = Request | { reason: Reason; host: string; port: number };
 
-/** One proxy request's head, `CONNECT host:443` or an absolute-form GET or HEAD on port 80, or why it is refused. */
+/** One proxy request's head, `CONNECT` to port 443 or 80 or an absolute-form GET or HEAD on port 80, or why it is refused. */
 export function parseHead(head: string): Parsed {
   const [first = "", ...headers] = head.split("\r\n");
   const m = /^([A-Z]+) (\S+) HTTP\/1\.[01]$/.exec(first);
@@ -76,7 +77,7 @@ export function parseHead(head: string): Parsed {
     if (!t) return { reason: "bad_request", host: "", port: 0 };
     const host = t[1]!.toLowerCase();
     const port = Number(t[2]);
-    return port === 443 ? { method, host, port, path: "", headers } : { reason: "port", host, port: Math.min(port, 65_535) };
+    return port === 443 || port === 80 ? { method, host, port, path: "", headers } : { reason: "port", host, port: Math.min(port, 65_535) };
   }
   let url: URL;
   try {
@@ -139,7 +140,7 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
     not_listed: (host) => `${host || "That host"} is not on this workroom's list of hosts.`,
     private_address: (host) => `${host} resolves to an address outside the public internet.`,
     dns_failed: (host) => `${host} could not be resolved.`,
-    port: () => "The proxy opens port 443 with CONNECT and port 80 with GET or HEAD, and nothing else.",
+    port: () => "The proxy opens ports 443 and 80 with CONNECT, and port 80 with GET or HEAD, and nothing else.",
     rate: () => `Too many connections: at most ${limits.connections} at once and ${limits.perMinute} a minute.`,
     bytes: () => "This workroom has used its network allowance.",
     connect_failed: (host) => `${host} did not accept the connection.`,

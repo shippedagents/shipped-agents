@@ -13,14 +13,16 @@ import { stopProcess } from "../runner/state.ts";
  * A launcher for the runner's tests, with no VM. Each "VM" is a `sleep` process standing in for vfkit, and a guest in
  * this process that connects to the job folder's control socket as the guest's vsock connection would, plays the
  * setup exchange, then does what the test asks: runs workroom/supervisor.ts in its `--plain` mode on the stream
- * (protocol 1, as the desk's docker workrooms speak it), echoes the stream back, or stays silent. When the supervisor
- * exits the guest powers off, as the real guest does after a close, and the stand-in process ends.
+ * (protocol 1, as the desk's docker workrooms speak it), echoes the stream back, or stays silent. With `setup`, the
+ * supervisor plays the setup exchange itself (`--plain DIR --setup`), as it does in the VM, and speaks protocol 2; the
+ * guest only notes the setup line on its way through. When the supervisor exits the guest powers off, as the real
+ * guest does after a close, and the stand-in process ends.
  */
 
-export type Behaviour = "supervisor" | "echo" | "silent";
+export type Behaviour = "supervisor" | "setup" | "echo" | "silent";
 const SUPERVISOR = new URL("../workroom/supervisor.ts", import.meta.url).pathname;
 
-async function readLine(socket: Socket): Promise<string> {
+async function readLine(socket: NodeJS.ReadableStream & { unshift: (chunk: Buffer) => void }): Promise<string> {
   let held = Buffer.alloc(0);
   for (;;) {
     const at = held.indexOf(0x0a);
@@ -50,6 +52,19 @@ export function scriptedLauncher({ behaviour = "supervisor", wallet = null, setu
     held.socket = socket;
     socket.on("error", () => {});
     await once(socket, "connect");
+    if (behaviour === "setup") {
+      const child = track(spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SUPERVISOR, "serve", "--plain", join(dir, "plain"), "--setup"], { stdio: ["pipe", "pipe", "ignore"] }));
+      held.supervisor = child;
+      child.stdin!.on("error", () => {});
+      socket.write(`${await readLine(child.stdout!)}\n`);
+      const line = await readLine(socket);
+      setups.push(setupSchema.parse(JSON.parse(line)));
+      child.stdin!.write(`${line}\n`);
+      socket.pipe(child.stdin!);
+      child.stdout!.pipe(socket);
+      child.once("exit", poweroff);
+      return;
+    }
     socket.write(`${JSON.stringify({ type: "guest", protocol: RUNNER_PROTOCOL, bootMs: 5 })}\n`);
     const setup = setupSchema.parse(JSON.parse(await readLine(socket)));
     setups.push(setup);

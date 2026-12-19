@@ -155,7 +155,7 @@ test("only CONNECT to 443 and GET or HEAD to 80 pass, every refusal is a 403 wit
   const port = ((await listening(origin, 0)).address() as AddressInfo).port;
   const { proxy, path } = await proxyOn({ network, policy: { ...nowhere, map: new Map([["api.example.com", { address: "127.0.0.1", port }]]) } });
   const refusals: [string, RegExp][] = [
-    ["CONNECT api.example.com:22 HTTP/1.1\r\n\r\n", /403 Forbidden[\s\S]*port 443 with CONNECT and port 80 with GET or HEAD/],
+    ["CONNECT api.example.com:22 HTTP/1.1\r\n\r\n", /403 Forbidden[\s\S]*ports 443 and 80 with CONNECT, and port 80 with GET or HEAD/],
     ["GET http://api.example.com:8080/ HTTP/1.1\r\n\r\n", /403 Forbidden/],
     ["POST http://api.example.com/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n", /403 Forbidden[\s\S]*one CONNECT, GET or HEAD request/],
     ["GET https://api.example.com/ HTTP/1.1\r\n\r\n", /403 Forbidden/],
@@ -195,6 +195,8 @@ test("past the connections allowed at once or in a minute, a connection is refus
   await until(() => proxy.open() === 0, "the proxy let go of both connections");
   (await tunnel(path, "api.example.com:443")).destroy();
   assert.match(await ask(path, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n"), /403 Forbidden/, "the fourth in a minute");
+  // The proxy's side of the last two may still be closing, and would count against the two allowed at once.
+  await until(() => proxy.open() === 0, "the proxy let go of the third and fourth");
   now += 60_000;
   (await tunnel(path, "api.example.com:443")).destroy();
   assert.deepEqual(proxy.summary().refused, [
@@ -220,6 +222,7 @@ test("the proxy's limits are the design's: 32 at once, 300 a minute, 4 GiB in an
   assert.deepEqual([EGRESS_LIMITS.connections, EGRESS_LIMITS.perMinute, EGRESS_LIMITS.bytesIn, EGRESS_LIMITS.bytesOut], [32, 300, 4 * 2 ** 30, 256 * 2 ** 20]);
   assert.deepEqual(parseHead("CONNECT [::1]:443 HTTP/1.1"), { method: "CONNECT", host: "[::1]", port: 443, path: "", headers: [] });
   assert.deepEqual(parseHead("CONNECT a.example.com:99999 HTTP/1.1"), { reason: "port", host: "a.example.com", port: 65_535 });
+  assert.deepEqual(parseHead("CONNECT a.example.com:80 HTTP/1.1"), { method: "CONNECT", host: "a.example.com", port: 80, path: "", headers: [] }, "Node's fetch tunnels plain http");
 });
 
 test("a site is proven only by a proof file that names the client, fetched by the same rules as the workroom's traffic", BOUNDED, async () => {
