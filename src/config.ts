@@ -6,7 +6,7 @@ import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
-import { boundedUsage, leastBudget, MIN_OUTPUT, promptBytes, START_INPUT } from "./prices.ts";
+import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
 import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
@@ -45,7 +45,7 @@ export interface Config {
    * The least a job hire comes to, in USDG units (SA_HIRE_MIN), with how many parts one agent works in a hire. A single
    * job is a hire of one part. Null when the setting is absent: jobs are priced as before and take no parts.
    */
-  hire: { min: bigint; partsPerAgent: number } | null;
+  hire: { min: bigint; partsPerAgent: number; subagents: SubagentSettings | null } | null;
   /** The most an agent's bond on one job hire comes to, in USDG units (SA_HIRE_BOND_CAP); null for no cap. */
   bondCap: bigint | null;
   /**
@@ -90,6 +90,17 @@ export interface Config {
   /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
   taskModelShareBps: number | null;
   model: { apiKey: string | null; backupKeys: string[]; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
+  /**
+   * Whether a client may run its hire on its own Anthropic API key (SA_CLIENT_MODEL_KEYS). Off: a quote that brings a
+   * key is refused. Hires already quoted on their client's key keep running on it either way.
+   */
+  clientKeys: boolean;
+  /**
+   * Email updates a client may ask for on a job or a run (SA_CLIENT_NOTICES): one email when the hire is done, after the
+   * address is confirmed, through seat mail's provider and domain (src/notices.ts). `perDay` is their own daily
+   * allowance (SA_CLIENT_NOTICES_PER_DAY), apart from seat mail's, so they never stop it. Null when off.
+   */
+  notices: { perDay: number } | null;
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
@@ -155,6 +166,20 @@ export interface SeatSettings {
   schedules: { max: number; perDay: number; gap: number; late: number };
 }
 
+/** Hires whose parts are worked at the same time, each by a subagent of the hire's one agent (SA_SUBAGENTS). */
+export interface SubagentSettings {
+  /** Parts worked at once across the desk; the rest wait their turn. */
+  atOnce: number;
+  /** The most parts one hire has. */
+  parts: number;
+  /** The most output one of a subagent's model requests asks for, in tokens: a part's budget holds a whole delivery at it. */
+  outputTokens: number;
+  /** The most one hire's parts may use in model together, in nanos (SA_HIRE_MODEL_CAP). */
+  hireCostNanos: number;
+  /** What a part needs in model use for one request of work and two to deliver after it, in nanos. */
+  leastNanos: number;
+}
+
 /** A token bucket: `burst` requests at once, refilled at `perMinute`. */
 export interface Bucket {
   burst: number;
@@ -177,6 +202,9 @@ export interface Limits {
   /** Invite codes one network address may try to redeem, and one wallet may (src/invites.ts). */
   redeemIp: Bucket;
   redeemWallet: Bucket;
+  /** Clients' model keys checked with Anthropic for one network address, and for one client wallet. */
+  keyIp: Bucket;
+  keyClient: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /**
@@ -195,6 +223,8 @@ export const DEFAULT_LIMITS: Limits = {
   briefAll: { burst: 60, perMinute: 1 },
   redeemIp: { burst: 5, perMinute: 0.2 },
   redeemWallet: { burst: 3, perMinute: 0.1 },
+  keyIp: { burst: 5, perMinute: 0.1 },
+  keyClient: { burst: 5, perMinute: 0.1 },
   openQuotes: 5,
   silences: 2,
 };
@@ -253,6 +283,9 @@ function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: numb
  * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
  */
 export const PARTS_PER_AGENT = 10;
+export const DEFAULT_MODEL = "claude-opus-5-5";
+/** The most parts a hire has when each is worked by a subagent of its own, and the most subagents at once on one desk. */
+export const MAX_SUBAGENTS = 100;
 
 /**
  * SA_HIRE_MIN: the least a job hire comes to, in USDG, whether it is one part or many. A minimum above the largest job
@@ -261,7 +294,7 @@ export const PARTS_PER_AGENT = 10;
  */
 function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Config["hire"] {
   if (!env.SA_HIRE_MIN) {
-    if (env.SA_HIRE_PARTS_PER_AGENT) throw new Error("SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN: a desk takes hires in parts only once it sets a minimum for a hire.");
+    for (const key of ["SA_HIRE_PARTS_PER_AGENT", "SA_SUBAGENTS"]) if (env[key] && env[key] !== "0") throw new Error(`${key} goes with SA_HIRE_MIN: a desk takes hires in parts only once it sets a minimum for a hire.`);
     return null;
   }
   const min = usdgToUnits(env.SA_HIRE_MIN, "SA_HIRE_MIN");
@@ -273,7 +306,41 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   if (!env.SA_HIRE_PARTS_PER_AGENT && fit < 2) throw new Error(`SA_HIRE_MIN takes hires in parts, and SA_PRICE_JOB_MAX of ${say(jobMax)} holds only ${fit} part at the ${say(jobMin)} SA_PRICE_JOB_MIN. Set SA_PRICE_JOB_MIN to the least a part pays, and SA_PRICE_JOB_MAX to at least twice that and at least SA_HIRE_MIN.`);
   const parts = int(env, "SA_HIRE_PARTS_PER_AGENT", Math.min(PARTS_PER_AGENT, fit), 2, PARTS_PER_AGENT);
   if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
-  return { min, partsPerAgent: parts };
+  return { min, partsPerAgent: parts, subagents: subagents(env, jobMin, jobMax) };
+}
+
+/**
+ * SA_SUBAGENTS (0): how many parts the desk works at once, each by a subagent of its hire's agent. 0 works every part in
+ * turn. Read only with it: SA_SUBAGENT_PARTS, the most parts one hire has; SA_SUBAGENT_OUTPUT_TOKENS, the most output
+ * one of a subagent's model requests asks for; SA_HIRE_MODEL_CAP, the most one hire's parts may use in model together.
+ * The desk does not work parts at once without that cap and SA_TASK_MODEL_SHARE_BPS: a hundred parts would each have the
+ * whole of SA_TASK_MODEL_CAP, whatever the hire pays.
+ */
+function subagents(env: NodeJS.ProcessEnv, jobMin: bigint, jobMax: bigint): SubagentSettings | null {
+  const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
+  const atOnce = int(env, "SA_SUBAGENTS", 0, 0, MAX_SUBAGENTS);
+  const given = ["SA_SUBAGENT_PARTS", "SA_SUBAGENT_OUTPUT_TOKENS", "SA_HIRE_MODEL_CAP"].filter((key) => env[key]);
+  if (atOnce === 0) {
+    if (given.length) throw new Error(`${given.join(", ")} ${given.length === 1 ? "goes" : "go"} with SA_SUBAGENTS, the parts the desk works at once.`);
+    return null;
+  }
+  const fit = Number(jobMax / (jobMin > 0n ? jobMin : 1n));
+  if (fit < 2) throw new Error("SA_SUBAGENTS works a hire's parts at once, and SA_PRICE_JOB_MAX holds fewer than two parts at SA_PRICE_JOB_MIN.");
+  const missing = ["SA_TASK_MODEL_CAP", "SA_TASK_MODEL_SHARE_BPS", "SA_HIRE_MODEL_CAP"].filter((key) => !env[key]);
+  if (missing.length) throw new Error(`SA_SUBAGENTS needs ${missing.join(" and ")}: what one part and one hire may use in model has to follow what the hire pays.`);
+  const cap = usdgToUnits(env.SA_HIRE_MODEL_CAP!, "SA_HIRE_MODEL_CAP");
+  if (cap <= 0n || !Number.isSafeInteger(Number(cap * 1000n))) throw new Error("SA_HIRE_MODEL_CAP is more than 0 USDG and fits the meter's range.");
+  const hireCostNanos = Number(cap * 1000n);
+  const outputTokens = int(env, "SA_SUBAGENT_OUTPUT_TOKENS", 16_000, MIN_OUTPUT, 128_000);
+  const name = env.SA_MODEL ?? DEFAULT_MODEL;
+  if (!priceOf(name)) throw new Error(`No price is configured for ${name}, so what a subagent's part needs in model use cannot be worked out.`);
+  const leastNanos = leastBudget(name, outputTokens, START_INPUT + signingInput(signDomainsOf(env.SA_SIGN_DOMAINS)));
+  const held = Math.floor(hireCostNanos / leastNanos);
+  if (held < 2) throw new Error(`SA_HIRE_MODEL_CAP of ${env.SA_HIRE_MODEL_CAP} USDG holds fewer than two parts: each needs ${say((BigInt(leastNanos) + 999n) / 1000n)} for one model request of work and two to deliver after it.`);
+  const parts = int(env, "SA_SUBAGENT_PARTS", Math.min(MAX_SUBAGENTS, fit, held), 2, MAX_SUBAGENTS);
+  if (parts > held) throw new Error(`SA_SUBAGENT_PARTS is ${parts}, and SA_HIRE_MODEL_CAP of ${env.SA_HIRE_MODEL_CAP} USDG holds at most ${held} at the ${say((BigInt(leastNanos) + 999n) / 1000n)} of model use each needs. Lower it, or raise SA_HIRE_MODEL_CAP.`);
+  if (parts > fit) throw new Error(`SA_SUBAGENT_PARTS is ${parts}, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. Lower it to at most ${fit}, or raise SA_PRICE_JOB_MAX.`);
+  return { atOnce, parts, outputTokens, hireCostNanos, leastNanos };
 }
 
 /**
@@ -295,9 +362,28 @@ export function jobModelBudget(config: Pick<Config, "taskCostNanos" | "taskModel
   return Number((sum < cap ? sum : cap) * 1000n);
 }
 
-/** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
-export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[] }) =>
-  terms.product === "job" ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
+/**
+ * The model budget of each part of a hire worked by subagents, in nanos, in order: its own share of its own price, as a
+ * job of one part has, up to SA_TASK_MODEL_CAP. When they come to more than SA_HIRE_MODEL_CAP, every part keeps what it
+ * needs to work and deliver, and what each has beyond that is cut alike.
+ */
+export function partModelBudgets(config: Pick<Config, "taskCostNanos" | "taskModelShareBps" | "hire">, parts: readonly { amount: string }[]): number[] {
+  const { hireCostNanos, leastNanos } = config.hire!.subagents!;
+  const own = parts.map((p) => jobModelBudget(config, BigInt(p.amount))!);
+  const sum = own.reduce((total, n) => total + n, 0);
+  if (sum <= hireCostNanos) return own;
+  const least = own.map((n) => Math.min(n, leastNanos));
+  const kept = least.reduce((total, n) => total + n, 0);
+  const beyond = BigInt(Math.max(0, hireCostNanos - kept));
+  return own.map((n, i) => least[i]! + (sum > kept ? Number((BigInt(n - least[i]!) * beyond) / BigInt(sum - kept)) : 0));
+}
+
+/**
+ * A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. A hire on its client's own key has
+ * the cap alone, whatever its price, since the price pays for none of its model use. Null where the desk sets none.
+ */
+export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[]; model?: object }) =>
+  terms.product === "job" && !terms.model ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
 
 /** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
 function bondCap(env: NodeJS.ProcessEnv): bigint | null {
@@ -367,11 +453,11 @@ function only(value: Record<string, unknown>, fields: readonly string[], where: 
 
 function limits(value: string | undefined): Limits {
   if (!value) return DEFAULT_LIMITS;
-  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp and redeemWallet as { burst, perMinute }, openQuotes and silences";
+  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp, redeemWallet, keyIp and keyClient as { burst, perMinute }, openQuotes and silences";
   const raw = json(value, "SA_LIMITS", shape);
   if (!isObject(raw)) throw new Error(`SA_LIMITS is ${shape}.`);
   only(raw, Object.keys(DEFAULT_LIMITS), "SA_LIMITS");
-  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll" | "redeemIp" | "redeemWallet"): Bucket => {
+  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll" | "redeemIp" | "redeemWallet" | "keyIp" | "keyClient"): Bucket => {
     const given = raw[key];
     if (given !== undefined && !isObject(given)) throw new Error(`SA_LIMITS.${key} is { burst, perMinute }.`);
     if (given) only(given, ["burst", "perMinute"], `SA_LIMITS.${key}`);
@@ -384,7 +470,7 @@ function limits(value: string | undefined): Limits {
     if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`SA_LIMITS.${key} is a whole number of at least 1.`);
     return n as number;
   };
-  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), redeemIp: bucket("redeemIp"), redeemWallet: bucket("redeemWallet"), openQuotes: count("openQuotes"), silences: count("silences") };
+  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), redeemIp: bucket("redeemIp"), redeemWallet: bucket("redeemWallet"), keyIp: bucket("keyIp"), keyClient: bucket("keyClient"), openQuotes: count("openQuotes"), silences: count("silences") };
 }
 
 function address(env: NodeJS.ProcessEnv, key: string): Address | null {
@@ -519,6 +605,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookSecret = env.SA_ALERT_WEBHOOK_SECRET || null;
   if (webhook !== null && !(URL.canParse(webhook) && (webhook.startsWith("https://") || (dev && webhook.startsWith("http://"))))) throw new Error("SA_ALERT_WEBHOOK_URL is an https URL.");
   if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
+  const notices = env.SA_CLIENT_NOTICES ?? "0";
+  if (notices !== "0" && notices !== "1") throw new Error("SA_CLIENT_NOTICES is 1 (a client may ask for email updates on a hire) or 0.");
+  if (notices === "1" && !(env.SA_EMAIL_PROVIDER && env.SA_EMAIL_API_KEY && env.SA_EMAIL_WEBHOOK_SECRET && env.SA_EMAIL_DOMAIN)) throw new Error("SA_CLIENT_NOTICES needs mail set up: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET and SA_EMAIL_DOMAIN.");
+  const noticesPerDay = Number(env.SA_CLIENT_NOTICES_PER_DAY ?? 50);
+  if (!Number.isInteger(noticesPerDay) || noticesPerDay < 1) throw new Error("SA_CLIENT_NOTICES_PER_DAY is a whole number of at least 1: the email updates the desk sends in a day.");
+  const clientKeys = env.SA_CLIENT_MODEL_KEYS ?? "0";
+  if (clientKeys !== "0" && clientKeys !== "1") throw new Error("SA_CLIENT_MODEL_KEYS is 1 (a client may run its hire on its own Anthropic API key) or 0.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   const publicUrl = deskName(env.SA_PUBLIC_URL ?? "http://localhost:8080");
@@ -572,7 +665,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_AGENTS),
     poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
-    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    clientKeys: clientKeys === "1",
+    notices: notices === "1" ? { perDay: noticesPerDay } : null,
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
@@ -602,6 +697,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     trading: tradingOf(env),
   };
+  if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
     // Every job and run gets room for one model request of work at the least output and two at full output to deliver
@@ -613,7 +709,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
     if (config.taskCostNanos < least) throw new Error(`SA_TASK_MODEL_CAP is under ${needs}. Raise it, or lower SA_MAX_TOKENS_PER_TURN.`);
-    const parts = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
+    const subagents = config.hire?.subagents;
+    if (subagents) {
+      // A subagent's requests ask for less output, so its part needs less: it is held to its own least, and a job one
+      // agent works pays at least SA_HIRE_MIN.
+      const part = subagents.leastNanos;
+      const room = jobModelBudget(config, config.prices.jobMin)!;
+      if (room < part) throw new Error(`SA_PRICE_JOB_MIN of ${say(config.prices.jobMin)} leaves a part worked by a subagent ${say(BigInt(room) / 1000n)} of model use, and it needs ${say((BigInt(part) + 999n) / 1000n)} for one model request of work and two to deliver after it. Raise SA_PRICE_JOB_MIN, SA_TASK_MODEL_SHARE_BPS or SA_TASK_MODEL_CAP, or lower SA_SUBAGENT_OUTPUT_TOKENS.`);
+    }
+    const parts = [...(subagents ? [] : [["SA_PRICE_JOB_MIN", config.prices.jobMin] as const]), ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
     for (const [name, price] of parts) {
       const room = jobModelBudget(config, price)!;
       if (room < least) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under ${needs}. Raise ${name} or SA_TASK_MODEL_SHARE_BPS, or lower SA_MAX_TOKENS_PER_TURN.`);
@@ -671,13 +775,15 @@ export function publicView(config: Config) {
     workerBondBps: config.workerBondBps,
     ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
     ...(config.firstBond ? { firstBond: config.firstBond } : {}),
-    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent } } : {}),
+    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent, ...(config.hire.subagents ? { subagents: { atOnce: config.hire.subagents.atOnce, parts: config.hire.subagents.parts, partMin: config.prices.jobMin.toString() } } : {}) } } : {}),
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,
     council: config.councilReadsStepOne,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
+    modelKeys: config.clientKeys,
+    ...(config.notices ? { notices: true } : {}),
     takesWork: config.model.apiKey !== null,
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),

@@ -274,7 +274,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   function allowanceUsed(policy: Policy, agentId: string): bigint {
     let used = 0n;
     for (const e of entries.slice(policy.allowance?.from ?? entries.length)) {
-      if (!counted(e) || e.kind !== "payment" || e.agentId !== agentId) continue;
+      if (!counted(e) || e.kind !== "payment" || e.agentId !== agentId || policy.allowance?.counts?.(e) === false) continue;
       used += allowanceValue(policy, { ...e, amount: BigInt(e.amount) }) ?? 0n;
     }
     return used;
@@ -300,7 +300,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     const room = auth.kind === "payment" ? allowanceLeft(policy, auth.agentId) : null;
     const value = room === null ? null : allowanceValue(policy, auth);
     if (room !== null && value !== null && value > room) {
-      throw new PolicyError("over_seat_allowance", policy.allowance!.why?.() ?? `This seat has ${usd(room)} left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance.`);
+      throw new PolicyError(policy.allowance!.part ? "over_part_share" : "over_seat_allowance", policy.allowance!.why?.() ?? `This seat has ${usd(room)} left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance.`);
     }
   }
 

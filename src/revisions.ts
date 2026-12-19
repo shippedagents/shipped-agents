@@ -3,7 +3,7 @@ import { z } from "zod";
 import { twoStep, type Terms } from "./quote.ts";
 import { MAX_REVISIONS, NOTE_MAX } from "./signing.ts";
 
-export { MAX_REVISIONS, NOTE_MAX } from "./signing.ts";
+export { MAX_REVISIONS, NOTE_MAX, partNamed } from "./signing.ts";
 
 /**
  * Revision requests on a job delivered in two steps. Shipped's registry lets a reviewer reject only after the deadline,

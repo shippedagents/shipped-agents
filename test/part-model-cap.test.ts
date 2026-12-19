@@ -36,6 +36,7 @@ test("no task's model budget goes over SA_TASK_MODEL_CAP, and runs and seats kee
   for (let price = 14n; price <= 900n; price += 37n) assert.ok(units(taskModelNanos(config, job(String(price))))! <= cap, `the budget on ${price}`);
   assert.equal(units(taskModelNanos(config, { product: "run", price: { amount: "2000000" } })), cap, "a run has the cap, whatever its price");
   assert.equal(units(taskModelNanos(config, { product: "seat", price: { amount: "3000000" } })), cap, "a seat has the cap");
+  assert.equal(units(taskModelNanos(config, { ...job("14"), model: { provider: "anthropic" } })), cap, "a job on its client's own key has the cap: its price pays for none of its model use");
   // Without a share every task has the cap, and without a cap none has a budget.
   const capOnly = loadConfig({ ...BASE, SA_TASK_MODEL_CAP: "40" });
   assert.equal(capOnly.taskModelShareBps, null);

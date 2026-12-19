@@ -38,6 +38,8 @@ export interface App {
   navigate: (href: string, options?: { replace?: boolean }) => void;
   /** Opens the wallet picker; resolves with the account once one is connected. */
   connect: () => Promise<Address | null>;
+  /** The session as it is now: after `connect` resolves, the new account's, which `session` shows only on the next render. */
+  sessionNow: () => Session | null;
   /** True when the wallet is on the desk's chain. */
   onChain: boolean;
   /** Sets what the client's confirm callback does while a flow runs; returns the function that restores the default. */
@@ -342,6 +344,10 @@ export function Root({ origin, config, settings, wallets, invite: arrived = { co
 
   const provider = wallet.chosen?.provider ?? null;
   const live = useMemo(() => (provider && wallet.account ? session({ origin, config, settings, provider, account: wallet.account, confirm: (step) => confirmer.current(step) }) : null), [provider, wallet.account, origin, config, settings]);
+  // Set as the page renders, before `connect` resolves in the effect below, so a caller reads the new session at once.
+  const current = useRef<Session | null>(live);
+  current.current = live;
+  const sessionNow = useCallback(() => current.current, []);
 
   useEffect(() => {
     if (wallet.account && waiting.current) {
@@ -391,7 +397,7 @@ export function Root({ origin, config, settings, wallets, invite: arrived = { co
     if (wallet.account) setListed({ account: wallet.account, invited: true });
   }, [wallet.account]);
 
-  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, onChain: wallet.chainId === config.chainId, onConfirm, invite, staleInvite: arrived.stale, invited, redeemed };
+  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, sessionNow, onChain: wallet.chainId === config.chainId, onConfirm, invite, staleInvite: arrived.stale, invited, redeemed };
 
   return (
     <Ctx.Provider value={app}>

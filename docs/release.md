@@ -187,8 +187,9 @@ Every release goes in one order: pause the desk, publish the packages, deploy th
 
 The packages go before the desk because they carry the checks a reader runs on its evidence. A published version that
 does not know a setting the new compose admits as an encrypted variable fails `settings_measured` on a desk that is in
-order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP`. The new version passes on the desk before the release and after
-it. It can also offer what the desk still running does not take yet, so the desk is paused until both are out.
+order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP`. 0.2.0, the first version that knows it, passes on the desk
+before the release and after it. It can also offer what the desk still running does not take yet, so the desk is paused
+until both are out.
 
 ### Build the image
 
@@ -283,12 +284,52 @@ Six optional settings decide how a release opens and which jobs it takes:
   A desk that takes hires of 100 USDG or more sets `SA_HIRE_MIN=100` and `SA_PRICE_JOB_MAX` of at least 100. A fixed
   job price, `SA_PRICE_JOB_MIN` and `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does
   not start with it.
+- `SA_SUBAGENTS`: how many parts of hires the desk works at once, each by a subagent of its hire's agent, from 1 to 100.
+  Unset, one agent works a hire's parts in turn. With it, `SA_SUBAGENT_PARTS` is the most parts one hire has, up to 100,
+  and `SA_PRICE_JOB_MIN` is what a part pays at least. The desk does not start without `SA_TASK_MODEL_CAP`,
+  `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, the most one hire may use in model, or unless the smallest part's
+  share of the price holds one model request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`. Open
+  hires keep what they were quoted with, so these settings can change with such hires open.
+
+  **This release's hires in parts.** It runs Claude Sonnet 5.5 at 8,192 output tokens a request:
+
+  ```sh
+  SA_MODEL=claude-sonnet-5-5
+  SA_MAX_TOKENS_PER_TURN=8192
+  SA_SUBAGENT_OUTPUT_TOKENS=8192
+  SA_TASK_MODEL_SHARE_BPS=5000
+  SA_HIRE_MODEL_CAP=125
+  SA_SUBAGENTS=25
+  SA_SUBAGENT_PARTS=100
+  ```
+
+  `SA_SUBAGENT_OUTPUT_TOKENS` is at most `SA_MAX_TOKENS_PER_TURN` and is 16,000 when unset, so the desk starts only with
+  both at 8192. A part then needs at least 0.97368 USDG of model use (1.94736 on Claude Opus 5.5), and 125 USDG holds 128
+  such parts. Half of each part's price goes to model use; on a hire whose parts would take more than 125 USDG together,
+  each part keeps the least it needs and they share the rest. The smallest part is `SA_PRICE_JOB_MIN`, which is also the
+  least any job costs. Set one of the two:
+
+  - `SA_PRICE_JOB_MIN=5`: a part has 2.50 USDG of model use, and 1.25 on a hire of 100 parts. Briefs are quoted at their
+    full 1,500 characters, the hire's and each part's own, in any script. Only characters that each count for many bytes,
+    such as ﷺ, can run past it: about 1,190 of them in a brief on a hire of 100 parts, and none on 75 parts or fewer.
+  - `SA_PRICE_JOB_MIN=2`: a part has 1.00 USDG of model use, 0.03 above the least it needs. Briefs in plain Latin text are
+    quoted at their full length, the hire's and each part's own. In scripts that take more bytes a character, such as
+    Chinese, Japanese or accented letters, the hire's brief and a part's own brief together can come to about 1,950
+    characters. A longer one is refused at the quote with `brief_over_price`, which tells the client to shorten the
+    brief or raise the part's share.
+
+  The fork rehearsal (`npm run rehearse:fork`, scenario `hire-in-parts`) runs a desk at these settings with parts from
+  2 USDG: it quotes and refuses the long briefs above, and hires, works, delivers and accepts 100 parts.
+  A task's agent counts as one of `SA_WORKERS` however many subagents work for it. Set `SA_MODEL_RPM`, `SA_MODEL_ITPM`
+  and `SA_MODEL_OTPM` to what the provider's Console shows for the desk's model: every model request waits until the
+  minute has room for it. [Work a hire's parts at the same time](operate/operations.md#work-a-hires-parts-at-the-same-time)
+  has the sums and the measurements.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.
 - `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs. It bounds each job's model spend by the job's price, with
-  `SA_TASK_MODEL_CAP` as the ceiling; runs and seats keep the cap, and board jobs their own model limits. The desk does
-  not start with a value that leaves the smallest job it takes too little for one model request of work and two to
+  `SA_TASK_MODEL_CAP` as the ceiling; runs, seats and jobs on a client's own model key keep the cap, and board jobs
+  their own model limits. The desk does not start with a value that leaves the smallest job it takes too little for one model request of work and two to
   deliver after it, and does not quote a job whose brief and skills need more than its model budget.
 
   A job's model budget comes from the settings the desk runs with, not from the terms the client signed. Release a

@@ -232,6 +232,8 @@ export interface CardRecord {
   agentId: string;
   client: Address;
   scope: string;
+  /** The part of a hire worked by subagents it was bought for: no other part uses it or sees it. */
+  part?: string;
   ledgerSeq: number | null;
   merchant: string;
   host: string;
@@ -273,10 +275,15 @@ export function cardView(card: CardRecord, seller?: Pick<CardSeller, "leftover" 
   };
 }
 
-export interface CardBuyer {
+/** Who holds a card: one agent for one client, and within a hire worked by subagents, one part of it. */
+export interface CardHolder {
   agentId: string;
-  scope: string;
   client: Address;
+  part?: string;
+}
+
+export interface CardBuyer extends CardHolder {
+  scope: string;
   book: Ledger;
   policy: Policy;
   mark: Mark;
@@ -360,7 +367,8 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     return domain ? { ...domain, symbol: registry.chains.get(chainId)?.assets.find((a) => a.address === getAddress(asset))?.symbol ?? "the token" } : null;
   };
 
-  const owns = (card: CardRecord, who: { agentId: string; client: Address }) => card.agentId === who.agentId && getAddress(card.client) === getAddress(who.client);
+  const forClient = (card: CardRecord, who: CardHolder) => card.agentId === who.agentId && getAddress(card.client) === getAddress(who.client);
+  const owns = (card: CardRecord, who: CardHolder) => forClient(card, who) && card.part === who.part;
 
   async function settle(id: string, issued: Issued, net: Net): Promise<CardRecord> {
     keep(issued.session);
@@ -394,8 +402,8 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     settings,
     limits: settings.limits,
 
-    /** The cards one agent holds for one client. */
-    held: (who: { agentId: string; client: Address }) => [...records.values()].filter((r) => owns(r, who) && r.status !== "unpaid").sort((a, b) => a.createdAt - b.createdAt),
+    /** The cards one agent holds for one client, or one part of a hire its own. */
+    held: (who: CardHolder) => [...records.values()].filter((r) => owns(r, who) && r.status !== "unpaid").sort((a, b) => a.createdAt - b.createdAt),
 
     byLedger: (agentId: string, seq: number) => [...records.values()].find((r) => r.agentId === agentId && r.ledgerSeq === seq) ?? null,
 
@@ -414,7 +422,7 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
       if (verdict === "not_accepted") throw new PolicyError("merchant_refuses_card", `${shop.name} lists ${request.merchant} as a merchant that does not take its card. Nothing was paid; report the purchase as stuck.`);
 
       const id = `card_${randomBytes(8).toString("hex")}`;
-      const card: CardRecord = { id, seller: shop.id, sellerCardId: null, agentId: who.agentId, client: getAddress(who.client), scope: who.scope, ledgerSeq: null, merchant: request.merchant, host: request.host, purpose: request.purpose, face: face.toString(), balance: null, balanceAt: null, status: "buying", last4: null, expires: null, uses: 0, createdAt: now(), note: null };
+      const card: CardRecord = { id, seller: shop.id, sellerCardId: null, agentId: who.agentId, client: getAddress(who.client), scope: who.scope, ...(who.part ? { part: who.part } : {}), ledgerSeq: null, merchant: request.merchant, host: request.host, purpose: request.purpose, face: face.toString(), balance: null, balanceAt: null, status: "buying", last4: null, expires: null, uses: 0, createdAt: now(), note: null };
       write({ record: card, secret: null });
       records.set(id, card);
 
@@ -503,7 +511,7 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     },
 
     /** Reads the card from the seller again: a pending card's details, or what is left on it. */
-    async refresh(cardId: string, who: { agentId: string; client: Address; net: Net }) {
+    async refresh(cardId: string, who: CardHolder & { net: Net }) {
       const card = records.get(cardId);
       if (!card || !owns(card, who)) throw new PolicyError("card_unknown", `No card ${cardId} is held for this client.`);
       if (!card.sellerCardId) return cardView(card, shop);
@@ -512,7 +520,7 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     },
 
     /** For a card reference in a request: the card's host and details, for its own agent and client only. */
-    open(cardId: string, who: { agentId: string; client: Address }): { host: string; secret: CardSecret } | null {
+    open(cardId: string, who: CardHolder): { host: string; secret: CardSecret } | null {
       const card = records.get(cardId);
       if (!card || !owns(card, who) || card.status !== "ready") return null;
       const { secret } = read(cardId);
@@ -529,11 +537,11 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
      * or shows: answers, errors, tool results, its work log and its delivery (src/card-scrub.ts says what and where).
      * It takes in a card bought mid-task the next time it runs.
      */
-    scrubber(who: { agentId: string; client: Address }) {
+    scrubber(who: CardHolder) {
       let known = "";
       let scrub: (value: unknown) => unknown = (value) => value;
       return (value: unknown) => {
-        const cards = [...records.values()].filter((r) => owns(r, who) && r.last4 !== null);
+        const cards = [...records.values()].filter((r) => forClient(r, who) && r.last4 !== null);
         const ids = cards.map((c) => c.id).join(",");
         if (ids !== known) {
           scrub = cardScrubber(cards.flatMap((c) => {

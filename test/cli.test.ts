@@ -1,7 +1,7 @@
 import { after, before, mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createCipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, randomBytes, randomUUID, scryptSync } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -115,6 +115,7 @@ test("an address or an amount that is wrong is a flag to fix: exit 2, before any
     [["--reviewer", flipped], new RegExp(`^--reviewer ${flipped} fails its checksum, so a character may be mistyped\\. Check it against where you copied it; if every character is right, pass ${reviewer}\\.`)],
     [["--payee", "0xnot"], /^--payee must be an address/],
     [["--amount", "0.0000001"], /^--amount: Give the price in USDG with at most six decimals, such as "10" or "12\.5"\./],
+    [["--subagents"], /^--subagents goes with --parts or --parts-file: each subagent works one part\./],
     [["--deadline", "2026-01-01"], /^--deadline 2026-01-01 is 2026-01-01 23:59:59Z, which has passed\. A job is due between one hour and fourteen days from now\./],
   ];
   for (const [flags, said] of cases) {
@@ -335,6 +336,75 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(status.text(), /State +The report is delivered\./);
   assert.ok(status.text().includes(`Notice      ${notice}`), status.text());
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
+});
+
+test("hire job and hire run send --notify-email with the quote, and a seat takes none", async () => {
+  const key = generatePrivateKey();
+  const bodies: Record<string, unknown>[] = [];
+  const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.method === "POST" && new URL(request.url).pathname === "/v1/quotes") bodies.push((await request.clone().json()) as Record<string, unknown>);
+    return h.fetcher()(request);
+  }) as typeof globalThis.fetch;
+  const t = terminal(key, { fetch });
+  // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
+  assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", "--notify-email", "ana@example.com"]), EXIT.refused, t.text());
+  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]]);
+  assert.match(t.text(), /This desk sends no email updates\./);
+  const seat = terminal(key, { fetch });
+  assert.equal(await seat.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--yes", "--max", "5", "--notify-email", "ana@example.com"]), EXIT.usage);
+  assert.match(seat.text(), /--notify-email goes with hire job or hire run/);
+  assert.equal(bodies.length, 1, "the seat asked the desk nothing");
+});
+
+test("hire takes a model key from an environment variable or a file, never as a flag's value, and model-key replaces and removes it without printing it", async () => {
+  const key = generatePrivateKey();
+  await h.mint(privateKeyToAccount(key).address, 10_000_000n);
+  const modelKey = `sk-ant-api03-${randomBytes(48).toString("base64url")}`;
+  const next = `sk-ant-api03-${randomBytes(48).toString("base64url")}`;
+  const file = join(home, "anthropic-key");
+  writeFileSync(file, `${modelKey}\n`);
+  const run = (...flags: string[]) => ["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", ...flags];
+  const refused: [string[], Record<string, string>, RegExp][] = [
+    [run("--model-key-env", "ANTHROPIC_API_KEY"), {}, /The environment variable ANTHROPIC_API_KEY is not set/],
+    [run("--model-key-env", "ANTHROPIC_API_KEY", "--model-key-file", file), { ANTHROPIC_API_KEY: modelKey }, /Pass one of --model-key-env and --model-key-file\./],
+    [run("--model-key-file", join(home, "no-such-key")), {}, /no such file/],
+    [run("--model-key", modelKey), {}, /model-key/],
+    [run("--desk-key"), {}, /--desk-key goes with hire seat --renew/],
+    [["model-key", "replace", "--task", randomUUID()], {}, /Pass the new key with --key-env <NAME> or --key-file <path>\./],
+    [["model-key", "remove", "--seat", "first"], {}, /--seat is a seat's agent id/],
+  ];
+  for (const [argv, env, said] of refused) {
+    let asked = 0;
+    const t = terminal(key, { env, fetch: (async (...args: Parameters<typeof fetch>) => (asked++, h.fetcher()(...args))) as typeof fetch });
+    assert.equal(await t.run(argv), EXIT.usage, `${argv.join(" ")}: ${t.text()}`);
+    assert.match(t.text(), said);
+    assert.equal(asked, 0, "the desk is asked nothing");
+    assert.equal(t.text().includes(modelKey), false);
+  }
+
+  h.config.clientKeys = true;
+  try {
+    const t = terminal(key, { env: { ANTHROPIC_API_KEY: modelKey } });
+    assert.equal(await t.run(run("--model-key-env", "ANTHROPIC_API_KEY")), EXIT.ok, t.text());
+    assert.match(t.text(), /Model use is on your own key/);
+    const taskId = taskIn(t.text());
+    await until(() => h.store.tasks.get(taskId)!.state === "working", "the run to start");
+    const replace = terminal(key);
+    assert.equal(await replace.run(["model-key", "replace", "--task", taskId, "--key-file", file, "--yes"]), EXIT.ok, replace.text());
+    writeFileSync(file, next);
+    const again = terminal(key);
+    assert.equal(await again.run(["model-key", "replace", "--task", taskId, "--key-file", file, "--yes"]), EXIT.ok, again.text());
+    assert.match(again.text(), /The new key is stored and Anthropic accepted it\./);
+    const remove = terminal(key);
+    assert.equal(await remove.run(["model-key", "remove", "--task", taskId, "--yes"]), EXIT.ok, remove.text());
+    assert.match(remove.text(), /The key is deleted\./);
+    for (const said of [t, replace, again, remove]) for (const k of [modelKey, next]) assert.equal(said.text().includes(k), false);
+    await h.desk.fail(taskId, "Not needed for this test.");
+  } finally {
+    h.config.clientKeys = false;
+    rmSync(file, { force: true });
+  }
 });
 
 test("report shows a run's findings report with the desk's own check of it under the report, and what it left out in full, as text", async () => {

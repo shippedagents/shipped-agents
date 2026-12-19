@@ -137,6 +137,7 @@ transfer does, and the client is told the agent is waiting for funds
 | `asset_not_allowed`, `bad_amount` | An asset the desk does not pay on that chain, or an amount that is not a positive whole number of units |
 | `over_payment_cap`, `over_job_cap`, `over_day_cap` | Over the asset's caps |
 | `over_total_payment_cap`, `over_total_job_cap`, `over_total_day_cap` | Over the dollar total across stablecoins and chains |
+| `over_part_share` | Over what is left of a part's share of the job's cap, on a hire worked by subagents |
 | `over_seat_allowance` | Over what is left of a seat's spending allowance this month |
 | `over_card_cap`, `over_card_job_cap`, `over_card_day_cap`, `over_card_desk_cap` | Over a card limit |
 

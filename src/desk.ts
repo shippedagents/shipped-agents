@@ -6,10 +6,11 @@ import { balancesOf } from "./balances.ts";
 import { byLoad, CONCEDE_GAS, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { taskModelNanos, type Config } from "./config.ts";
+import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
+import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
@@ -19,7 +20,9 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
+import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, freshNonce, type Engagement, type EngagementMessage } from "./registry.ts";
@@ -28,6 +31,8 @@ import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, t
 import { bundleLimit, bundleRequest, bundleSeat, openBundles, type BundleRow } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
+import { sizeHire, type Sized } from "./subagents/sized.ts";
+import { firstStart } from "./subagents/table.ts";
 import { PUBLIC_TITLES, type TeamTerms } from "./terms-shape.ts";
 import { HIRE_POOL_GAS, type BondPool, type Room } from "./pool/pool.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
@@ -40,14 +45,26 @@ import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
 
+/**
+ * Why a renewal that leaves modelKey out is not quoted without the holder's read proof, on a desk that takes clients'
+ * keys. Every seat gets it, so it says nothing of which seats run on a key of their own.
+ */
+export const RENEWAL_PROOF = "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers. Ask again with the proof, or send modelKey: a key to renew on it, or null to renew on the desk's key. Nothing was quoted.";
+/** Why a public hire takes no model key of its client's: its terms, which anyone reads, would say it runs on one. */
+export const PUBLIC_DESK_MODEL = "A public hire runs on the desk's model. To use your own Anthropic API key, ask again with visibility parties, or leave visibility out: the brief and the report are then for the hire's parties alone. Nothing was quoted.";
 /** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
 
 /** Why a team seat's renewal is not quoted to a client that cannot check it: `outdated` says which those are. */
+/** Why a renewal that keeps the seat's own key is not quoted to a client that cannot check it: the 0.1.0 packages. */
+export const KEY_OUTDATED = "This seat runs on your own model key, and version 0.1.0 of the Shipped Agents packages on npm cannot check a renewal that keeps it. Update yours and ask again, or renew on the desk's key with modelKey set to null. Nothing was signed.";
 export const CLIENT_OUTDATED = "This seat was hired in a team, and version 0.1.0 of the Shipped Agents packages on npm cannot check its renewal. Update yours and ask again, or set the seat's caps yourself, with both caps.model and caps.spend in the request. Nothing was signed.";
 
 /** Whether x402 reports a settlement whose transaction was sent and has no receipt yet: it can still land. */
 export const pendingSettlement = (reason: string | undefined) => /^settlement_pending\b/.test(reason ?? "");
+
+/** How a quote was asked: with the seat holder's read proof, by a client that reads team terms, admitted already, and when. */
+type QuoteOptions = { holder?: boolean; readsTeams?: boolean; admitted?: boolean; at?: number };
 
 /** What a bundle's client signed: one signature over the team's engagement, or one over each seat's own. */
 export type Consent = Hex | Hex[];
@@ -74,6 +91,13 @@ const FUND_MARGIN = 120;
  * the agent keeps the job from its bond, so past this it is failed and refunded and the agent moves on to the job.
  */
 export const OPENING_HOLD = 600;
+
+/** What a quote on the client's own key says, beside its terms, so nobody signs it thinking the desk pays the model. */
+export const OWN_KEY = "Model use is on your own key: the agent's model calls go to Anthropic on the key you sent, and Anthropic bills them to your account.";
+export const OWN_KEY_SEAT = `${OWN_KEY} Your renewals bill no model use. The seat's model cap still holds, as a limit on that use.`;
+export const OWN_KEY_TASK = `${OWN_KEY} The price is the same as on the desk's key.`;
+/** The same on a desk that caps a task's model use. The cap's figure stays the desk's, as everywhere a client reads. */
+export const OWN_KEY_CAPPED = `${OWN_KEY_TASK} The desk limits the model use of each hire, on your key as on its own.`;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
 /**
  * How long a pass waits for the engagements and jobs it opens or ends. A transaction can wait minutes for its receipt,
@@ -110,9 +134,10 @@ const paymentKeyOf = (payload: unknown) => {
 
 /**
  * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
- * nothing is charged for a brief the desk does not take.
+ * nothing is charged for a brief the desk does not take. A hire worked by subagents comes with all its `pieces`, which
+ * are read as one hire.
  */
-export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
+export type Screening = (terms: Terms, pieces?: readonly Terms[]) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
   config: Config;
@@ -149,9 +174,16 @@ export interface DeskDeps {
   bondPool?: Pick<BondPool, "room" | "networkFee" | "promised" | "fuel" | "bonding"> | null;
   /** Reads for the agents' balances quotes count on, which no single endpoint can hold up (`quickReads`). */
   quick?: PublicClient;
+  /** Clients' own model keys, sealed (src/modelkeys.ts), and the check Anthropic answers on one. */
+  modelKeys?: { keys: ModelKeys; check: KeyCheck };
+  /** Email updates a client asks for on a job or a run (src/notices.ts). Without it, a quote that asks is refused. */
+  notices?: Pick<Notices, "check" | "ask"> | null;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, bondPool = null, quick = chains.reads, skillsPrompt }: DeskDeps) {
+/** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
+const KEY_FRESH = 600;
+
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -214,12 +246,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * Screens what the agent will work from. A hire in parts is screened as the brief the agent reads, in pieces no longer
    * than the screen reads at once: the hire's brief with as many whole parts as fit, then the rest, so every part's own
-   * brief is reviewed before anything is recorded or charged.
+   * brief is reviewed before anything is recorded or charged. One worked by subagents is screened once, whole.
    */
   async function screened(terms: Terms) {
     if (!screen) return;
-    for (const piece of screenPieces(terms)) {
-      const verdict = await screen(piece);
+    const pieces = screenPieces(terms);
+    for (const piece of terms.subagents ? pieces.slice(0, 1) : pieces) {
+      const verdict = await (terms.subagents ? screen(piece, pieces) : screen(piece));
       if (verdict.decision === "take") continue;
       const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
       const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
@@ -313,14 +346,42 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * proof of the wallet that holds the seat: the caps say what that client budgets, and the answer holds the private
    * part for whoever asked.
    */
-  function quote(input: unknown, caller: string, { holder = false, readsTeams = true, admitted = false, at = now() }: { holder?: boolean; readsTeams?: boolean; admitted?: boolean; at?: number } = {}): Quote {
+  async function quote(input: unknown, caller: string, options: QuoteOptions = {}): Promise<Quote> {
+    const request = parseQuote(input);
+    // A renewal that leaves modelKey out keeps a seat on its holder's own key, which only the holder may learn of. So on
+    // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
+    if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
+    refuseQuote(request, caller, options);
+    const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
+    const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
+    if (email === null) return q;
+    // Kept apart from the quote, never in its terms: the quote stands only once the address is kept.
+    try {
+      notices!.ask(q.terms.quoteId, request.client, email, q.terms.validUntil);
+    } catch (error) {
+      store.quotes.drop(q.terms.quoteId);
+      throw error;
+    }
+    return { ...q, notices: [...(q.notices ?? []), NOTICE_ASKED] };
+  }
+
+  function noticeAddress(address: string, wallet: string): string {
+    if (!notices) throw new DeskError(400, "bad_request", NOTICES_OFF);
+    return notices.check(address, wallet);
+  }
+
+  function parseQuote(input: unknown): QuoteRequest {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
       const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
       throw new DeskError(400, caps ? "bad_caps" : mandate ? "bad_mandate" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     }
-    const request = parsed.data;
+    return parsed.data;
+  }
+
+  /** What refuses a quote before anything is looked up for it, the client's key included. */
+  function refuseQuote(request: QuoteRequest, caller: string, { admitted = false }: { admitted?: boolean }) {
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
     const renewing = request.product === "seat" && Boolean(request.agentId);
     if (!renewing) pause.refuse();
@@ -329,6 +390,76 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
     if (!renewing) invited(request.client);
     if (!admitted) admitQuote(request.client, caller);
+  }
+
+  /**
+   * The model a quote runs on when it is the client's own key, checked with Anthropic first: null for the desk's key.
+   * `key` is the key sent, or null when a renewal keeps the key its seat holds.
+   *
+   * A quote request names its client without a signature, so what Anthropic says of a key reaches only a signed holder,
+   * and so does whether a seat runs on its own: a renewal that leaves modelKey out keeps the seat's key only with the
+   * holder's read proof, and without it is quoted on the desk's, as for any seat. A key a request brings is checked
+   * within the key-check limits, and an unsigned request hears only that it was not taken.
+   */
+  async function clientModel(request: QuoteRequest, caller: string, holder: boolean, current = true): Promise<{ model: ClientModel; key: string | null } | null> {
+    const renewal = request.product === "seat" && request.agentId ? request.agentId : null;
+    const keeps = holder && renewal !== null && request.modelKey === undefined && latestTerms(renewal)?.model !== undefined;
+    if (typeof request.modelKey !== "string" && !keeps) return null;
+    // A hire's parts at once share the desk's one gate to the model, and their budgets are their shares of the price.
+    if (request.product === "job" && request.subagents) throw new DeskError(400, "subagents_unavailable", "A hire worked by subagents runs on the desk's model key. Leave modelKey out, or leave subagents out to have one agent work the parts in turn. Nothing was quoted.");
+    // Anyone reads a public hire's terms, so they would show that it runs on its client's key: it runs on the desk's.
+    if (visibilityOf(request) === "public") throw new DeskError(400, "model_key_public", PUBLIC_DESK_MODEL);
+    // A client that sends no X-Team-Terms is 0.1.0, which cannot check a quote that keeps the seat's key: it says so.
+    if (keeps && !current) throw new DeskError(409, "client_outdated", KEY_OUTDATED);
+    if (renewal !== null) renewable(renewal, request.client);
+    if (!config.clientKeys || !modelKeys) throw new DeskError(400, "model_keys_off", keeps ? `Seat ${renewal} runs on your own model key, and this desk no longer takes clients' keys. Renew with modelKey set to null to run the next month on the desk's key.` : "This desk does not take clients' own model keys now. Ask again without modelKey, or for a seat renewal with modelKey set to null: the hire runs on the desk's key.");
+    const model: ClientModel = { provider: MODEL_PROVIDER, key: "client", name: config.model.name };
+    const key = typeof request.modelKey === "string" ? request.modelKey : modelKeys.keys.reveal({ kind: "seat", id: renewal! });
+    if (key === null) throw new DeskError(409, "model_key_missing", `Seat ${renewal} runs on your own model key, and it holds none now. Send a key in modelKey, or set modelKey to null to renew on the desk's key.`);
+    const problem = keyProblem(key);
+    if (problem) throw new DeskError(400, "model_key_refused", `${problem} Nothing was quoted.`);
+    takeKeyCheck(limits, config.limits, holder ? { wallet: request.client } : { address: caller }, "Nothing was quoted.");
+    const verdict = await modelKeys.check(key, config.model.name);
+    if (!verdict.ok) throw keyRefusal(verdict, holder, "Nothing was quoted.");
+    if (keeps) modelKeys.keys.checked({ kind: "seat", id: renewal! });
+    return { model, key: keeps ? null : key };
+  }
+
+  /** Anthropic's verdict on a key, said in full to a signed holder and as no more than not taken to anyone else. */
+  function keyRefusal(verdict: Exclude<KeyVerdict, { ok: true }>, signed: boolean, after: string) {
+    const status = verdict.code === "model_key_unchecked" ? 503 : 400;
+    if (signed) return new DeskError(status, verdict.code, `${verdict.detail} ${after}`, verdict.retryAfter);
+    return verdict.code === "model_key_unchecked"
+      ? new DeskError(503, verdict.code, `The desk could not check this model key just now. ${after} Try again in a minute.`, verdict.retryAfter ?? 60)
+      : new DeskError(400, verdict.code, `The desk did not take this model key. ${after} Check the key in the Claude Console: it must be an active API key whose organization has credit and can use ${config.model.name}.`);
+  }
+
+  /** A hire quoted on the client's key is taken only while the desk holds that key: a restore leaves it behind. */
+  function keyHeld(row: QuoteRow) {
+    const terms = termsOfRow(row);
+    if (!terms.model || terms.renews || modelKeys?.keys.info({ kind: "quote", id: row.id })) return;
+    throw new DeskError(409, "model_key_missing", "The desk no longer holds the model key this quote was asked with. Nothing was charged. Ask for a new quote with modelKey.");
+  }
+
+  /**
+   * At a renewal's payment, signed by the seat's holder: the seat's own key, which the quote kept, is checked again when
+   * Anthropic last took it a while ago, and what Anthropic says is told in full.
+   */
+  async function keptKeyPayable(row: QuoteRow) {
+    const terms = termsOfRow(row);
+    if (!terms.renews || !terms.model || !modelKeys || modelKeys.keys.info({ kind: "quote", id: row.id })) return;
+    if (!config.clientKeys) throw new DeskError(400, "model_keys_off", `Seat ${row.agent_id} runs on your own model key, and this desk no longer takes clients' keys. Nothing was charged. Ask for a renewal quote with modelKey set to null to run the next month on the desk's key.`);
+    const scope = { kind: "seat" as const, id: row.agent_id };
+    const key = modelKeys.keys.reveal(scope);
+    if (key === null) throw new DeskError(409, "model_key_missing", `Seat ${row.agent_id} runs on your own model key, and it holds none now. Nothing was charged. Store a key for the seat, or ask for a renewal quote with modelKey set to null.`);
+    if (now() - (modelKeys.keys.info(scope)?.checkedAt ?? 0) < KEY_FRESH) return;
+    takeKeyCheck(limits, config.limits, { wallet: row.client }, "Nothing was charged.");
+    const verdict = await modelKeys.check(key, config.model.name);
+    if (!verdict.ok) throw keyRefusal(verdict, true, "Nothing was charged.");
+    modelKeys.keys.checked(scope);
+  }
+
+  function quoteChecked(request: QuoteRequest, caller: string, { holder = false, readsTeams = true, at = now() }: QuoteOptions, own: { model: ClientModel; key: string | null } | null): Quote {
     store.quotes.expire();
     const pins: CatalogPin[] = [];
     if (request.product !== "run" && request.skills.length > 0) {
@@ -343,19 +474,30 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     try {
       const agent = agentFor(request, caller);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
-      const own = seat ? seatFigure(agent.row.agent_id) : null;
+      const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config)) } : {}) });
-      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
-      // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
-      // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
-      if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
-      const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, q.terms.review!, request.client) : [];
-      if (hire.length) return { ...q, notices: hire };
-      return q;
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config)) } : {}) });
+      const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
+      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
+      // The key is sealed under the quote, never with it: the seat takes it when its month is recorded, a job or a run
+      // reads it from here, and it is shredded once the hire can make no more model calls.
+      if (own?.key) {
+        try {
+          modelKeys!.keys.put({ kind: "quote", id: q.terms.quoteId }, own.key);
+        } catch (error) {
+          store.quotes.drop(q.terms.quoteId);
+          throw error;
+        }
+      }
+      const notices = [
+        ...(seat && !holder ? [RENEWAL_CAPS] : []),
+        ...(own ? [request.product === "seat" ? OWN_KEY_SEAT : config.taskCostNanos === null ? OWN_KEY_TASK : OWN_KEY_CAPPED] : []),
+        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, q.terms.review!, request.client, request.subagents ? request.parts!.length : 0) : []),
+      ];
+      return notices.length ? { ...q, notices } : q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
       throw error;
@@ -379,12 +521,27 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * A job or a run whose first request, with its brief and the skills it loads, needs more than its model budget holds
    * to work one request and deliver after it is not quoted. The client is told what to change, never the budget.
    */
-  function refuseOversized(terms: Terms) {
+  function refuseOversized(terms: Terms, sized: Sized | null) {
     const budget = taskModelNanos(config, terms);
     if (budget === null || !skillsPrompt || !modelPrice(config.model.name)) return;
     const model = modelSettings(config.env);
+    if (sized) {
+      // Each part is a run of its own, held to its own share of the price.
+      const output = Math.min(128_000, sized.outputTokens, sized.taskOutputTokens);
+      const prompt = skillsPrompt(terms);
+      for (const [i, room] of sized.budgets.entries()) {
+        const input = quotedInput(partTerms(terms, i + 1), prompt, { model: config.model.name, effort: config.model.effort, maxTokens: output, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
+        const least = leastBudget(config.model.name, output, input);
+        if (room >= least) continue;
+        // What one hire may use in all is shared out over its parts, so a share that would hold it alone can still fall short.
+        if (jobModelBudget(config, BigInt(terms.parts![i]!.amount))! >= least) throw new DeskError(400, "brief_over_price", `This hire's ${terms.parts!.length} parts together need more model use than this desk gives one hire, which leaves part ${i + 1} too little for its brief and the skills it names. Shorten the briefs, name fewer skills, or split the work into fewer parts. Nothing was quoted.`);
+        throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
+      }
+      return;
+    }
     const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
+    if (terms.model) throw new DeskError(400, "brief_over_price", terms.product === "job" ? "This job's brief and the skills it names are more than this desk lets one hire use on your own model key. Shorten the brief or name fewer skills. Nothing was quoted." : "This run's brief is more than this desk lets one hire use on your own model key. Shorten the brief. Nothing was quoted.");
     if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");
     throw new DeskError(400, "brief_over_price", "This run's brief is more than the run price covers. Shorten the brief. Nothing was quoted.");
   }
@@ -534,9 +691,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function owed(agentId: string) {
-    return store.tasks.forAgent(agentId)
-      .filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t))
-      .map((t) => ({ bond: own(BigInt(termsOf(t).review!.workerBond)), gas: JOB_GAS }));
+    return fundedUnbonded(store, books, agentId).map((t) => ({ bond: own(BigInt(termsOf(t).review!.workerBond)), gas: JOB_GAS }));
   }
 
   /**
@@ -587,9 +742,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     let total = 0;
     for (const t of store.tasks.forAgent(agentId)) {
       if (!holds(t)) continue;
-      const started = (firstTurn.get(t.id) as { at: number | null }).at ?? at;
-      const deadline = termsOf(t).deadline;
-      const end = Math.min(started + run.maxSeconds, deadline ? deadline - run.margin : Infinity);
+      const terms = termsOf(t);
+      const started = (terms.subagents ? firstStart(store.db, t.id) : (firstTurn.get(t.id) as { at: number | null }).at) ?? at;
+      const deadline = terms.deadline;
+      // A hire worked by subagents takes as many rounds of runs as its parts need of the desk's turns.
+      const rounds = terms.subagents ? Math.ceil(terms.parts!.length / (JSON.parse(store.quotes.get(t.quote_id)!.sized!) as Sized).atOnce) : 1;
+      const end = Math.min(started + run.maxSeconds * rounds, deadline ? deadline - run.margin : Infinity);
       total += Math.max(0, end - at);
     }
     return total;
@@ -612,18 +770,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The bond a job's agent posts, as its ledger authorizes it. */
   const bondAuth = (agentId: string, bond: bigint, task?: Pick<TaskRow, "id" | "client">) => ({ kind: "bond" as const, agentId, scope: task ? `task:${task.id}` : "quote", client: task ? getAddress(task.client) : null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
 
-  /** Whether the agent's bond is in the task's job, as its ledger records it. */
-  const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
-
   /**
    * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
    * agent's day of bonds from its accept, so two accepts cannot share one day's room.
    */
   const promised = (agentId: string) =>
-    store.tasks
-      .forAgent(agentId)
+    promisedJobs(store, books, agentId)
       // An accept the bond pool no longer holds a bond for, because nobody funded it, takes no room in the agent's day.
-      .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && (bondPool?.promised(t) ?? true) && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
+      .filter((t) => bondPool?.promised(t) ?? true)
       .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
@@ -664,17 +818,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
 
   /**
-   * How many agents can take a job hire of `price` now: each free for a job, its bond within its rolling day of bonds
+   * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds
    * and its wallet holding the bond and the gas, as a quote checks the one it picks. `of` is how many agents take jobs.
    */
-  function capacity(price: bigint, bond = leastBond(price)) {
+  function capacity(price: bigint = leastJob, bond = leastBond(price)) {
     const all = jobAgents();
     const ready = all.filter((row) => jobBlocked(row, price, bond) === undefined);
     return { agents: ready.length, of: all.length, ids: ready.map((row) => row.agent_id) };
   }
 
   /** What a job quote on a desk that takes hires says before signing: the bond, and how many agents can take it now. */
-  function hireNotices(price: bigint, agentId: string, review: NonNullable<Terms["review"]>, client: string): string[] {
+  function hireNotices(price: bigint, agentId: string, review: NonNullable<Terms["review"]>, client: string, subagents: number): string[] {
     const bond = BigInt(review.workerBond);
     if (!config.hire && bond > 0n) return [];
     const council = review.reviewer === "council";
@@ -689,7 +843,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         : `This hire carries no bond. ${council ? `If the council rejects the work or rules that it cannot be judged, your payment comes back to you, less its ${usdg(fee)} fee.` : "If your reviewer rejects the work, your whole payment comes back to you."} ${unbonded(client, price)}`,
       ...(bondPool && bond > 0n ? ["Shipped holds the bond for 15 minutes after you accept. Fund the job in that time: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you."] : []),
       ...(bondPool ? [fees === null ? "The price includes the hire's network fees." : `The price includes the hire's network fees, at most ${usdg(fees)} at today's gas price.`] : []),
-      ...(config.hire ? [`${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`] : []),
+      ...(config.hire
+        ? [
+            subagents
+              ? `${able} take a hire of ${usdg(price)} now. This quote is for agent ${agentId}. It answers for the whole hire, and each of the ${subagents} parts is worked by a subagent it certifies. The desk works up to ${plural(config.hire.subagents!.atOnce, "part")} at once, every hire's together, and the rest wait their turn.`
+              : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+          ]
+        : []),
+      ...(subagents ? ["If a part cannot be delivered after a second try, the report says which and why, and your reviewer rules on the hire as it stands. If no part can be, the agent gives the job up and you get everything back."] : []),
     ];
   }
 
@@ -720,7 +881,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
-  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
+  const fundedWaiting = (agentId: string) => fundedUnbonded(store, books, agentId).length > 0;
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts
@@ -731,6 +892,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (prior) return prior;
     const agent = usable(row.agent_id);
     const terms = termsOfRow(row);
+    keyHeld(row);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
     const [held, wallet] = await Promise.all([balances(agent.account.address, own(bond)), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
@@ -808,6 +970,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const stale = renewalFits(row);
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
+    keyHeld(row);
+    await keptKeyPayable(row);
     // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
     const unsent = row.product === "seat" ? unstaged(row.id) : [];
     if (unsent.length) {
@@ -884,14 +1048,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * payment of exactly their total, and one engagement for the client to sign for all of them. At most as many seats as
    * the desk has free, and at most BUNDLE_MAX.
    */
-  function quoteBundle(input: unknown, caller: string) {
-    const { request, seats, free } = bundleAsked(input);
+  async function quoteBundle(input: unknown, caller: string) {
+    const { request, seats } = bundleAsked(input);
     admitQuote(request.client, caller);
-    const seat = { request };
+    refuseQuote(request, caller, { admitted: true });
+    // The key is checked once for the bundle, and each seat seals its own copy. The free agents are read after it.
+    const own = await clientModel(request, caller, false);
+    const { free } = bundleAsked(input);
     const quotes: Quote[] = [];
     try {
       const at = now();
-      for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true, at }));
+      for (const row of free.slice(0, seats)) quotes.push(quoteChecked(parseQuote({ ...request, agent: row.agent_id }), caller, { at }, own));
     } catch (error) {
       // A seat that cannot be quoted leaves none of the bundle's quotes open behind it.
       for (const q of quotes) store.quotes.drop(q.terms.quoteId);
@@ -900,7 +1067,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const { terms, document, termsHash } = teamDocument(quotes, id);
     const message: EngagementMessage = { ...quotes[0]!.message, termsHash, nonce: freshNonce(), deadline: BigInt(terms.validUntil) };
-    const bundle = bundles.add({ id, client: seat.request.client.toLowerCase(), quotes: JSON.stringify(terms.seats.map((s) => s.quoteId)), total: terms.total, expires_at: terms.validUntil, terms: document, terms_hash: termsHash, message: messageToJson(message) });
+    const bundle = bundles.add({ id, client: request.client.toLowerCase(), quotes: JSON.stringify(terms.seats.map((s) => s.quoteId)), total: terms.total, expires_at: terms.validUntil, terms: document, terms_hash: termsHash, message: messageToJson(message) });
     return { bundle, quotes, team: teamOf(bundle)! };
   }
 

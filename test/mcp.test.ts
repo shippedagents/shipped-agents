@@ -12,7 +12,7 @@ import { createClient } from "../src/client.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { DeskError, type Desk } from "../src/desk.ts";
 import { deskHiring, quoteView, remoteHiring, type Hiring } from "../src/hiring.ts";
-import { createMcpServer, mountMcp, MCP_VERSION, type McpOptions, type Verify } from "../src/mcp.ts";
+import { createMcpServer, mountMcp, MCP_VERSION, NO_KEYS, type McpOptions, type Verify } from "../src/mcp.ts";
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
 import { fakeDesk, recording } from "./fake-desk.ts";
@@ -47,7 +47,7 @@ function stubDesk(): Hiring {
     quotes: { get: (id: string) => (quotes.has(id) ? ({ terms: quotes.get(id)!.document } as QuoteRow) : undefined) },
     tasks: { get: (id: string) => tasks.get(id) },
   } as unknown as Pick<Store, "quotes" | "tasks">;
-  return { ...deskHiring({ config, store, desk }), quote: async (input) => quoteView(desk.quote(input), config) };
+  return { ...deskHiring({ config, store, desk }), quote: async (input) => quoteView(await desk.quote(input), config) };
 }
 
 async function connected(options: Partial<McpOptions> = {}) {
@@ -111,6 +111,23 @@ test("a run quote points at the x402 route", async () => {
   const quote = body(await call(await connected(), "quote", { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." }));
   assert.equal(quote.terms.payment, "x402");
   assert.equal(quote.next.pay, `https://desk.shippedagents.com/v1/quotes/${quote.quoteId}/pay`);
+});
+
+test("no tool takes a model key: a hiring tool refuses one with where to send it, and quotes nothing", async () => {
+  const mcp = await connected();
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  for (const args of [{ ...job, modelKey: key }, { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs.", modelKey: key }]) {
+    const refused = await call(mcp, "quote", args);
+    assert.equal(refused.isError, true);
+    assert.equal(text(refused), `model_key_refused: ${NO_KEYS}`);
+    assert.equal(text(refused).includes(key), false);
+  }
+  const { tools } = await mcp.listTools();
+  const quote = tools.find((t) => t.name === "quote")!;
+  assert.match(JSON.stringify(quote.inputSchema), /Never a key here\. On a seat renewal, null runs the next month on the desk's key/);
+  const renewal = await call(mcp, "quote", { product: "seat", client, brief: "Answer our partner inbox and keep notes.", agentId: "12", modelKey: null });
+  assert.doesNotMatch(text(renewal), /model_key_refused/, "null is not a key: a renewal may ask for the desk's");
+  assert.equal(JSON.stringify(tools.find((t) => t.name === "task_status")!.inputSchema).includes("modelKey"), false);
 });
 
 test("desk refusals come back as tool errors, and internal errors say nothing", async () => {
@@ -221,6 +238,18 @@ function signingServer(limit: string) {
   const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit, jobs: () => ({ get: async () => ({ funded: false, escrow: "0", state: "awaiting_funds" }), check: async () => ({ ok: true, problems: [] }), fund: async (id: string) => ({ id, tx: { hash: `0x${"ab".repeat(32)}` }, amount: "10000000" }) }) as never });
   return { desk, signer, mcp: connected({ client: shipped, signing: { address: signer.address, limit: BigInt(limit) * 1_000_000n }, hiring: remoteHiring("https://desk.test", desk.fetch) }) };
 }
+
+test("the hiring tools for a job or a run take an address for email updates and send it with the quote; a seat's do not", async () => {
+  const { desk, mcp: pending } = signingServer("14");
+  const mcp = await pending;
+  const { tools } = await mcp.listTools();
+  for (const name of ["quote", "hire_job", "commission_run"]) assert.match((tools.find((t) => t.name === name)!.inputSchema.properties?.notifyEmail as { description?: string }).description ?? "", /one email when the hire is done/, name);
+  for (const name of ["take_seat", "take_seats"]) assert.equal(tools.find((t) => t.name === name)!.inputSchema.properties?.notifyEmail, undefined, name);
+  body(await call(mcp, "hire_job", { title: "Weekly gas report", brief: "A one-page report on median gas for the past week, with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: "council", notifyEmail: "ana@example.com" }));
+  body(await call(mcp, "commission_run", { docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck.", notifyEmail: "ana@example.com" }));
+  const asked = await Promise.all(desk.requests.filter((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/quotes").map(async (r) => (await r.clone().json()) as { product: string; notifyEmail?: string }));
+  assert.deepEqual(asked.map((q) => [q.product, q.notifyEmail]), [["job", "ana@example.com"], ["run", "ana@example.com"]]);
+});
 
 test("with a key and a limit it hires and pays, and every signing tool names the wallet and what is left of the limit", async () => {
   const { signer, mcp: pending } = signingServer("14");

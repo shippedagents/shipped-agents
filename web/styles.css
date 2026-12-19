@@ -197,6 +197,7 @@ dialog::backdrop { background: var(--veil); }
 /* A long unbroken value in running text (an address, a hash, an id) wraps instead of pushing the page past the screen:
    engines differ on where a URL or a UUID may break. */
 p, li, dd, dt, td, th, figcaption, blockquote { overflow-wrap: break-word; }
+.wraps > li { overflow-wrap: anywhere; }
 .split { display: grid; gap: 32px; align-items: start; }
 @media (min-width: 960px) { .split { grid-template-columns: minmax(0, 1fr) 400px; gap: 48px; } .split .aside { position: sticky; top: 96px; } }
 .section { margin-top: 48px; }
@@ -487,9 +488,17 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .deliverable-head h1 { font-size: clamp(34px, 5vw, 52px); line-height: 1.04; overflow-wrap: anywhere; }
 .summary { font-size: 17px; color: var(--ink-2); }
 .verdict-jump { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; font-size: 14px; }
+.verdict-jump a { display: inline-flex; align-items: center; min-height: 44px; }
 @media (min-width: 1000px) { .verdict-jump { display: none; } }
 
 /* Prose: a rendered deliverable or note, as the app's reading text. */
+.part-head { display: grid; gap: 4px; padding: 14px 16px; background: var(--paper-2); border: 1px solid var(--line-strong); border-radius: var(--r); }
+.part-head .part-no { font: 500 10.5px/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-2); }
+.part-head h2 { font-size: 22px; line-height: 1.2; overflow-wrap: anywhere; }
+.part-head .part-state { font-size: 13.5px; color: var(--ink-2); }
+.hire-part > * + * { margin-top: 16px; }
+.part-text { padding-left: 16px; border-left: 1px solid var(--line-strong); }
+.part-text > * + * { margin-top: 1em; }
 .prose { font-size: 15.5px; line-height: 1.7; max-width: 720px; overflow-wrap: anywhere; }
 .prose > * + * { margin-top: 1em; }
 .prose h1, .prose h2 { font-size: 30px; line-height: 1.15; letter-spacing: -0.02em; margin-top: 1.6em; }
@@ -525,6 +534,13 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .fold > summary { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .fold > summary::after { content: "+"; font: 400 18px/1 var(--mono); color: var(--ink-2); }
 .fold[open] > summary::after { content: "−"; }
+.parts-bar { display: block; width: 100%; max-width: 480px; height: 8px; appearance: none; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--paper-2); overflow: hidden; }
+.parts-bar::-webkit-progress-bar { background: var(--paper-2); }
+.parts-bar::-webkit-progress-value { background: var(--ink); }
+.parts-bar::-moz-progress-bar { background: var(--ink); }
+.part-state { display: block; font-size: 13px; color: var(--ink-2); }
+.part-state[data-state="working"], .part-state[data-state="delivered"] { color: var(--ink); }
+.fleet { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; }
 #fleet-head { min-width: 0; overflow-wrap: anywhere; }
 .fleet { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .fleet-seat { padding: 18px 20px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); }

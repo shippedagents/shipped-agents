@@ -30,6 +30,8 @@ export interface SeatView {
   /** The caps the month runs under before top-ups, and the wallet's across its seats, in USDG units. */
   caps?: { model: string; spend: string; allSeats: string | null } | null;
   credit: string;
+  /** Present while this month or one paid ahead runs on the client's own Anthropic API key. Never the key. */
+  modelKey?: { month: "own" | "desk"; storedAt: number | null; checkedAt: number | null };
   notices: { at: number; text: string }[];
   next: string | null;
 }

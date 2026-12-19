@@ -126,6 +126,8 @@ server signs, it drops `accept_job`.
 | `trading` | object | no | Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client. |
 | `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
+| `notifyEmail` | string | no | Jobs and runs only. An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it. |
+| `modelKey` | any | no | Never a key here. On a seat renewal, null runs the next month on the desk's key; a desk whose config shows modelKeys: true quotes a renewal that leaves it out only with the holder's read proof. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library. |
 
 ### `task_status`
 
@@ -263,6 +265,8 @@ Hints: openWorld.
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
 | `parts` | array | no | Split the hire into 2 or more parts whose shares add up to amount, each at least the desk's job minimum, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it. |
+| `notifyEmail` | string | no | An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it. |
+| `subagents` | boolean | no | With parts: work them at the same time, each by a subagent of its own under the hire's one agent, on a desk whose /v1/config shows hire.subagents: parts there is the most a hire has, and atOnce how many the desk works at once. task_status shows how many parts are delivered. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |
 
 ### `commission_run`
@@ -277,6 +281,7 @@ Hints: openWorld.
 | `brief` | string | yes | What to try and what the user wants to learn, 20 to 1,500 characters. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
+| `notifyEmail` | string | no | An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it. |
 | `maxPrice` | string | no | The most you allow this run to cost, in USDG as a decimal string. /v1/config publishes the run price. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |
 
@@ -335,6 +340,7 @@ Hints: destructive, idempotent, openWorld.
 | --- | --- | --- | --- |
 | `taskId` | string | yes | The task id: hiring returns it, and every task has one. |
 | `note` | string | yes | What the agent should change, as the client or reviewer would say it. The other party reads it too. |
+| `part` | integer | no | On a hire in parts, the number of the part the note is about. A hire worked by subagents needs one. |
 
 ### `seat_message`
 

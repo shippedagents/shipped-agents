@@ -146,7 +146,8 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
 
   /** What the agent's runs cost and what it paid, from `from` up to but not including `to`. */
   function meter(agentId: string, from: number, to: number, mode: "invoice" | "limits" | "queue" = "invoice"): Metered {
-    const u = runs.usageBetween(agentId, from, to);
+    // An invoice bills the desk's key alone; caps count the client's own key too, as a limit on that use.
+    const u = runs.usageBetween(agentId, from, to, mode === "invoice" ? "billed" : "all");
     // Intake can queue behind a live turn. Settled costs, failed turns and orphaned holds still count.
     const queuedBehind = mode === "queue" ? [...reserved].find(([, run]) => run.agentId === agentId)?.[0] : undefined;
     const cost = mode !== "invoice" && settings.modelReserve ? (BigInt(runs.consumedBetween(agentId, from, to, queuedBehind)) + 999n) / 1000n : micro(u.costNanos);
@@ -689,16 +690,26 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       return Number(run("update seat_topups set state = 'void' where id = ? and state = 'paying'", id).changes) === 1;
     },
 
-    /** Model cost and spend of one task, for the operator's accounts. */
+    /**
+     * Model use on the client's own key from `from` up to but not including `to`: its turns, and its cost at the
+     * model's list prices, in USDG units. Nobody bills it here; the client's provider does.
+     */
+    onClientKey(agentId: string, from: number, to: number) {
+      const u = runs.usageBetween(agentId, from, to, "client");
+      return { turns: u.turns, cost: micro(u.costNanos) };
+    },
+
+    /** Model cost on the desk's key, model use on the client's own, and spend of one task, for the operator's accounts. */
     task(task: TaskRow) {
-      const model = micro(runs.usageFor(task.id).costNanos);
+      const model = micro(runs.usageFor(task.id, "desk").costNanos);
+      const clientKey = micro(runs.usageFor(task.id, "client").costNanos);
       const spend: Record<string, string> = {};
       for (const p of books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment")) {
         if (p.status === "failed") continue;
         const key = `${p.mark ?? "unmarked"}:${p.chainId}:${getAddress(p.asset)}`;
         spend[key] = (BigInt(spend[key] ?? "0") + BigInt(p.amount)).toString();
       }
-      return { model: model.toString(), spend };
+      return { model: model.toString(), clientKey: clientKey.toString(), spend };
     },
   };
 }
@@ -710,7 +721,7 @@ type Statement = {
   client: string;
   asOf: number;
   markupBps: number;
-  months: { start: number; end: number; endedAt: number | null; model: { cost: string; charge: string; cap: string; percent: number; turns: number }; spend: { items: { label: string; symbol: string; amount: string; cost: string | null }[]; charge: string; cap: string; percent: number } }[];
+  months: { start: number; end: number; endedAt: number | null; model: { cost: string; charge: string; cap: string; percent: number; turns: number; ownKey?: { turns: number; cost: string } }; spend: { items: { label: string; symbol: string; amount: string; cost: string | null }[]; charge: string; cap: string; percent: number } }[];
   bills: { fee: string; usage: UsageBill | null; total: string }[];
   unbilled: { from: number; to: number; charge: string };
   credit: string;
@@ -782,6 +793,7 @@ export function statementPage(s: Statement, publicUrl: string): string {
       return `<h2>${escape(date(m.start))} to ${escape(date(m.endedAt ?? m.end))}</h2>
 <table><tbody>
 <tr><td>Model, ${plural(m.model.turns, "turn")}</td><td class="n">${escape(money(m.model.charge))} of ${escape(money(m.model.cap))}</td></tr>
+${m.model.ownKey ? `<tr><td>Model on your own key, ${plural(m.model.ownKey.turns, "turn")}, billed by Anthropic</td><td class="n">${escape(money(m.model.ownKey.cost))} at list prices, not billed here</td></tr>` : ""}
 ${spend}
 <tr><td>Spending</td><td class="n">${escape(money(m.spend.charge))} of ${escape(money(m.spend.cap))}</td></tr>
 </tbody></table>`;

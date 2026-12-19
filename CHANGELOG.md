@@ -8,6 +8,56 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Email updates on a job or a run, on a desk that sets `SA_CLIENT_NOTICES=1` and publishes `notices: true` at
+  `/v1/config`; off, none of it exists. A client leaves `notifyEmail` on the quote (the web app's hire page,
+  `--notify-email` on the CLI, the library, MCP or HTTP); once a job is funded or a run's payment settles, a link to
+  confirm the address goes there, and after it is used the address gets one email when the work is done, or when the
+  hire stops before delivering and the payment is coming back, and nothing else. The address is sealed apart from the
+  quote, never in the terms, the report, the evidence or any answer, and deleted once its email is sent or three days
+  after the hire ends, or up to 14 days when its email is due and waiting for room; a restore forgets every request
+  and keeps the stops made before the backup. Asking answers the same for every address.
+  Mail goes through the seat mail provider and domain, from a no-reply address, with a one-click stop link, on a daily
+  allowance of its own (`SA_CLIENT_NOTICES_PER_DAY`, 50), a quarter of it kept for the emails that say a hire is done,
+  and the domain's list of people never to mail. A wallet pays
+  for 10 hires with updates a day; an address gets 3 links to confirm and 20 updates a day. A provider's refusal is
+  never tried again, a 429 holds every send for as long as the provider asks, sends in one pass are spaced, and a
+  send that may have gone is tried again only where the provider drops repeats.
+- A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
+  many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
+  quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one
+  engagement, one payment, one bond, one agent and one ruling. A subagent has no wallet, is on no registry and is in no
+  count of the desk's agents: the desk makes it a key in the enclave for its part, the agent's wallet certifies the key,
+  the key signs what the part delivered and its work log, and the agent signs a list of every part. The client checks
+  all of it as `subagents`, against the parts in the signed terms, and as `part_logs`, against each part's own work log.
+  The logs are at `/v1/tasks/{taskId}/parts/{n}/transcript` (`client.partLog`) and together at
+  `/v1/tasks/{taskId}/parts/transcripts`, which the web app reads after the report; logs it cannot read in full are not
+  checked, and the report shows all the same. Each part starts with a header line naming its number and its subagent's
+  key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
+  text is made plain before it is signed: one kind of line break and space, tabs as spaces where blocks turn on them,
+  closed code blocks, every `<` outside code written `&lt;`, and no link definitions; titles in headers are made plain
+  too. The signed list names the way each part was made plain (`plain`), and clients hold each part to the way it names,
+  to no older way than its time asks for (when its work log ended, and never before the terms were quoted), and keep
+  every earlier way. A way a client does not know fails for a part older than the client's list of ways, and leaves a
+  newer part not checked, with a note to update the client. The signed list is `shipped-agents/subagents/v2`. The web app reads character references in a report's text as other Markdown readers do, but never into a
+  control, format, direction or separator character. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
+- A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
+  reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered
+  is given up. A revision note on such a hire starts with its part (`name_the_part`), and the others stand as they were
+  signed. After a restart, a part that delivered is not run again and one cut short goes on from its checkpoint. When no
+  model key of the desk's can be used, the hire waits whole and its parts lose neither a try nor the time they waited.
+- Step one of such a hire is `shipped-agents/delivery/v3`: every part with the client's title, whether it was delivered
+  and its section's size, in place of the outline, and the hash of the agent's signed list. Clients and verifiers before
+  this release do not read it. Shipped's council does not review these hires yet (`subagents_unavailable`).
+- Each part has its own model budget, its share of its own price, and its share of what one job may pay out
+  (`over_part_share`), and sees no other part's payments or cards. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and the
+  desk does not start when the least a part pays could not hold one request of work and two to deliver after it at
+  `SA_SUBAGENT_OUTPUT_TOKENS`. A hire keeps the model, the limits and the turns it was quoted with until it ends.
+- A hire worked by subagents is screened once, whole, and its client is charged a review for each piece of it.
+- On a desk with `SA_SUBAGENTS`, every request to the model waits until the minute has room for it under `SA_MODEL_RPM`,
+  `SA_MODEL_ITPM` and `SA_MODEL_OTPM`, hires and seats taking turns, and a refusal that names a wait holds them all back
+  that long. A request that delivers goes first, and after four of them in a row one that does not. A part of a
+  hire quoted before `SA_SUBAGENTS` was unset still waits there.
 - A team of up to 100 seats in one hire, with one signature and one payment. `POST /v1/bundles` takes 2 to 100 seats and
   answers with `team`: terms (`shipped-agents/team-terms/v1`) that name every seat by its agent, its price and the hash
   of its own terms, and one engagement over them to sign. `POST /v1/bundles/{id}/pay` takes `{ signature }`; a client
@@ -121,7 +171,7 @@ All notable changes to this project are recorded here. The format follows
   package it does not depend on, then installs each tarball in an empty project outside the repository and runs it
   there. The library ships declarations for its public surface only. `.github/workflows/publish.yml` publishes the
   tarballs it checked, with provenance, and lists both MCP servers in the MCP registry, when started by hand and
-  approved in the `npm` environment. None is published yet.
+  approved in the `npm` environment. Version 0.1.0 was published on 17 December 2026.
 - The web app's council choice, and the reviewer guide, say that each of the council's three members sends step one to
   its model's company, OpenAI, Anthropic or xAI, so step one can go to up to all three of them; that step one carries
   the report's headings and first stuck points; and that the opinions give a verdict and checks, never its words.
@@ -151,6 +201,25 @@ All notable changes to this project are recorded here. The format follows
   `model_keys_out` and holds work under way, report readings included, without failing it or counting the wait as its
   time. `ops model-key` shows the keys by position and tries one again; `ops resume` is refused until one works. The
   public `/ready` and the reports say nothing of it.
+- A hire can run on the client's own Anthropic API key, on a desk that sets `SA_CLIENT_MODEL_KEYS=1`. The client sends
+  `modelKey` with the quote (the web app's hire page, `--model-key-env` or `--model-key-file` on the CLI, or the
+  library); before it quotes, the desk checks it with Anthropic's models endpoint and a token count of a request in the
+  agents' shape, seals it apart from the quote, and uses it for the agent's model calls alone. Anthropic bills that use
+  to the client: a seat's renewals bill none, a job's or a run's price is unchanged, and a seat's model cap still
+  applies. The desk takes API keys only (`sk-ant-api` and `sk-ant-usr`) and refuses subscription sign-in tokens, session
+  keys and Admin keys. The client replaces or removes the key with a signed request (`model-key replace` and `model-key
+  remove`); removal stops the agent at its next model call, and a hire whose key Anthropic limits waits off its worker,
+  half an hour in all at most. An unsigned quote hears only that a key was not taken; the reason goes to signed
+  requests. Nothing public says that a hire ran on the client's key: a hire stopped for its key reads like any other
+  stopped hire, and its client reads why with a read proof (`modelKey.stopped`). Every key route checks the signature or
+  read proof first, and answers anyone else alike. Key checks have their own rate limits, by address for unsigned
+  requests (`keyIp`) and by wallet for signed ones (`keyClient`). A renewal that leaves `modelKey` out needs the
+  holder's read proof, the same refusal for every seat without it, and keeps the seat's key, checked again at payment.
+  A public hire runs on the desk's model, and a key sent with one is refused before it is checked
+  (`model_key_public`). A 0.1.0 client renewing a seat that keeps its key hears `client_outdated`. A job or a run on the client's key works within
+  `SA_TASK_MODEL_CAP`, whatever its price, and goes on while the desk's own keys are out of credit. No backup holds a
+  client's key, so after a restore its hire waits a day for a new one. The MCP servers and A2A take no key. Brief
+  screening, report reading and editing stay on the desk's key.
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for
@@ -399,6 +468,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The npm packages are at 0.2.0. Version 0.1.0 does not know `SA_ANTHROPIC_API_KEY_BACKUP`, so its `settings_measured`
+  check fails on a desk whose compose admits it. It also cannot read a hire worked by subagents
+  (`shipped-agents/delivery/v3`), and reads a team's engagement as its first seat's alone, so it cannot check a team
+  seat's report or renewal. 0.2.0 checks a desk before and after that change. Update the packages before checking
+  such a desk.
+- A pool agent keeps back from board work only the bonds of the hires it accepted and has not bonded yet, funded or not,
+  as the desk counts them against its day of bonds, and a job's gas for each, or for one when there is none. This holds
+  for the board open to the pool and for automatic board work. It used to keep a whole day of bonds on the largest
+  hire the desk quotes, so an agent without a hire's bond could take no board job either. The desk still quotes an
+  agent a hire only once it holds that hire's bond.
+- `/ready` leaves the pool's funding out of its `attention` check while an agent can take a hire at the least job price,
+  as `/v1/capacity` counts them. The desk takes work then; the alert, `ops alerts` and the webhook still name the
+  wallets to fund. With no agent able to take a hire, the check fails as before.
 - Board commands now return the original `enrolled` timestamp instead of an estimated
   `eligibleAt`. The desk adds no waiting period after enrollment. The board decides
   whether to issue a ticket for each job before the worker can approve a bond.

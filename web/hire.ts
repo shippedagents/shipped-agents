@@ -159,9 +159,9 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   else if (units(amount) < min || units(amount) > max) errors.amount = `A job pays between ${usdg(min)} and ${usdg(max)} on this desk.`;
   else if (short) errors.amount = short;
   if (form.parts.length > 1) {
-    const most = config.hire?.partsPerAgent ?? 1;
+    const most = partsAllowed(form, config);
     if (!config.hire) errors.parts = "This desk does not split a hire into parts.";
-    else if (form.parts.length > most) errors.parts = `One agent works at most ${most} parts in a hire on this desk.`;
+    else if (form.parts.length > most) errors.parts = together(form, config) ? `A hire on this desk has at most ${most} parts.` : `${form.reviewer === "council" && config.hire.subagents ? "With Shipped's council as the reviewer, one agent works every part, and it" : "One agent"} works at most ${most} parts in a hire on this desk.`;
     let sum = 0n;
     for (const [i, part] of form.parts.entries()) {
       const share = part.amount.trim();
@@ -177,6 +177,11 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   }
   if (form.deadline === null) errors.deadline = "Pick when the work is due.";
   else if (form.deadline <= now + 60) errors.deadline = "Pick a time in the future.";
+  else if (form.parts.length > 1 && together(form, config)) {
+    const { atOnce } = config.hire!.subagents!;
+    const hours = Math.ceil(form.parts.length / atOnce);
+    if (hours > 1 && form.deadline < now + hours * 3_600) errors.deadline = `The desk works up to ${atOnce} parts at once. Give ${form.parts.length} parts at least ${hours} hours.`;
+  }
   // A desk offers Shipped's council only where it reads step one; elsewhere a link that names it gets the wallet field.
   const orCouncil = config.council ? ", or choose Shipped's council" : "";
   if (form.reviewer === "council" && !config.council) errors.reviewerWallet = "Shipped's council does not review jobs on this desk yet. Paste the address of a second wallet of yours.";
@@ -229,7 +234,14 @@ export function openFor(config: Pick<DeskConfig, "engagementRegistry" | "till" |
   return null;
 }
 
-export function jobRequest(form: JobForm, client: Address, skills: readonly string[] = []): Extract<QuoteInput, { product: "job" }> {
+/**
+ * Whether a split hire's parts are worked at the same time, each by its own subagent: wherever the desk offers it, except
+ * for a job Shipped's council reviews, which it does not do for these yet.
+ */
+export const together = (form: Pick<JobForm, "reviewer">, config: Pick<DeskConfig, "hire">) => Boolean(config.hire?.subagents) && form.reviewer !== "council";
+export const partsAllowed = (form: Pick<JobForm, "reviewer">, config: Pick<DeskConfig, "hire">) => (together(form, config) ? config.hire!.subagents!.parts : (config.hire?.partsPerAgent ?? 1));
+
+export function jobRequest(form: JobForm, client: Address, skills: readonly string[] = [], config: Pick<DeskConfig, "hire"> = {}): Extract<QuoteInput, { product: "job" }> {
   const council = form.reviewer === "council";
   return {
     product: "job",
@@ -241,7 +253,7 @@ export function jobRequest(form: JobForm, client: Address, skills: readonly stri
     reviewer: council ? "council" : getAddress(form.reviewerWallet.trim()),
     visibility: form.visibility,
     ...(skills.length ? { skills: [...skills] } : {}),
-    ...(form.parts.length > 1 ? { parts: form.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })) } : {}),
+    ...(form.parts.length > 1 ? { parts: form.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })), ...(together(form, config) ? { subagents: true as const } : {}) } : {}),
   };
 }
 
@@ -282,7 +294,7 @@ export function fieldOf(product: Product, code: string | null, detail: string): 
   if (code === "checks_job_only") return "checks";
   // A refused field reads "inputs.0.name: …": the list it is in names the field.
   const lead = detail.split(":")[0]?.trim().split(".")[0];
-  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
+  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks", "notifyEmail"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
 }
 
 /** What a browser keeps of a hire: the client's own saved progress, nothing secret. */

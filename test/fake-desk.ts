@@ -117,7 +117,9 @@ export function fakeDesk({ chainId = 4663, till = TILL, env = {} }: { chainId?: 
         // Every catalog skill this stand-in desk is asked for is listed at version 3.
         const pins = parsed.data.product === "run" ? [] : parsed.data.skills.map((id) => ({ id, version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }));
         for (const pin of pins) listed.add(pin.id);
-        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins });
+        // A model key sent is taken as the desk takes a checked one: the hire runs on it, and the terms say so.
+        const model = typeof parsed.data.modelKey === "string" ? { provider: "anthropic" as const, key: "client" as const, name: config.model.name } : null;
+        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins, model });
       } catch (error) {
         if (error instanceof QuoteError) return refuse(400, error.code, error.message);
         throw error;

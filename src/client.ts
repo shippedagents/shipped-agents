@@ -6,7 +6,7 @@ import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePayment
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./quote-request.ts";
-import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
+import { DELIVERY_FORMATS, DELIVERY_V1, DELIVERY_V3, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
@@ -19,15 +19,18 @@ import { seatTerms } from "./team.ts";
 import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
+import { verifyLines, type Line } from "./lines.ts";
+import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "./subagents/check.ts";
+import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
-import { endingLine } from "./client/endings.ts";
+import { endingLine, partsLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, partNamed, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage, taskMessage } from "./signing.ts";
 import { mandateLines, RESUME_TRADING, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
@@ -56,10 +59,25 @@ export interface Step {
   details: Record<string, unknown>;
 }
 
+/**
+ * A request as a hire keeps it, to save and resume: without the model key or the address for email updates, which
+ * go to the desk once, with the quote, and are never written to a saved hire.
+ */
+export const keyless = <T extends QuoteInput>(request: T): T => {
+  const { modelKey, notifyEmail, ...rest } = request as T & { notifyEmail?: string };
+  return typeof modelKey === "string" || notifyEmail !== undefined ? (rest as T) : request;
+};
+
+/** What a hire keeps of its request: the request without its model key, and that one was sent. */
+export const keptRequest = (request: QuoteInput): Pick<Hire, "request" | "ownKey"> => ({ request: keyless(request), ...(typeof request.modelKey === "string" ? { ownKey: true as const } : {}) });
+
 /** Where a hire is. Saved from progress events, it lets the same call pick up where it stopped. */
 export interface Hire {
   product: Product;
+  /** What was asked, without a model key. */
   request: QuoteInput;
+  /** The quote was asked with the client's own model key. The key itself is never kept. */
+  ownKey?: true;
   quote: QuoteView;
   signature: Hex | null;
   taskId: string | null;
@@ -162,6 +180,12 @@ export interface ClientOptions {
    */
   runCheck?: () => Promise<RunCheck>;
   now?: () => number;
+  /**
+   * Signs the read proofs this client sends, for seats and reports, in place of `wallet` and at the times `now` gives.
+   * The web app passes the wallet that keeps one proof per moment for a few minutes, shared with its reading client,
+   * so a read the hiring flow makes on a proof already given opens no wallet prompt. Same account as `wallet`.
+   */
+  reads?: { wallet: Wallet; now: () => number };
 }
 
 // Named rather than written in an import, so a bundle of the client leaves the run check out and takes it from
@@ -222,7 +246,7 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions">> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions" | "parts">> & { notice?: string | null }) => {
   // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
@@ -232,6 +256,7 @@ export const describeState = (task: Pick<TaskView, "state" | "error" | "product"
   if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment. The agent starts next.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
+  if (task.state === "working" && task.parts) return partsLine(task.parts);
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
 };
 
@@ -291,6 +316,7 @@ export function createClient(options: ClientOptions = {}) {
   const limit = options.limit === undefined ? null : units(options.limit, "limit");
   let spent = 0n;
   let signer: Promise<Signer> | null = null;
+  let readSigner: Promise<Signer> | null = null;
   let config: Promise<DeskConfig> | null = null;
   let reads: PublicClient | null = null;
 
@@ -301,6 +327,17 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     return signer;
+  };
+
+  /** The signer and time of a read proof: `reads` where given, the wallet otherwise. */
+  const reader = async (): Promise<{ s: Signer; at: number }> => {
+    if (!options.reads) return { s: await wallet(), at: now() };
+    if (!options.wallet) throw new ShippedError("no_wallet", "This needs a wallet to sign. Create the client with a wallet: a viem account or an EIP-1193 provider.");
+    readSigner ??= signerOf(options.reads.wallet).catch((error: unknown) => {
+      readSigner = null;
+      throw error;
+    });
+    return { s: await readSigner, at: options.reads.now() };
   };
 
   const chain = (): PublicClient => {
@@ -370,7 +407,7 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
-  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean) {
+  async function checked(request: QuoteInput, view: QuoteView, s: Signer, signed: boolean, keySent = false) {
     if (!/^0x[0-9a-fA-F]{64}$/.test(view.termsHash ?? "")) throw new CheckFailed("terms", "The quote carries no terms hash. Nothing was signed.");
     const f = await facts();
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
@@ -378,9 +415,14 @@ export function createClient(options: ClientOptions = {}) {
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
     // A renewal's caps are held to the ones this wallet signed for the month it renews.
     // A renewal that names both caps of its own is held to those alone.
+    // The month it renews also says whether the seat runs on the client's own key, which a renewal keeps unless asked. It
+    // is read when it can matter: for its caps, unless the request names both, or when the seat's own view, read with the
+    // proof the quote was asked with, says the seat runs on the client's key.
+    const renewing = request.product === "seat" && request.agentId !== undefined && !signed;
     const named = request.product === "seat" && request.caps?.model !== undefined && request.caps?.spend !== undefined;
-    const current = request.product === "seat" && request.agentId !== undefined && !signed && !named ? await signedCaps(request.agentId, view, s.address, f) : undefined;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current });
+    const onOwnKey = renewing && named && (await onRead(request.agentId!, (headers) => api.get<{ modelKey?: unknown }>(`/v1/seats/${agent(request.agentId!)}`, { headers }))).modelKey !== undefined;
+    const month = renewing && (!named || onOwnKey) ? await signedCaps(request.agentId!, view, s.address, f) : undefined;
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current: named ? undefined : month, keySent, ownKey: month?.ownKey === true });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -394,7 +436,7 @@ export function createClient(options: ClientOptions = {}) {
    * when it is recorded, and the month it renews ended within the grace the desk publishes, after which a seat takes
    * no renewal. An earlier month of the seat, whose caps may have been higher, is neither.
    */
-  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView> {
+  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView & { ownKey: boolean }> {
     const renews = view.terms.renews;
     if (!renews || !/^\d{1,20}$/.test(renews)) throw new CheckFailed("caps", "The renewal quote names no month it renews, so its caps cannot be checked against yours. Nothing was signed.");
     const registry = readRegistry(chain(), f.registry);
@@ -419,17 +461,17 @@ export function createClient(options: ClientOptions = {}) {
     if (own === null) throw other;
     const document = own === month.termsHash.toLowerCase() ? signed : await served(own);
     const published = { model: BigInt(f.config.seats.modelCap), spend: BigInt(f.config.seats.spendCap) };
-    const held = (caps: { model: string; spend: string } | null): SeatCapsView => {
+    const held = (caps: { model: string; spend: string } | null, ownKey = false): SeatCapsView & { ownKey: boolean } => {
       const cap = (kind: "model" | "spend") => (caps && BigInt(caps[kind]) < published[kind] ? BigInt(caps[kind]) : published[kind]).toString();
-      return { model: cap("model"), spend: cap("spend"), allSeats: null };
+      return { model: cap("model"), spend: cap("spend"), allSeats: null, ownKey };
     };
     const hash = (JSON.parse(document) as { private?: unknown }).private;
     if (typeof hash !== "string") return held(null);
     const period = (await seatGet<{ periods: { taskId: string; engagementId: string | null }[] }>(agentId, "")).periods.find((p) => p.engagementId === renews);
     if (!period) throw new CheckFailed("caps", `The seat lists no month for engagement ${renews}, the one the renewal quote renews. Nothing was signed.`);
-    const part = await api.get<{ caps?: { model: string; spend: string } }>(`/v1/terms/${own}/private`, { headers: await readHeaders(period.taskId) });
+    const part = await api.get<{ caps?: { model: string; spend: string }; model?: unknown }>(`/v1/terms/${own}/private`, { headers: await readHeaders(period.taskId) });
     if (keccak256(stringToBytes(canonical(part))) !== hash) throw new CheckFailed("caps", `What the terms of engagement ${renews} keep private, as the desk serves it, does not hash to those terms. Nothing was signed.`);
-    return held(part.caps ?? null);
+    return held(part.caps ?? null, part.model !== undefined);
   }
 
   const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
@@ -468,8 +510,16 @@ export function createClient(options: ClientOptions = {}) {
       }
     }
     if (words.parts?.length) {
-      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. The agent is asked for one report with a section for each part, and your reviewer checks that each is there and rules on the hire as a whole.`);
-      for (const [n, part] of words.parts.entries()) lines.push(`Part ${n + 1}: ${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG${part.brief ? "" : ", from the hire's brief"}.`);
+      const how = words.subagents ? `Each part is worked by a subagent of its own, at the same time as the others as far as the desk has room. Agent ${t.agentId} certifies each one and answers for the whole hire, in one report with a section for each part` : "The agent is asked for one report with a section for each part";
+      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. ${how}, and your reviewer checks that each is there and rules on the hire as a whole.`);
+      // Parts that follow each other with the same title and share, and no brief of their own, read as one line.
+      const said = words.parts.map((part) => ({ text: `${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG`, own: part.brief !== null }));
+      for (let n = 0; n < said.length; ) {
+        let to = n;
+        while (!said[n]!.own && said[to + 1]?.text === said[n]!.text && !said[to + 1]!.own) to++;
+        lines.push(`${to > n ? `Parts ${n + 1} to ${to + 1}` : `Part ${n + 1}`}: ${said[n]!.text}${to > n ? " each" : ""}${said[n]!.own ? "" : ", from the hire's brief"}.`);
+        n = to + 1;
+      }
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -504,12 +554,12 @@ export function createClient(options: ClientOptions = {}) {
     if (!resume?.signature) await screened(request, signal);
     if (resume) {
       if (resume.product !== request.product) throw new ShippedError("bad_resume", `The saved hire is a ${resume.product} and this call is for a ${request.product}.`);
-      const hire = { ...resume, request };
+      const hire = { ...resume, ...keptRequest(request) };
       if (hire.signature && !hire.taskId) await adopt(hire, on, signal);
       return hire;
     }
     const view = await quote(request, signal);
-    const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
+    const hire: Hire = { product: request.product, ...keptRequest(request), quote: view, signature: null, taskId: null, jobId: null, funded: null };
     on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${usdgText(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
     return hire;
   }
@@ -576,7 +626,7 @@ export function createClient(options: ClientOptions = {}) {
     const view = hire.quote;
     const price = priceOf(view);
     if (!hire.taskId) {
-      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
+      const { f, typedData } = await checked(request, view, s, Boolean(hire.signature), hire.ownKey === true);
       onProgress?.({ step: "checked", detail: "The quote matches your request, its terms and the desk's published facts.", hire });
       if (!hire.signature) {
         fits(price, price, `Job "${wordsOf(view).title}"`);
@@ -783,7 +833,7 @@ export function createClient(options: ClientOptions = {}) {
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
     if (hire.taskId) return { hire, task: await getTask(hire.taskId, signal) };
-    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature));
+    const { f, typedData } = await checked(request, view, s, Boolean(hire.signature), hire.ownKey === true);
     const till = tillOf(f);
     const price = priceOf(view);
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
@@ -901,7 +951,7 @@ export function createClient(options: ClientOptions = {}) {
         onProgress?.({ step: "retry", detail: `${error.message.split(".")[0]}. Still waiting.` });
       }
       if (task) {
-        const key = `${task.state}:${task.updatedAt}:${task.notice}`;
+        const key = `${task.state}:${task.updatedAt}:${task.notice}:${task.parts ? partsLine(task.parts) : ""}`;
         if (key !== last) {
           // A job's payment landing changes what its state means, so a new description is news even in the same state.
           const said = describeState(task);
@@ -919,8 +969,7 @@ export function createClient(options: ClientOptions = {}) {
 
   async function readHeaders(taskId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Task ${taskId}'s report is for its parties. Create the client with the client's or the reviewer's wallet to read it.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
-    const at = now();
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, f.publicUrl, at)) };
   }
 
@@ -958,7 +1007,7 @@ export function createClient(options: ClientOptions = {}) {
         return null;
       }
     };
-    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw), proof };
   }
 
   /**
@@ -984,8 +1033,8 @@ export function createClient(options: ClientOptions = {}) {
    * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
    * and `verdict.ok` false; it is never passed silently.
    */
-  async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw, deliveryRaw, report: served } = await readRaw(taskId, headers);
+  async function report(taskId: string, { allowUnattested = false, termsHash, headers, partLogs = true }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string>; partLogs?: boolean } = {}): Promise<ReportResult> {
+    const { task, raw, envelopeRaw, deliveryRaw, report: served, proof } = await readRaw(taskId, headers);
     const f = await facts();
     const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
     // The run check is loaded for a run's report alone. When it cannot be, the report is still read and every other
@@ -1010,12 +1059,100 @@ export function createClient(options: ClientOptions = {}) {
       if (!(error instanceof ShippedError)) throw error;
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
-    const [onChain, enclave] = await Promise.all([
+    const asked = await subagentsAsked(offline.report);
+    const [onChain, enclave, parts] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw, terms: async (hash) => (await api.send("GET", `/v1/terms/${hash}`)).text }) : { checks: [], notChecked: [], warnings: [] },
       runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
+      asked ? partChecks(offline.report, proof, partLogs) : { checks: [], notChecked: [] },
     ]);
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...parts.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...parts.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    if (partLogs === false && offline.report.deliverable.subagents) proofs.set(task.id, proof);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+  }
+
+  /** The read proofs of reports whose parts' logs are still to be read, by task. */
+  const proofs = new Map<string, Record<string, string> | undefined>();
+  const LOGS_LATER = "The parts' work logs are read after the report.";
+
+  /**
+   * What a report of subagents is held to: the manifest and the parts the client signed, and then, unless `logs` is
+   * false, the parts' own work logs. Parts not compared with the signed ones are not checked, never passed.
+   */
+  async function partChecks({ deliverable, transcript }: Report, proof: Record<string, string> | undefined, logs: boolean): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    const signed = await signedParts(deliverable.termsHash, proof);
+    const titles = "titles" in signed ? signed.titles : undefined;
+    // A part is no older than the terms it was hired under, whatever its log says: read from the terms the client signed.
+    const issuedAt = await termsOf(deliverable.termsHash).then((t) => t.issuedAt, () => undefined);
+    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript, issuedAt }))];
+    const { checks, notChecked } = subagentsCheck({ problems, count: deliverable.subagents?.parts.length ?? 0, unknown: deliverable.subagents ? unknownWays(deliverable.subagents, { issuedAt }) : [], unread: "unread" in signed ? signed.unread : null });
+    if (!deliverable.subagents) return { checks, notChecked };
+    if (!logs) return { checks, notChecked: [...notChecked, { name: "part_logs", detail: LOGS_LATER }] };
+    const read = await logChecks(deliverable, proof);
+    return { checks: [...checks, ...read.checks], notChecked: [...notChecked, ...read.notChecked] };
+  }
+
+  /** The parts' own work logs, read and recounted. One that cannot be read in full leaves them not checked, whatever went wrong. */
+  async function logChecks(deliverable: Report["deliverable"], proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    const unread = (why: string) => ({ checks: [], notChecked: [{ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${why}` }] });
+    let logs: unknown;
+    try {
+      logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text);
+    } catch (error) {
+      return unread(error instanceof ShippedError ? error.message : "the answer was cut short or is not JSON.");
+    }
+    const lines = (value: unknown) => Array.isArray(value) && value.every((l) => typeof l === "object" && l !== null && !Array.isArray(l));
+    if (typeof logs !== "object" || logs === null || Array.isArray(logs) || !Object.values(logs).every(lines)) return unread("the answer is not a work log for each part.");
+    const wrong = await checkLogs(deliverable.subagents!, logs as Record<string, Line[]>);
+    return { checks: [{ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." }], notChecked: [] };
+  }
+
+  /**
+   * A report read with `partLogs: false`, with its parts' work logs read and checked now: the report shows first, and a
+   * hundred logs follow it.
+   */
+  async function partLogs(result: ReportResult): Promise<ReportResult> {
+    const deliverable = result.report?.deliverable;
+    if (!deliverable?.subagents || !result.verdict.notChecked.some((c) => c.name === "part_logs" && c.detail === LOGS_LATER)) return result;
+    const read = await logChecks(deliverable, proofs.get(result.task.id));
+    proofs.delete(result.task.id);
+    const checks = [...result.verdict.checks, ...read.checks];
+    const failures = [...result.verdict.failures, ...read.checks.filter((c) => !c.ok).map((c) => c.name)];
+    return { ...result, verdict: { ...result.verdict, ok: failures.length === 0, checks, failures, notChecked: [...result.verdict.notChecked.filter((c) => c.name !== "part_logs"), ...read.notChecked] } };
+  }
+
+  /** The titles of a hire's parts in the terms the client signed: the private part of them, held to the hash they carry. */
+  async function signedParts(termsHash: string, proof?: Record<string, string>): Promise<{ titles: string[] } | { failed: string } | { unread: string }> {
+    try {
+      const terms = await termsOf(termsHash);
+      const part = await api.get<{ title: string; parts?: { title: string | null }[]; subagents?: boolean }>(`/v1/terms/${termsHash}/private`, { headers: proof });
+      if (keccak256(stringToBytes(canonical(part))) !== terms.private) return { failed: "What the desk serves as the hire's private terms is not what the client signed." };
+      if (!part.parts || !part.subagents) return { failed: "The terms the client signed have no parts worked by subagents." };
+      return { titles: part.parts.map((p) => p.title ?? part.title) };
+    } catch (error) {
+      if (error instanceof CheckFailed) return { failed: error.message };
+      if (error instanceof ShippedError) return { unread: error.message };
+      throw error;
+    }
+  }
+
+  /** Whether a report has to carry a manifest of subagents: it does, or the terms it was hired under say v3 of step one. */
+  async function subagentsAsked(served: Report): Promise<boolean> {
+    if (served.deliverable.subagents) return true;
+    return served.deliverable.product === "job" && (await stepOneFormat(served.deliverable.termsHash)) === DELIVERY_V3;
+  }
+
+  /**
+   * One part's own work log, for a hire worked by subagents: its lines, once they chain to the head the report's
+   * manifest names for it. Read the report first; `manifest` is its deliverable's `subagents`.
+   */
+  async function partLog(taskId: string, part: number, manifest: Manifest, { headers }: { headers?: Record<string, string> } = {}): Promise<Line[]> {
+    const entry = manifest.parts.find((e) => e.part === part);
+    if (!entry || entry.state !== "delivered") throw new ShippedError("no_part", `The report lists no delivered part ${part}.`);
+    const task = await getTask(taskId);
+    const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
+    const lines = JSON.parse((await api.send("GET", `/v1/tasks/${taskId}/parts/${part}/transcript`, { headers: proof })).text) as Line[];
+    if (verifyLines(lines) !== null || lines.at(-1)?.hash !== entry.record.transcript) throw new CheckFailed("transcript", `The work log the desk serves for part ${part} is not the one its subagent signed.`);
+    return lines;
   }
 
   /**
@@ -1062,9 +1199,18 @@ export function createClient(options: ClientOptions = {}) {
     const own = { name: "step_one", ok: wrong.length === 0, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.` };
     // The format is the terms', never step one's own word for it: a v1 step one for a v2 job hides what the client
     // signed for. Terms that cannot be read leave the format not checked, never passed.
-    const named = doc.format === DELIVERY_V1 || doc.format === DELIVERY_V2 ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
+    const named = DELIVERY_FORMATS.includes(doc.format) ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
     const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
     const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
+    const listed = [];
+    if (doc.format === DELIVERY_V3) {
+      const signed = await signedParts(doc.termsHash, proof);
+      if ("unread" in signed) unread.push({ name: "parts", detail: `The parts step one lists were not compared with the ones the client signed: ${signed.unread}` });
+      else {
+        const wrong = "failed" in signed ? [signed.failed] : checkTitles(doc.parts ?? [], signed.titles);
+        listed.push({ name: "parts", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : `Step one lists the ${plural(doc.parts!.length, "part")} the client signed, in their order.` });
+      }
+    }
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -1079,7 +1225,7 @@ export function createClient(options: ClientOptions = {}) {
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
     const enclave = await runtimeContext(task.agentId, f, doc.delivered.at).then((context) => enclaveChecks({ attestation: doc.report.attestation } as Report, { ...context, verifyQuote: options.verifyQuote, allowUnattested }));
-    return { verdict: verdictOf([own, ...format, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+    return { verdict: verdictOf([own, ...format, ...listed, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
   }
 
   /**
@@ -1208,6 +1354,12 @@ export function createClient(options: ClientOptions = {}) {
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", stepOne ? `Step one failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.` : `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
     if (decision === "accept" && stepOne && !result.verdict.checks.some((c) => c.name === "format" && c.ok) && !force) throw new CheckFailed("format", "Step one's format was not checked against the job's terms. Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options.");
+    // Parts worked by subagents are paid for as the client signed them: parts not held to those terms are not accepted.
+    const parted = terms.stepOne === DELIVERY_V3 && !result.verdict.checks.some((c) => c.name === (stepOne ? "parts" : "subagents") && c.ok);
+    if (decision === "accept" && parted && !force) {
+      const why = result.verdict.notChecked.find((c) => c.name === "parts" || c.name === "subagents")?.detail;
+      throw new CheckFailed("parts", ["The parts were not checked against the ones the client signed.", why, "Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options."].filter(Boolean).join(" "));
+    }
     // An acceptance pays the agent, so the job's evidence must have been read and found to match: a read that failed
     // is not a pass.
     const unread = result.verdict.checks.some((c) => c.name === "evidence" && c.ok) ? null : (result.verdict.notChecked.find((c) => c.name === "evidence" || c.name === "chain")?.detail ?? "The job's evidence was not read from the chain.");
@@ -1254,8 +1406,9 @@ export function createClient(options: ClientOptions = {}) {
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
     const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
     const sections = d.outline?.reduce((sum, s) => sum + (s.more ?? (s.heading === null ? 0 : 1)), 0) ?? 0;
+    const parts = d.parts ? ` ${d.parts.filter((p) => p.state === "delivered").length} of ${d.parts.length} parts delivered, with ${plural(d.parts.reduce((sum, p) => sum + p.words, 0), "word")}.` : "";
     const outline = d.outline ? ` The report's outline holds ${plural(sections, "section")} and ${plural(words, "word")}.` : "";
-    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
+    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${parts}${outline}`;
   }
 
   /**
@@ -1277,6 +1430,7 @@ export function createClient(options: ClientOptions = {}) {
     if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
     if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
     if (part !== undefined && !r.parts) throw new ShippedError("bad_note", `Task ${taskId}'s hire is not split into parts, so a note names no part. Send it without one.`);
+    if (task.parts && partNamed(text) === null) throw new ShippedError("bad_note", `Each part of task ${taskId}'s hire is worked by its own subagent, so a note is about one of them. Name the part, 1 to ${task.parts.total}.`);
     if (part !== undefined && part > r.parts!) throw new ShippedError("bad_note", `Task ${taskId}'s hire has ${r.parts} parts, so there is no part ${part}.`);
     const n = r.asked + 1;
     const f = await facts();
@@ -1296,6 +1450,39 @@ export function createClient(options: ClientOptions = {}) {
     const signature = await s.signMessage(revisionMessage(task.id, n, f.publicUrl, at, text));
     return JSON.parse((await api.send("POST", `/v1/tasks/${task.id}/revisions`, { body: { note: text, wallet: s.address, at, signature } })).text) as RevisionsView;
   }
+
+  /**
+   * The Anthropic API key a hire on the client's own key runs on: replaced, checked with Anthropic first and used from
+   * the agent's next model call, or removed, which stops the agent at its next model call. A seat by its agent id,
+   * signed by the wallet that holds it; a job or a run by its task id, signed by its client.
+   */
+  const modelKey = {
+    async replace(hire: { seat: string } | { task: string }, key: string): Promise<{ modelKey: { provider: string; storedAt: number; checkedAt: number } }> {
+      const hash = hashJson({ action: "model-key.put", key });
+      const lines = ["Sign and send a new Anthropic API key. The desk checks it with Anthropic, seals it, and sends it only to Anthropic's API. The agent's model never sees it.", "Anthropic bills the model use on this key to its account."];
+      if ("seat" in hire) {
+        const proof = await seatAction(hire.seat, hash, { title: `Replace the model key of seat ${hire.seat}`, lines }, "secret");
+        return api.parse(await api.send("PUT", `/v1/seats/${agent(hire.seat)}/model-key`, { body: { key, ...proof } }), "model key");
+      }
+      const proof = await taskAction(hire.task, hash, { title: `Replace the model key of task ${hire.task}`, lines });
+      return api.parse(await api.send("PUT", `/v1/tasks/${id(hire.task, "task")}/model-key`, { body: { key, ...proof } }), "model key");
+    },
+    async remove(hire: { seat: string } | { task: string }): Promise<{ removed: true; detail: string }> {
+      const hash = hashJson({ action: "model-key.delete" });
+      if ("seat" in hire) {
+        const proof = await seatAction(hire.seat, hash, { title: `Remove the model key of seat ${hire.seat}`, lines: [`Sign to delete the key. A message under way stops at the agent's next model call, and seat ${hire.seat} takes no message until you store a key again.`] }, "secret");
+        return api.post(`/v1/seats/${agent(hire.seat)}/model-key/delete`, proof);
+      }
+      const proof = await taskAction(hire.task, hash, { title: `Remove the model key of task ${hire.task}`, lines: ["Sign to delete the key. If the agent is working, it stops at its next model call."] });
+      return api.post(`/v1/tasks/${id(hire.task, "task")}/model-key/delete`, proof);
+    },
+  };
+
+  const taskAction = async (taskId: string, hash: string, step: { title: string; lines: string[] }) => {
+    const f = await facts();
+    await confirmed({ kind: "secret", pays: 0n, details: { taskId }, title: step.title, lines: step.lines });
+    return signed((at) => taskMessage(id(taskId, "task"), f.publicUrl, at, hash));
+  };
 
   /** A job's revision notes and what came of each. A job only its parties read needs `headers` or this client's wallet. */
   async function revisions(taskId: string, { headers }: { headers?: Record<string, string> } = {}): Promise<RevisionsView> {
@@ -1348,11 +1535,10 @@ export function createClient(options: ClientOptions = {}) {
   const readProofs = new Map<string, { at: number; headers: Record<string, string> }>();
   async function seatRead(agentId: string, { fresh = false }: { fresh?: boolean } = {}): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     const key = `${agent(agentId)}:${s.address}`;
     const kept = readProofs.get(key);
-    if (!fresh && kept && now() - kept.at < 240) return kept.headers;
-    const at = now();
+    if (!fresh && kept && at - kept.at < 240) return kept.headers;
     const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
     readProofs.set(key, { at, headers });
     return headers;
@@ -1811,6 +1997,8 @@ export function createClient(options: ClientOptions = {}) {
     },
     readRaw,
     deliveredFiles,
+    partLog,
+    partLogs,
     redeemInvite,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
@@ -1818,6 +2006,7 @@ export function createClient(options: ClientOptions = {}) {
     reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
     revise,
     revisions,
+    modelKey,
     owed,
     withdraw,
     seat,

@@ -79,7 +79,9 @@ Where a command takes a reason, it is 3 to 300 characters: the rest of the comma
 `/ready` checks the blocked-payee setting, the operator wallets and the trusted proxies first (it never names who is
 blocked), then the RPC, the Engagement Registry's code, a pool agent with recorded evidence, the model key, x402 and
 the indexer's lag. Its last check, `attention`, fails while anything needs a person, and names only the kinds:
-"Needs a person: funding." ([Alerts](#alerts) has the details). While the desk shuts down it answers 503 with a single
+"Needs a person: funding." ([Alerts](#alerts) has the details). The pool's funding counts only while no agent can take
+a hire at the least job price, as `/v1/capacity` counts them: while one can, the desk takes work, and `ops alerts` still
+names the wallets to fund. While the desk shuts down it answers 503 with a single
 failing `shutdown` check. [The readiness checks](development-desk.md#health-and-readiness) lists each one. The release
 compose's container health check calls `/health`.
 
@@ -147,6 +149,7 @@ shipped_agents_seat_releases_stuck 0
 | `shipped_agents_rate_limited_total{rule}` | counter | Requests refused by a rate limit: `ip`, `ops` (signed operator routes, counted apart) or `quote-ip` |
 | `shipped_agents_loop_errors_total{loop}` | counter | Failed passes of the `desk`, `seats`, `pool`, `gas`, `till` and `alerts` loops |
 | `shipped_agents_tasks{product,state}` | gauge | Tasks by product and state |
+| `shipped_agents_parts{state}` | gauge | Parts of hires worked by subagents, `working` and `queued`; only with `SA_SUBAGENTS` |
 | `shipped_agents_quotes_open` | gauge | Quotes open now |
 | `shipped_agents_till_payments{state}` | gauge | The till's payments by state |
 | `shipped_agents_till_usdg_units{state}` | gauge | USDG base units of the till's payments by state |
@@ -154,6 +157,7 @@ shipped_agents_seat_releases_stuck 0
 | `shipped_agents_seats{state}` | gauge | Seats active, in grace and being released |
 | `shipped_agents_seat_releases_stuck` | gauge | Seat releases that failed three times or more: a person has to look |
 | `shipped_agents_draining` | gauge | 1 while the desk shuts down |
+| `shipped_agents_resident_memory_bytes` | gauge | Memory the process holds |
 | `shipped_agents_uptime_seconds` | gauge | Seconds since the process started |
 
 ## Alerts
@@ -203,7 +207,8 @@ for the next check.
 
 Each condition is raised once and cleared once. An alert for several wallets is raised again when more of them fall
 short, at most every 10 minutes. The desk logs `alert: <kind>` at warn when it starts, with `key`,
-`detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
+`detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open,
+apart from the model keys' alerts and the pool's funding while an agent can take a hire.
 `ops alerts` lists them with their details, here on a development desk whose agents were not funded yet:
 
 ```sh
@@ -601,6 +606,8 @@ When no key can be used, the desk:
   last turn too, and goes on from there with no turn more;
 - goes on with what needs no model: a delivery already made is finished, and a job whose time is up is given up, so its
   client is credited back. No bond is posted on a job that could not start;
+- lets hires on their client's own model key go on, since Anthropic bills those calls to the client. Only a report the
+  desk has to read waits, and such a run sends nothing more on the client's key until a desk key works again;
 - releases the hold of a brief review it could not send, so the review budget stays whole, and counts nothing for a
   board screen, draft or check it could not send;
 - raises `model_keys_out` beside `paused` and logs `desk: paused itself` at `error`;
@@ -835,7 +842,9 @@ It needs a measured TDX desk on Robinhood Chain with a model key. Every job is r
 hosts: `SA_RPC_URL` with two or more, or the public endpoints when it is unset. With only one host the desk still
 starts, takes no board job and raises `board_stopped`. `SA_BOARD_AUTO` and `SA_REPORT_BOARD` cannot be set together,
 since both would send board transactions from the same pool wallets. Board work runs beside desk work on the same pool
-agents, and a board bond is posted only from what an agent holds above its desk reserve. An agent never uses a board
+agents, and a board bond is posted only from what an agent holds above its desk reserve: the bonds of the hires it
+accepted and has not bonded yet, funded or not, and a job's gas for each of them, or for one when there is none. An
+agent without a hire's bond still takes board jobs, since the desk quotes it a hire only once it holds that bond. An agent never uses a board
 allowance its own job did not set: it holds that job for you instead.
 
 Once a job is taken, the setting stays until the job is paid, given up or closed. The desk refuses to start without
@@ -1185,6 +1194,49 @@ not attested or rotated again:
 ```text
 A retired agent is not attested again. (retired)
 ```
+
+### Work a hire's parts at the same time
+
+`SA_SUBAGENTS` is how many parts the desk works at once, over every hire. The next free place goes to the hire with the
+fewest parts at work, then to the one due first. A hire counts as one of `SA_WORKERS` and takes one pool agent, however
+many parts it has. A part that has not started by five minutes before the hire's cutoff is marked as not delivered, and
+the parts that did deliver go out in the report.
+
+Each hire keeps what it was quoted with until it ends: the model, the output limit, each part's budget and how many
+parts are worked at once. A change of these settings, turning `SA_SUBAGENTS` off included, reaches new quotes only.
+
+Three things bound the setting:
+
+**The provider's limits.** With `SA_SUBAGENTS` set, every request a run sends to the model waits until the minute has
+room for it under nine tenths of `SA_MODEL_RPM`, `SA_MODEL_ITPM` and `SA_MODEL_OTPM`; tokens read from the cache count
+toward none of them. Hires and seats take turns, one request each, and a request that delivers goes first. When the
+provider refuses a request and names a wait, every request waits that long. Parts past what the limits carry are
+slower, and none is refused. Set the three from the Console's rate limits page, and raise `SA_SUBAGENTS` once
+`ops accounts` shows what real parts use: the desk records each part's tokens and cost on its own.
+
+**Model cost.** The desk does not start with `SA_SUBAGENTS` unless `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and
+`SA_HIRE_MODEL_CAP` are set. A part has its share of its own price, so `SA_PRICE_JOB_MIN` times
+`SA_TASK_MODEL_SHARE_BPS` has to hold one request of work and two to deliver after it. At the default 16,000 output
+tokens that is 2.29872 USDG on Claude Opus 5.5 and 1.14936 on Claude Sonnet 5.5; at 8,192, which a desk with
+`SA_MAX_TOKENS_PER_TURN=8192` has to set, 1.94736 and 0.97368. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and has to
+hold that much for each of `SA_SUBAGENT_PARTS`. The provider's monthly spend limit holds over all of it.
+
+**Memory.** `ops/measure-parts.ts` runs a hire's parts against a stand-in for the model that streams its replies over
+HTTP. With every part's conversation at 600 KB, about where the desk compacts one, and all of them waiting on the model
+at the same moment, the process held:
+
+| Parts at once | Memory at most | Event loop late, 99th percentile | At worst |
+| ---: | ---: | ---: | ---: |
+| none | 243 MB | | |
+| 10 | 341 MB | 39 ms | 70 ms |
+| 25 | 463 MB | 132 ms | 609 ms |
+| 50 | 585 MB | 224 ms | 547 ms |
+| 100 | 707 MB | 322 ms | 1,341 ms |
+
+Each figure is the higher of two runs, with the model caps on and the wait for the provider's limits off, so the parts
+came as fast as they could. Each part took 0.3 to 0.4 s of processor time. These are from an Apple silicon laptop doing
+other work, with Node's heap held to 2 GB as on a machine with 4 GB, and not from the enclave, whose processor is slower.
+Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
 
 ## Tasks
 
@@ -1965,6 +2017,13 @@ already expired. A wallet invited after the backup is not on the restored list, 
 invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite
 again and who still needs a code.
 
+Clients' own model keys are never in a backup, so none is restored: a key a client replaced or removed later must not
+come back. One in a backup from an earlier release is left out, with `restore: left out the clients' model keys the
+backup held; each client stores its key again` and their number as `keys`. A hire on its client's own key then waits for
+another: a day from when the desk first missed it, or until shortly before a job's work has to end. Its client alone
+reads until when, on its signed reads of the hire, and nothing is delivered or given up before that. The client stores a key on the task page of a
+run or a job, and under **Secrets** in the seat console. Tell those clients after a restore.
+
 | Status | `error` | When |
 | --- | --- | --- |
 | `400` | `bad_backup` | The archive is not a whole backup this desk can open. `detail` says why: not a backup, cut short, a frame missing or out of place, data after its end, an end that does not match its files, a seal this key does not open, a file it may not restore, key epochs the key service will not give, or "The archive is not the one the operator signed." |
@@ -2156,6 +2215,12 @@ development mode only.
 | `SA_HIRE_MIN is …, above SA_PRICE_JOB_MAX …` | The least a hire comes to is more than the largest job the desk quotes | Raise `SA_PRICE_JOB_MAX` to at least `SA_HIRE_MIN` |
 | `SA_HIRE_PARTS_PER_AGENT is …, and … parts at the … job minimum come to more than SA_PRICE_JOB_MAX …` | That many parts at the job minimum would not fit in the largest job | Lower it to the number the message names, or leave it unset |
 | `SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN …` | Parts are set without a minimum for a hire | Set `SA_HIRE_MIN`, or leave both unset |
+| `… go with SA_SUBAGENTS, the parts the desk works at once.` | A subagent setting is set on a desk that works parts in turn | Set `SA_SUBAGENTS`, or leave the settings the message names unset |
+| `SA_SUBAGENTS needs …: what one part and one hire may use in model has to follow what the hire pays.` | Subagents are on, and a setting that bounds their model use is not set | Set the settings the message names |
+| `SA_HIRE_MODEL_CAP of … holds fewer than two parts …`, `SA_SUBAGENT_PARTS is …, and SA_HIRE_MODEL_CAP of … holds at most …` | A hire at the most parts could not give each the model use it needs to work and deliver | Raise `SA_HIRE_MODEL_CAP`, or lower the number the message names |
+| `SA_SUBAGENT_PARTS is …, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. …` | The largest hire the settings allow could not be paid for | Lower it to the number the message names, or raise `SA_PRICE_JOB_MAX` |
+| `SA_PRICE_JOB_MIN of … leaves a part worked by a subagent … of model use, and it needs …` | The least a part pays could not hold one model request of work and the two that deliver after it | Raise the setting the message names, or lower `SA_SUBAGENT_OUTPUT_TOKENS` |
+| `SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, …` | A subagent would be asked for longer replies than the desk allows any run | Lower it, or raise `SA_MAX_TOKENS_PER_TURN` |
 | `SA_HIRE_BOND_CAP is more than 0 USDG. …` | The bond cap is 0 | Set a cap above 0, or leave it unset |
 | `SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP …` | `SA_TASK_MODEL_SHARE_BPS` is set without `SA_TASK_MODEL_CAP`, the most any one task's model use may cost | Set `SA_TASK_MODEL_CAP`, or leave `SA_TASK_MODEL_SHARE_BPS` unset |
 | `SA_TASK_MODEL_SHARE_BPS of … leaves a job part of … under the … a task needs for one model request of work and two to deliver after it …` | The settings bound the model spend of the smallest job part the desk takes below what one request of work and the two that deliver after it can cost | Raise the setting the message names, or lower `SA_MAX_TOKENS_PER_TURN` |
