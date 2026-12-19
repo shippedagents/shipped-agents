@@ -20,6 +20,8 @@ import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, ty
 import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
+import { pinnedInput, type SigningPin } from "./pinned/settings.ts";
+import { openServers, pinnedFor, pinnedHosts, pinnedSigner } from "./pinned/signing.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
@@ -434,7 +436,8 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
 /**
  * The most the desk's own tools add to a job's or a run's first request, in prompt bytes: their definitions as the
  * request sends them, for any kind of job or run, with every tool a desk may add (cards, the workroom's shell, a
- * transfer on each chain, signing). The signing domains a desk lists are counted apart (\`signingInput\`). A test holds
+ * transfer on each chain, signing). The signing domains a desk lists are counted apart (\`signingInput\`), and so is
+ * a pinned message's tool (\`pinnedInput\`), which takes the place of signing on a job one of its payers hires. A test holds
  * the largest set under it.
  */
 export const DESK_TOOLS = 20_480;
@@ -445,11 +448,11 @@ export const DESK_TOOLS = 20_480;
  * signing domains it lists, and its opening with the client's brief, a run's in whichever form is longer. The worker
  * holds the task to the same rule as it starts, with its own first request.
  */
-export function quotedInput(terms: Terms, skills: string, settings: ModelSettings, signDomains: readonly SignDomain[] = []): number {
+export function quotedInput(terms: Terms, skills: string, settings: ModelSettings, signDomains: readonly SignDomain[] = [], pinned: readonly SigningPin[] = []): number {
   const limits = { budget: { total: 0, remaining: () => 0, reserve: () => null } } as unknown as RunLimits;
   const opening = (findings: boolean) => hirePrompt(terms, { client: terms.client, cutoff: terms.issuedAt, brief: workBrief(terms), findings, roomy: terms.workroom === true });
   const input = (findings: boolean) => startInput({ system: `${RULES}\n\n${skills}`, prompt: opening(findings), tools: [], research: false, limits }, settings);
-  return DESK_TOOLS + signingInput(signDomains) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
+  return DESK_TOOLS + signingInput(signDomains) + pinnedInput(pinned) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
 }
 
 /** Why a part's run ended without a delivery, in its client's words; any other stop is the subagent's own. */
@@ -600,7 +603,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const retryAt = new Map<string, number>();
   const explorer = chains.chain.blockExplorers?.default.url ?? null;
   /** The agent's transaction each failed job's concede last waited on, for the operator's alert. */
-  const stuck = new Map<string, { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }>();
+  const stuck = new Map<string, { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number; fixed?: boolean }>();
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
@@ -1558,6 +1561,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       input: { used: state?.input ?? 0, limit: limits.inputTokens },
       output: { used: state?.output ?? 0, limit: limits.outputTokens },
     });
+    const pinnedSign = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
     const tools = [
       ...buildTools({
         config,
@@ -1570,8 +1574,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         policy: runPolicy,
         book,
         products: products(),
-        skills: set.active,
+        skills: config.pinnedSigning.length ? pinnedHosts(set.active, config.pinnedSigning, pinnedSign) : set.active,
         signingPins: pool.dedicated ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
+        ...(pinnedSign ? { pinned: pinnedSigner({ pin: pinnedSign, db: store.db, tx: store.tx, account: agent.account, taskId: task.id, log, now }) } : {}),
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         // A run's brief is a first paid call: an offer it can pay comes before a call at no charge.
@@ -1678,7 +1683,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The last check before any work: a job or a run whose first request, as its brief, skills and tools make it, needs
     // more than its model budget holds to work and deliver after does no work. Its quote was held to the same rule.
     const research = terms.product !== "run" && !roomy;
-    const mcp = set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined;
+    // A skill a pinned message names reaches nothing outside that message's jobs, its MCP servers included.
+    const servers = set.mcp && config.pinnedSigning.length ? openServers(set.mcp, set.active, config.pinnedSigning, pinnedSign) : set.mcp;
+    const mcp = servers?.length && !roomy ? { connectors: servers, resolve: secrets?.resolve ?? (() => null) } : undefined;
     const system = `${RULES}\n\n${set.prompt}`;
     if (!saved && limits.budget?.total !== undefined && priceOf(asks.model)) {
       const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { ...asks, meter: model.meter });
@@ -2225,7 +2232,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let replaced = versions.length - 1;
     let current = newest.tx as Hash;
     let note = "";
-    if (newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
+    // A pinned buy's gas price is fixed and capped: it is never replaced at a higher one.
+    const fixed = first.purpose === "holding";
+    if (!fixed && newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
       try {
         current = await replace(chains.reads, agent.account, current);
         replaced++;
@@ -2236,14 +2245,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const kind = first.purpose === "other" ? "" : `${first.purpose} `;
     const what = `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}send${first.task_id ? ` for task ${first.task_id}` : ""}`;
-    stuck.set(task.id, { nonce, tx: current, what, since: first.at, replaced });
+    stuck.set(task.id, { nonce, tx: current, what, since: first.at, replaced, fixed });
     return `transaction ${newest.tx} at nonce ${nonce}, ${what}, has waited ${minutes(now() - first.at)} unmined, so no other is sent${note}`;
   }
 
   /** What the operator is told about the transaction a concede waits on, and what the desk does about it. */
-  function waitingDetail({ nonce, tx, what, since, replaced }: { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }): string {
+  function waitingDetail({ nonce, tx, what, since, replaced, fixed }: { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number; fixed?: boolean }): string {
     if (!tx || since === null) return `The agent's transaction at nonce ${nonce} is still pending, and no concede is sent while it is. The gas book has no record of it, so the desk does not replace it: read the agent's wallet on the explorer${explorer ? `, ${explorer}` : ""}, to see what holds the nonce.`;
     const head = `The concede waits on the agent's transaction at nonce ${nonce}, ${what}, ${tx}, unmined for ${minutes(now() - since)}; no concede is sent while it waits.`;
+    if (fixed) return `${head} It is a pinned buy, whose gas price the desk never raises: read it with ops holding buy.`;
     if (replaced < REPLACES) return `${head} The desk replaces it at the same nonce with a quarter more in fees once it has waited ${minutes(REPLACE_AFTER)}, at most ${REPLACES} times (${replaced} so far).`;
     return `${head} The desk has replaced it ${plural(replaced, "time")}, each with a quarter more in fees, and raises it no further. Read it on the explorer${explorer ? `, ${explorer}/tx/${tx}` : ""}, against the chain's current fees; the concede goes out on the pass after it is mined.`;
   }

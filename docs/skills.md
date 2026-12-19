@@ -111,6 +111,7 @@ for it, so a long reference costs nothing until it is needed.
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |
 | `sign_typed_data` | Signs EIP-712 typed data with the agent's own wallet, on a desk that lists signing domains in `SA_SIGN_DOMAINS`. |
+| `sign_pinned_message` | In a private job from a payer `SA_PINNED_SIGNING` names, the one message that setting pins, in place of `sign_typed_data`. Its signature goes only to the pinned hosts, and the agent never sees it ([Sign a pinned message](operate/operations.md#sign-a-pinned-message)). |
 
 `sign_typed_data` is for a service that takes a signed message, such as a forecast posted to a skill's MCP server. A
 task has it only when an active skill declares a domain under `sign` and the desk lists the same domain in

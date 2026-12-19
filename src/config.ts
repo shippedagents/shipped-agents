@@ -1,16 +1,18 @@
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
-import { BASE, USDC_BASE } from "./chains.ts";
-import type { AssetRule } from "./policy.ts";
+import { BASE, chainRegistry, specOf, USDC_BASE } from "./chains.ts";
+import { NATIVE, type AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
 import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
 import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
+import { holdingPins, holdingsCap, pinnedInput, signingPins, type HoldingPin, type SigningPin } from "./pinned/settings.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -129,6 +131,24 @@ export interface Config {
   seats: SeatSettings;
   /** Seat trading (src/trading): off unless SA_TRADING is 1, on the testnet unless mainnet is set twice over. */
   trading: TradingSettings;
+  /** Tokens named agents buy once and hold (SA_PINNED_HOLDINGS, src/pinned). Empty: none. */
+  pinnedHoldings: HoldingPin[];
+  /** The most every pinned buy may spend together, in wei, gas and failed buys included (SA_PINNED_HOLDINGS_CAP). */
+  pinnedHoldingsCap: bigint | null;
+  /**
+   * Whether an invited wallet may hire a private job of one part at any job price, the hire minimum aside
+   * (SA_INVITED_SINGLE_JOBS). Off: every job hire meets SA_HIRE_MIN.
+   */
+  invitedSingleJobs: boolean;
+  /**
+   * The sha256 of SA_PINNED as the release measures it (SA_PINNED_SHA256), or null. The four pinned settings travel
+   * sealed in SA_PINNED, so the compose every agent's evidence serves names none of their targets.
+   */
+  pinnedHash: string | null;
+  /** Whether SA_PINNED arrived, and hashed to pinnedHash. */
+  pinnedSealed: boolean;
+  /** The one message each named agent may sign in its payers' private jobs (SA_PINNED_SIGNING, src/pinned). Empty: none. */
+  pinnedSigning: SigningPin[];
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
    * screen's, mail, cards, nets, sends, caps and chains) is read from here, so a desk started with settings of its own,
@@ -631,6 +651,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const priced = prices(env, dev);
   const bondShare = bondBps(env);
   const capped = bondCap(env);
+  const sealed = sealedOf(env, dev);
   const config: Config = {
     taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
     taskModelShareBps: env.SA_TASK_MODEL_SHARE_BPS === undefined ? null : int(env, "SA_TASK_MODEL_SHARE_BPS", 0, 1, 10_000),
@@ -696,7 +717,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
     trading: tradingOf(env),
+    pinnedHoldings: holdingPins(sealed.values.SA_PINNED_HOLDINGS),
+    pinnedHoldingsCap: null,
+    invitedSingleJobs: invitedSingle(sealed.values.SA_INVITED_SINGLE_JOBS, env.SA_HIRE_MIN),
+    pinnedSigning: signingPins(sealed.values.SA_PINNED_SIGNING),
+    pinnedHash: sealed.hash,
+    pinnedSealed: sealed.sealed,
   };
+  config.pinnedHoldingsCap = holdingsCap(sealed.values.SA_PINNED_HOLDINGS_CAP, config.pinnedHoldings);
+  checkHoldings(config, env);
+  // A pinned domain listed for sign_typed_data too would let another job sign its message outside the pin's rules.
+  const shared = config.pinnedSigning.find((pin) => pin.domain.chainId === undefined && pin.domain.verifyingContract === undefined && pin.domain.salt !== undefined && config.signDomains.some((d) => sameDomain(d, pin.domain)));
+  if (shared) throw new Error(`SA_PINNED_SIGNING, agent ${shared.agentId}: its domain is listed in SA_SIGN_DOMAINS too. A pinned message is signed under its pin alone.`);
   if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
@@ -704,7 +736,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // after it, at the first request's size, with the signing domains this desk lists. A quote and a task as it starts
     // are held to their own first request.
     const model = modelSettings(env);
-    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains));
+    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains) + pinnedInput(config.pinnedSigning));
     const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
     const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
@@ -728,6 +760,67 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
   }
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
+}
+
+/** SA_INVITED_SINGLE_JOBS (0): 1 lets an invited wallet hire a private job of one part below SA_HIRE_MIN. */
+function invitedSingle(value: string | undefined, hireMin: string | undefined): boolean {
+  const on = value || "0";
+  if (on !== "0" && on !== "1") throw new Error("SA_INVITED_SINGLE_JOBS is 1 (an invited wallet may hire a private job of one part at any job price) or 0.");
+  if (on === "1" && !hireMin) throw new Error("SA_INVITED_SINGLE_JOBS goes with SA_HIRE_MIN: it lets invited wallets hire below that minimum.");
+  return on === "1";
+}
+
+/** The settings that travel sealed in SA_PINNED, with only SA_PINNED_SHA256, their hash, in the measured compose. */
+export const SEALED_SETTINGS = ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS"] as const;
+type Sealed = (typeof SEALED_SETTINGS)[number];
+
+/** The sha256, in hex, a release measures for SA_PINNED: of its exact value as sent. */
+export const sealedHash = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
+
+/**
+ * SA_PINNED: a JSON object of SEALED_SETTINGS, each a string as the setting would be written. It arrives as an encrypted
+ * variable, and only its hash is measured (SA_PINNED_SHA256): a SA_PINNED that does not hash to it stops the desk. A
+ * development desk may take the four settings on their own instead; any other takes them sealed or not at all.
+ */
+function sealedOf(env: NodeJS.ProcessEnv, dev: boolean): { values: Partial<Record<Sealed, string>>; hash: string | null; sealed: boolean } {
+  const raw = env.SA_PINNED || undefined;
+  const hash = env.SA_PINNED_SHA256 || null;
+  if (hash !== null && !/^[0-9a-f]{64}$/.test(hash)) throw new Error("SA_PINNED_SHA256 is the sha256 of SA_PINNED's exact value, 64 lowercase hex characters.");
+  const loose = SEALED_SETTINGS.filter((k) => env[k]);
+  if (raw === undefined) {
+    if (loose.length && !dev) throw new Error(`${loose.join(", ")} travel sealed in SA_PINNED, with its sha256 measured as SA_PINNED_SHA256. Outside development mode the desk takes them no other way.`);
+    return { values: Object.fromEntries(loose.map((k) => [k, env[k]])), hash, sealed: false };
+  }
+  if (loose.length) throw new Error(`${loose.join(", ")} go inside SA_PINNED, not beside it.`);
+  if (hash === null) throw new Error("SA_PINNED is set and SA_PINNED_SHA256 is not. The release measures the hash of the sealed settings, and the desk takes none it did not measure.");
+  if (sealedHash(raw) !== hash) throw new Error("SA_PINNED does not hash to SA_PINNED_SHA256. The desk does not start on sealed settings its release did not measure.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`SA_PINNED is not JSON. It is an object of ${SEALED_SETTINGS.join(", ")}, each a string.`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`SA_PINNED is an object of ${SEALED_SETTINGS.join(", ")}, each a string.`);
+  const entries = Object.entries(parsed);
+  const other = entries.find(([k, v]) => !(SEALED_SETTINGS as readonly string[]).includes(k) || typeof v !== "string");
+  if (other) throw new Error(`SA_PINNED holds ${JSON.stringify(other[0])}${typeof other[1] === "string" ? "" : " as other than a string"}. It holds ${SEALED_SETTINGS.join(", ")}, each a string.`);
+  return { values: Object.fromEntries(entries) as Partial<Record<Sealed, string>>, hash, sealed: true };
+}
+
+/**
+ * A pinned token is one no agent pays in and the desk never moves: not USDG, nothing the caps list and no token the
+ * chain registry names. The caps name no ETH on the desk's chain either, so the ETH a pinned buy waits on cannot be paid
+ * away by an agent before the buy.
+ */
+function checkHoldings(config: Config, env: NodeJS.ProcessEnv) {
+  if (!config.pinnedHoldings.length) return;
+  const listed = specOf(chainRegistry(env), config.chainId)?.assets.map((a) => a.address) ?? [];
+  for (const pin of config.pinnedHoldings) {
+    const at = `SA_PINNED_HOLDINGS, agent ${pin.agentId}`;
+    if (pin.chainId !== config.chainId) throw new Error(`${at}: chainId is ${pin.chainId}, and the desk runs on ${config.chainId}. A holding is bought on the desk's own chain.`);
+    if ([USDG, ...listed, ...config.caps.filter((c) => c.chainId === config.chainId).map((c) => c.asset)].some((a) => a.toLowerCase() === pin.token.toLowerCase())) throw new Error(`${at}: the token is one agents pay in. A pinned token is one the desk never moves.`);
+  }
+  if (config.caps.some((c) => c.chainId === config.chainId && c.asset === NATIVE)) throw new Error("SA_PINNED_HOLDINGS is set and SA_CAPS lets agents pay in ETH on the desk's chain. A pinned buy's ETH waits in the agent's wallet, so the caps name no ETH there.");
 }
 
 /**
@@ -775,7 +868,7 @@ export function publicView(config: Config) {
     workerBondBps: config.workerBondBps,
     ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
     ...(config.firstBond ? { firstBond: config.firstBond } : {}),
-    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent, ...(config.hire.subagents ? { subagents: { atOnce: config.hire.subagents.atOnce, parts: config.hire.subagents.parts, partMin: config.prices.jobMin.toString() } } : {}) } } : {}),
+    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent, ...(config.hire.subagents ? { subagents: { atOnce: config.hire.subagents.atOnce, parts: config.hire.subagents.parts, partMin: config.prices.jobMin.toString() } } : {}), ...(config.invitedSingleJobs ? { invited: true as const } : {}) } } : {}),
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,

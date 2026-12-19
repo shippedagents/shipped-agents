@@ -94,6 +94,16 @@ export function pooledFloor(config: Pick<Config, "caps" | "chainId" | "env">) {
   return (boardReserve(config.env ?? process.env)?.bond ?? 0n) + (cap?.perJob ?? 0n);
 }
 
+/**
+ * The ETH a registered pool agent keeps for its work at `fee` a unit of gas, as `fundingNeeds` floors it: the gas of as
+ * many jobs as it may bond in a day, at least MIN_GAS, and the board's gas budget when the pool works the board.
+ */
+export function poolGasFloor(config: Config, fee: bigint): bigint {
+  const jobs = poolGas(poolFloor(config).bonds, fee);
+  const board = boardReserve(config.env ?? process.env);
+  return (jobs > MIN_GAS ? jobs : MIN_GAS) + (board ? board.gas : 0n);
+}
+
 /** The agent's desk jobs that their clients have funded and that wait for its bond, as its ledger records the bond. */
 export const fundedUnbonded = (store: Pick<Store, "tasks">, books: Books, agentId: string) =>
   store.tasks.forAgent(agentId).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null

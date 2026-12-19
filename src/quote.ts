@@ -101,6 +101,8 @@ export interface Terms {
   subagents?: true;
   /** The hire runs on the client's own model key, from the private part. Absent when it runs on the desk's. */
   model?: ClientModel;
+  /** The one message the agent's wallet signs for its client in this job, from the private part. Absent otherwise. */
+  signs?: Signs;
   issuedAt: number;
   validUntil: number;
 }
@@ -179,6 +181,19 @@ export interface PrivateTerms {
   subagents?: true;
   /** The hire runs on the client's own key. Absent when it runs on the desk's. */
   model?: ClientModel;
+  /** The one message the agent's wallet signs for its client in this job. Absent from every other hire. */
+  signs?: Signs;
+}
+
+/**
+ * A pinned message the job's agent signs for its client: the wallet that signs, the agent's own, the EIP-712 domain
+ * separator and type hash a verifier recomputes, and how many such messages the wallet signs in a UTC week.
+ */
+export interface Signs {
+  signer: Address;
+  domain: Hash;
+  type: Hash;
+  perWeek: number;
 }
 
 /** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
@@ -209,7 +224,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}) };
 }
 
 /**
@@ -308,11 +323,12 @@ export const visibilityOf = (request: QuoteRequest): Visibility => request.visib
 /** The agent's bond on a job of `price`: the desk's share of the price, at most SA_HIRE_BOND_CAP when it sets one. */
 export const jobBond = (price: bigint, config: Pick<Config, "workerBondBps"> & Partial<Pick<Config, "bondCap">>) => bondOf(price, config.workerBondBps, config.bondCap ?? null);
 
-export function priceOf(request: QuoteRequest, config: Config): bigint {
+/** A job's price. `single`: an invited wallet's private job of one part, which the hire minimum does not apply to. */
+export function priceOf(request: QuoteRequest, config: Config, single = false): bigint {
   if (request.product === "run") return config.prices.run;
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
-  if (config.hire && amount < config.hire.min) throw new QuoteError("below_hire_minimum", `A job hire on this desk is at least ${usdgText(config.hire.min)} USDG, whether one agent works it or it is split into parts. Ask for ${usdgText(config.hire.min)} USDG or more. Nothing was quoted.`);
+  if (config.hire && !single && amount < config.hire.min) throw new QuoteError("below_hire_minimum", `A job hire on this desk is at least ${usdgText(config.hire.min)} USDG, whether one agent works it or it is split into parts. Ask for ${usdgText(config.hire.min)} USDG or more. Nothing was quoted.`);
   if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${usdgText(config.prices.jobMin)} USDG.`);
   if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${usdgText(config.prices.jobMax)} USDG.`);
   return amount;
@@ -434,11 +450,11 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; bond?: bigint }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
-  const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config);
+  const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config, ctx.single === true);
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
@@ -495,6 +511,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(split ? { parts: split } : {}),
     ...(split && request.product === "job" && request.subagents ? { subagents: true as const } : {}),
     ...(ctx.model ? { model: { provider: ctx.model.provider, key: ctx.model.key, name: ctx.model.name } } : {}),
+    ...(ctx.signs && request.product === "job" ? { signs: ctx.signs } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

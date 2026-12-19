@@ -45,6 +45,7 @@ import { watched } from "./model-gate.ts";
 import { anthropicKeyCheck, formOnlyCheck, modelKeys as openModelKeys, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
+import { openPinnedHoldings } from "./pinned/holdings.ts";
 import { deskPolicy, type Policy } from "./policy.ts";
 import { memorySettings, openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, forWorker, type Seats } from "./seats.ts";
@@ -199,7 +200,8 @@ export function attentionOf(listed: { alerts: readonly { kind: string; key: stri
 }
 
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
-export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
+export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly"> & Partial<Pick<Config, "pinnedHash" | "pinnedSealed">>): string | null {
+  if (config.pinnedHash && !config.pinnedSealed) return "SA_PINNED_SHA256 is set and SA_PINNED, the sealed settings it measures, did not arrive. The desk does not start without them.";
   if (config.dev) return null;
   if (config.blocked === null) return "SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.";
   if (config.blockedWallets === null) return "SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.";
@@ -245,7 +247,8 @@ export async function boot(config: Config, options: BootOptions) {
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const dedicated = dedicatedBoard(config.env ?? process.env);
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated });
+  const pinned = openPinnedHoldings({ config, store, chains, log });
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
   // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
   const pooling = poolSettings(env, config);
   const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];
@@ -365,7 +368,7 @@ export async function boot(config: Config, options: BootOptions) {
     const forgotten = forgetNotices(store.db);
     if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
   }
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, bondPool, quick: quickReads(chains) });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -416,7 +419,7 @@ export async function boot(config: Config, options: BootOptions) {
   spent = (wallet) => {
     if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
   };
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), bondPool: () => bondPool?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -500,7 +503,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys },
+    ops: { board, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

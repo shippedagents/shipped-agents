@@ -274,8 +274,8 @@ test("the web form splits the price, holds the minimum and says what the bond is
   assert.equal(checkJob(withParts({ ...base, amount: "100" }, 11), { config, client, now: at }).parts, "One agent works at most 10 parts in a hire on this desk.");
   assert.deepEqual(jobRequest(split, client).parts, [{ amount: "33.333334" }, { amount: "33.333333" }, { amount: "33.333333" }]);
   assert.ok(!("parts" in jobRequest({ ...base, amount: "100" }, client)), "a hire of one part asks for no parts");
-  assert.equal(bondLine("100", config), "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, your payment and the bond come to you.");
-  assert.equal(bondLine("400", config), "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, your payment and the bond come to you.");
+  assert.equal(bondLine("100", config), "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, the bond comes to you.");
+  assert.equal(bondLine("400", config), "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, the bond comes to you.");
   // A desk without the settings: no minimum beyond the job range, and no parts.
   const plain = { ...(config as object), hire: undefined, bondCap: undefined } as never;
   assert.equal(checkJob({ ...base, amount: "5" }, { config: plain, client, now: at }).amount, undefined);

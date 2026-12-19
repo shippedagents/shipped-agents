@@ -20,7 +20,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { privateKeyToAccount } from "viem/accounts";
 import { DEEDS } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
-import { DEFAULT_LIMITS } from "../src/config.ts";
+import { DEFAULT_LIMITS, SEALED_SETTINGS } from "../src/config.ts";
 import { isSecretSetting } from "../src/evidence.ts";
 import { createJobsServer, DRY_RUN, REFUSALS, type JobsChain, type JobWrites } from "../src/jobs-mcp.ts";
 import { RATE_LIMITED, SHUTTING_DOWN } from "../src/limits.ts";
@@ -173,6 +173,7 @@ function kindOf(s: Setting): string {
   if (s.name === "SA_FORK_TEST") return "Tooling";
   if (s.name === "SA_DEV" || s.name.startsWith("SA_SHELL")) return "Development only";
   if (isSecretSetting(s.name)) return "Desk, secret";
+  if ((SEALED_SETTINGS as readonly string[]).includes(s.name)) return "Desk, sealed";
   return "Desk, measured";
 }
 
@@ -244,6 +245,7 @@ const ROUTES: Record<string, string> = {
   "src/notices.ts": "`POST /v1/quotes`, with notifyEmail",
   "src/modelkeys.ts": "`POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key",
   "src/operator.ts": "`/v1/ops`",
+  "src/pinned/holdings.ts": "`/v1/ops/holdings`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
