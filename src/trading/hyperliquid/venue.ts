@@ -1,6 +1,6 @@
 import { getAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
-import { OverBudget, requestBudget, type RequestBudget } from "../budget.ts";
+import { OverBudget, requestBudget, retryAfterMs, type RequestBudget } from "../budget.ts";
 import { abs, fixed, ONE, text } from "../decimal.ts";
 import { allows, type Network } from "../mandate.ts";
 import { VenueError, type Account, type Action, type Fill, type Market, type OpenOrder, type Position, type Sent, type Status, type Transfer, type Venue } from "../venue.ts";
@@ -14,9 +14,17 @@ const MARKETS_MS = 120_000;
 /** Mids weigh 2 and are kept 5 seconds; each dex's mark prices weigh 20 and are kept 15, ample for a 10% band. */
 const MIDS_MS = 5_000;
 const MARKS_MS = 15_000;
-/** How long an account's mode is kept: the client changes it rarely, and in Hyperliquid's app. */
+/**
+ * How long an account's mode is kept: the client changes it rarely, and in Hyperliquid's app. A value the limits are
+ * checked against reads it fresh just before and again after.
+ */
 const MODE_MS = 60_000;
-/** Levels of a book read to find the best bid other than the account's own orders. */
+/**
+ * How long the venue's clock reading is kept, by the desk's clock and by Hyperliquid's own as its answers carry it,
+ * whichever runs out first: a desk clock that stalls or steps back does not keep a reading past its time. It weighs 2.
+ */
+const CLOCK_MS = 60_000;
+/** Levels of a book a holding is valued against: what is held beyond them counts as nothing. */
 const BOOK_DEPTH = 20;
 /** How long one request may take: a hung request fails rather than holds a check or a Stop open. */
 const TIMEOUT_MS = 10_000;
@@ -68,8 +76,9 @@ const extraAgentsSchema = z.array(z.object({ address, validUntil: z.number().int
 const ledgerSchema = z.array(z.object({ time: z.number().int(), hash: z.string().optional(), delta: z.looseObject({ type: z.string() }) }));
 const roleSchema = z.object({ role: z.string(), data: z.object({ user: address }).optional() });
 const level = z.object({ px: dec, sz: dec });
-const bookSchema = z.object({ levels: z.tuple([z.array(level), z.array(level)]) });
+const bookSchema = z.object({ time: z.number().int().optional(), levels: z.tuple([z.array(level), z.array(level)]) });
 const exchangeSchema = z.object({ status: z.string(), response: z.unknown() });
+const statusSchema = z.object({ time: z.number().int() });
 const typed = (type: string) => z.object({ type: z.literal(type), data: z.object({ statuses: z.array(z.unknown()) }).optional() });
 
 type Meta = z.infer<typeof perpMeta>;
@@ -140,6 +149,12 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     const res = await send(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(timeoutMs) }).catch((error: Error) => {
       throw unreadable(`Hyperliquid could not be reached for ${what} (${error.message}).`);
     });
+    // A 429 is refused before Hyperliquid does anything with the request, an action included.
+    if (res.status === 429) {
+      budget.limited(retryAfterMs(res.headers.get("retry-after"), now()));
+      throw new VenueError("venue_busy", `Hyperliquid answered 429 to ${what}: it limits this desk's address, so the desk waits before it sends again. Nothing was done.`);
+    }
+    budget.answered();
     if (!res.ok) throw unreadable(`Hyperliquid answered ${res.status} to ${what}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
     return res.json().catch(() => {
       throw unreadable(`Hyperliquid's answer to ${what} is not JSON.`);
@@ -294,12 +309,38 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   }
 
   const modes = new Map<string, { at: number; mode: string }>();
-  async function modeOf(user: Address): Promise<string> {
+  async function modeOf(user: Address, fresh = false): Promise<string> {
     const kept = modes.get(user.toLowerCase());
-    if (kept && now() - kept.at < MODE_MS) return kept.mode;
+    if (!fresh && kept && now() - kept.at < MODE_MS) return kept.mode;
     const mode = await info({ type: "userAbstraction", user }, z.string());
     modes.set(user.toLowerCase(), { at: now(), mode });
     return mode;
+  }
+
+  /** The latest time Hyperliquid's answers have carried: the book's and exchangeStatus's. */
+  let venueSeen = 0;
+  const heard = (time: number | undefined) => {
+    if (time !== undefined && time > venueSeen) venueSeen = time;
+  };
+  let clocked: { deskAt: number; venueAt: number; load: Promise<number> } | null = null;
+
+  /** The venue's clock less the desk's, from exchangeStatus, taken at the middle of the request. */
+  function clock(): Promise<number> {
+    const age = clocked ? now() - clocked.deskAt : -1;
+    if (clocked && age >= 0 && age < CLOCK_MS && venueSeen - clocked.venueAt < CLOCK_MS) return clocked.load;
+    const deskAt = now();
+    const entry = { deskAt, venueAt: Infinity, load: Promise.resolve(0) };
+    entry.load = budget.apart(async () => {
+      const { time } = await info({ type: "exchangeStatus" }, statusSchema);
+      heard(time);
+      entry.venueAt = time;
+      return time - Math.round((deskAt + now()) / 2);
+    });
+    entry.load.catch(() => {
+      if (clocked === entry) clocked = null;
+    });
+    clocked = entry;
+    return entry.load;
   }
 
   /** What the reader counts for a mandate's markets. A unified account holds every dex's USDC in its spot balance, so every side counts. */
@@ -335,10 +376,12 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   /**
    * The account read for a mandate's markets. Apart (standard) accounts hold each perp dex's USDC apart from spot, so
    * the value is the perps' equity plus spot USDC. A unified account holds every dex's USDC in its spot balance, open
-   * positions' profit and loss included: its spot USDC total is the value Hyperliquid itself shows for the account
-   * (read on testnet: 515.997007 for both, with 8.74 USDC of unrealized profit open), so nothing is added to it. Other
-   * modes are not valued. A holding counts only in a market the mandate allows, at the best bid other than the
-   * account's own orders, so neither a token sent in nor the client's own bid can cover a loss.
+   * positions' profit and loss included, isolated and builder-dex positions as well: its spot USDC total is the value
+   * Hyperliquid itself shows for the account, so nothing is added to it. Recorded on testnet with isolated and cross
+   * positions on the main exchange and on xyz: test/fixtures/hyperliquid-unified-testnet.json.
+   * Other modes are not valued. A holding counts only in a market the mandate allows, at what selling it into the
+   * book's best 20 bids would fetch, the account's own left out and what they cannot take counted as nothing, so
+   * neither a token sent in nor the client's own bid can cover a loss.
    */
   async function account(user: Address, names: readonly string[]): Promise<Account> {
     const cat = await catalog();
@@ -375,13 +418,13 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     let holdings = 0n;
     for (const h of held) {
       const { bids } = await book(h.market, BOOK_DEPTH);
-      const worth = times(h.total, outsideBid(bids, orders.filter((o) => o.market === h.market.name && o.buy)));
+      const worth = saleValue(bids, orders.filter((o) => o.market === h.market.name && o.buy), h.total);
       holdings += worth;
       positions.push({ market: h.market.name, size: text(h.total), entry: h.cost ? text((h.cost * ONE) / h.total) : null, value: text(worth), unrealized: text(h.cost !== null ? worth - h.cost : 0n) });
     }
-    if (APART.has(mode)) return { value: text(equity + usdc + holdings), unvalued: null, positions, orders };
-    if (mode === "unifiedAccount") return { value: text(usdc + holdings), unvalued: null, positions, orders };
-    return { value: null, unvalued: `The account uses ${MODE_WORDS[mode] ?? mode} on Hyperliquid, which the desk cannot value, so nothing new opens. Standard and unified accounts can trade.`, positions, orders };
+    if (APART.has(mode)) return { value: text(equity + usdc + holdings), unvalued: null, mode, positions, orders };
+    if (mode === "unifiedAccount") return { value: text(usdc + holdings), unvalued: null, mode, positions, orders };
+    return { value: null, unvalued: `The account uses ${MODE_WORDS[mode] ?? mode} on Hyperliquid, which the desk cannot value, so nothing new opens. Standard and unified accounts can trade.`, mode, positions, orders };
   }
 
   async function fills(user: Address, fromMs: number): Promise<Fill[]> {
@@ -410,7 +453,8 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   }
 
   async function book(market: Market, depth = 5) {
-    const { levels } = await info({ type: "l2Book", coin: market.name }, bookSchema);
+    const { levels, time } = await info({ type: "l2Book", coin: market.name }, bookSchema);
+    heard(time);
     const side = (rows: z.infer<typeof level>[]) => rows.slice(0, depth).map((l) => ({ price: text(fixed(l.px)), size: text(fixed(l.sz)) }));
     return { bids: side(levels[0]), asks: side(levels[1]) };
   }
@@ -432,6 +476,8 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     catalog: async () => (await catalog()).markets,
     book,
     account,
+    mode: (user) => modeOf(user, true),
+    clock,
     principal,
     approved,
     fills,
@@ -444,14 +490,24 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   };
 }
 
-/** The best bid with the account's own buy orders taken out of the book: what someone else would pay now. */
-function outsideBid(bids: { price: string; size: string }[], own: { price: string; size: string }[]): bigint {
+/**
+ * What selling `size` into the book would bring now, level by level, with the account's own buy orders taken out of
+ * it: what someone else would pay. What the levels read cannot take counts as nothing.
+ */
+export function saleValue(bids: { price: string; size: string }[], own: { price: string; size: string }[], size: bigint): bigint {
   const mine = new Map<bigint, bigint>();
   for (const o of own) mine.set(fixed(o.price), (mine.get(fixed(o.price)) ?? 0n) + fixed(o.size));
+  let left = size;
+  let worth = 0n;
   for (const level of bids) {
-    if (fixed(level.size) > (mine.get(fixed(level.price)) ?? 0n)) return fixed(level.price);
+    if (left <= 0n) break;
+    const theirs = fixed(level.size) - (mine.get(fixed(level.price)) ?? 0n);
+    if (theirs <= 0n) continue;
+    const take = theirs < left ? theirs : left;
+    worth += times(take, fixed(level.price));
+    left -= take;
   }
-  return 0n;
+  return worth;
 }
 
 /** An outcome in plain words: "BTC above 46589 at 2026-12-12 06:00 UTC, Yes" for a recurring price binary. */
@@ -490,7 +546,8 @@ function answer(action: Action, body: unknown): Sent {
   // The refusal form ({"status":"err","response":"..."}) is not documented; any status but "ok" is a refusal of the whole action.
   if (top.data.status !== "ok") return { ok: false, error: typeof top.data.response === "string" ? top.data.response : (JSON.stringify(top.data.response) ?? top.data.status), statuses: [] };
   const kind = action.kind === "leverage" ? "default" : action.kind;
-  const response = typed(kind).safeParse(top.data.response);
+  // Hyperliquid answers a cancel by client order id as a cancel.
+  const response = (action.kind === "cancel" ? typed("cancel").or(typed("cancelByCloid")) : typed(kind)).safeParse(top.data.response);
   if (!response.success) throw unreadable(`Hyperliquid answered the ${action.kind} with ${JSON.stringify(top.data.response)?.slice(0, 160)}.`);
   if (action.kind === "leverage") return { ok: true, error: null, statuses: [] };
   const count = action.kind === "order" ? action.orders.length : action.cancels.length;

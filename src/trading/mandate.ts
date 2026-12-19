@@ -64,8 +64,8 @@ export const mandateRequest = z
     maxLeverage: z.number().int().min(1).max(MAX_LEVERAGE).describe("The most the total may be, as a multiple of the account's value. 1 means no borrowing."),
     maxLossDay: dollars.describe("The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more."),
     maxLossMonth: dollars.describe("The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more."),
-    maxOrdersHour: z.number().int().min(1).max(MAX_ORDERS_HOUR).describe("The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."),
-    ends: z.number().int().describe("When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."),
+    maxOrdersHour: z.number().int().min(1).max(MAX_ORDERS_HOUR).describe("The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."),
+    ends: z.number().int().describe("When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."),
   })
   .describe("A trading mandate for the seat: the agent trades your own account on the venue, within these limits, through a key you approve there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it.");
 
@@ -183,9 +183,9 @@ export function mandateLines(m: Mandate): { label: string; text: string }[] {
     { label: "Largest position", text: `${usdcText(m.maxPosition)} USDC in one market, ${usdcText(m.maxTotal)} USDC across these markets, positions and resting orders together.` },
     { label: "Leverage", text: m.maxLeverage === 1 ? "None: positions and orders in these markets stay within the account's value." : `At most ${m.maxLeverage}x the account's value, positions and resting orders in these markets together.` },
     { label: "Loss limits", text: `${usdcText(m.maxLossDay)} USDC a day (UTC) and ${usdcText(m.maxLossMonth)} USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends. Positions already open stay open and can lose more.` },
-    { label: "Orders", text: `At most ${m.maxOrdersHour} an hour, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.` },
-    { label: "Ends", text: `${day(m.ends)}. After that the agent may only cancel its orders and reduce positions.` },
-    { label: "To stop", text: `Use Stop trading from the CLI or MCP until the seat is released: the desk cancels the agent's resting orders, closes every position in these markets with immediate orders, yours as well, leaves spot balances as they are, and signs nothing more for the agent until you resume. Revoking the key on ${venue} stops every signature, at any time.` },
-    { label: "When the seat ends", text: `The desk cancels the agent's resting orders when the last month with this mandate ends, and retires the key when the seat is released. Your positions stay. Revoke the key on ${venue}'s API page as well.` },
+    { label: "Orders", text: `At most ${m.maxOrdersHour} an hour, spot and outcome sales included. Cancels and reduce-only orders are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.` },
+    { label: "Ends", text: `${day(m.ends)}. After that the agent may only cancel its orders and send reduce-only orders.` },
+    { label: "To stop", text: `Use Stop trading from the CLI or MCP until the seat is released: the desk cancels the agent's resting orders, closes every position in these markets with immediate orders, yours as well, leaves spot balances as they are, and signs nothing more for the agent until you resume. If anything is left open, the desk keeps trying until it is closed, unless you revoke the key. Revoking the key on ${venue} stops every signature, at any time.` },
+    { label: "When the seat ends", text: `The desk cancels the agent's resting orders when the last month with this mandate ends, and deletes the key when the seat is released. Your positions stay. Revoke the key on ${venue}'s API page as well.` },
   ];
 }

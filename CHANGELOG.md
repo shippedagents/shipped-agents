@@ -117,14 +117,20 @@ All notable changes to this project are recorded here. The format follows
   and the desk's guard signs only orders, cancels and margin settings with it, each checked against the account read at
   that moment. A buy more than 10% above the price now, or a sale more than 10% below it (0.05 on an outcome), is
   refused. `seat stop-trading` and the MCP tool `seat_stop_trading` cancel the agent's orders and close the positions in
-  the mandate's markets, reading the account again until nothing worth $10 or more is open, up to three rounds, and the
-  stop holds until `seat resume-trading` or `seat_resume_trading`; `seat trading` reads the record. Within a minute of a
-  mandate no longer allowing an order of the agent's, the desk cancels it, and a seat is released only once none may
-  still rest. Each order carries a client order id the desk records before sending it, so it can look for an order whose
-  answer was lost. The desk keeps every seat's requests inside Hyperliquid's limit for one address, with room set aside
-  for Stop trading. Off unless a desk sets `SA_TRADING=1`. Not ready for mainnet, which takes `SA_TRADING_MAINNET=1` as
-  well and which no release file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet
-  ([Trading on a seat](docs/hire/trading.md)).
+  the mandate's markets, reading the account again until nothing worth $10 or more is open, up to three rounds, then one
+  round at a time until the account is flat, waiting longer while nothing changes, with a `stop_failing` alert after the
+  second run, or at once when the seat's key is revoked, which ends the retries; the stop holds until `seat
+  resume-trading` or `seat_resume_trading`, and `seat trading` reads the record. Within a minute of a mandate no longer
+  allowing an order of the agent's, the desk cancels it, and a seat is released only once none may still rest; the
+  release deletes the seat's key. Each order carries a client order id the desk records before sending it, so it can
+  find and cancel an order whose answer was lost until its signed action expires by Hyperliquid's clock; until then it
+  counts toward the limits, and a new opening order in its market is refused. The mandate's end is measured by that
+  clock too, and nothing opens while the desk's own is more than 5 seconds off. Holdings count at what selling them into
+  the book would fetch. The desk keeps every seat's requests inside Hyperliquid's limit for one address, in a count that
+  survives a restart, with room set aside for Stop trading and a wait whenever Hyperliquid answers 429. Off unless a
+  desk sets `SA_TRADING=1`. Not ready for mainnet, which takes `SA_TRADING_MAINNET=1` as well and which no release file
+  may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet ([Trading on a
+  seat](docs/hire/trading.md)).
 - Shipped's bond pool, behind `SA_BOND_POOL=1`. The desk generates and seals one more wallet, `bond-pool`, which sends
   each job's bond to the job's agent just before the agent posts it, exactly the bond the client signed, and each job's
   gas as the job needs it. At settlement the agent sends what it collected for the job, the bond back and the pay, to

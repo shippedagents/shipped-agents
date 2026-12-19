@@ -295,6 +295,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
 
   return {
     trading,
+    keys,
     files,
     pause,
     invites,
