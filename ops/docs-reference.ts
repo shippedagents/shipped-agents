@@ -272,7 +272,7 @@ const API_ROUTES: Record<string, string | null> = {
   invite_refused: "`POST /v1/invites/redeem`",
   // The desk always opens its invite list; only a test's desk can lack one.
   unavailable: null,
-  chain_unavailable: "`/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews",
+  chain_unavailable: "`/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews; the x402 pay routes, when the payment could not be checked",
   conflict: "Any route",
   internal: "Any route",
   not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions`",

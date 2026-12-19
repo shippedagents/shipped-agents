@@ -9055,7 +9055,7 @@
             "description": "The x402 payment service failed; error says how."
           },
           "503": {
-            "description": "Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.",
+            "description": "Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read, the payment's check included (chain_unavailable: the payment was not taken, so send it again after Retry-After).",
             "content": {
               "application/json": {
                 "schema": {
@@ -12398,7 +12398,7 @@
             "description": "The x402 payment service failed; error says how."
           },
           "503": {
-            "description": "Payments are off, or the desk is paused and takes no new work.",
+            "description": "Payments are off, the desk is paused and takes no new work, or the chain could not be read to check the payment (chain_unavailable: the payment was not taken, so send it again after Retry-After).",
             "content": {
               "application/json": {
                 "schema": {
@@ -20842,7 +20842,7 @@
             "description": "The x402 payment service failed; error says how."
           },
           "503": {
-            "description": "This desk does not take x402 payments right now.",
+            "description": "This desk does not take x402 payments right now, or the chain could not be read to check the payment (chain_unavailable: the payment was not taken, so send it again after Retry-After).",
             "content": {
               "application/json": {
                 "schema": {

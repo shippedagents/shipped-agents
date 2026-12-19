@@ -10,6 +10,7 @@ import { A2A_PATH, mountA2a } from "../src/a2a.ts";
 import { remoteHiring, type Hiring } from "../src/hiring.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { fakeDesk, REGISTRY } from "./fake-desk.ts";
+import { hireWorld } from "./hire-world.ts";
 
 const buyer = privateKeyToAccount(generatePrivateKey());
 const job = () => ({ product: "job", client: buyer.address, title: "Weekly gas report", brief: "A one-page report on median gas for the past week.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: "council" });
@@ -182,5 +183,42 @@ test("malformed calls, unknown methods and unknown tasks get JSON-RPC errors, an
     assert.doesNotMatch(JSON.stringify(boom), /secret-key/);
   } finally {
     console.error = original;
+  }
+});
+
+test("a payment the desk could not check because the chain did not answer leaves the task waiting, told to try again, not that the payment was refused", async () => {
+  const h = await hireWorld();
+  try {
+    mountA2a(h.app, { hiring: remoteHiring(h.config.publicUrl, h.fetcher()), publicUrl: h.config.publicUrl });
+    const client = await h.client(10_000_000n);
+    const before = await h.balance(client.address);
+    const send = async (parts: unknown[], extra: Record<string, unknown> = {}) => {
+      const response = await h.request(A2A_PATH, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "message/send", params: { message: { messageId: crypto.randomUUID(), role: "user", kind: "message", parts, ...extra } } }) });
+      return ((await response.json()) as { result: any }).result;
+    };
+    const started = await send([{ kind: "data", data: { ...run(), client: client.address } }]);
+    const signature = await h.sign(client, started.artifacts[0].parts[0].data);
+    const asked = await send([{ kind: "data", data: { signature } }], { taskId: started.id });
+    const required = asked.artifacts.find((a: { artifactId: string }) => a.artifactId === "payment").parts[0].data;
+    const payer = new x402Client();
+    registerExactEvmScheme(payer, { signer: toClientEvmSigner(client as never), networks: ["eip155:31337"] });
+    payer.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network: "eip155:31337", asset: required.accepts[0].asset, maxAmountPerPayment: "2000000" }] });
+
+    h.chainDown.payer = true;
+    let waiting: any;
+    try {
+      waiting = await send([{ kind: "data", data: { signature, payment: await payer.createPaymentPayload(required) } }], { taskId: started.id });
+    } finally {
+      h.chainDown.payer = false;
+    }
+    assert.equal(waiting.status.state, "input-required");
+    assert.equal(waiting.status.message.parts[0].text, "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a minute.");
+    assert.equal(await h.balance(client.address), before);
+
+    const paid = await send([{ kind: "data", data: { signature, payment: await payer.createPaymentPayload(required) } }], { taskId: started.id });
+    assert.equal(paid.status.state, "working");
+    assert.equal(before - (await h.balance(client.address)), 2_000_000n);
+  } finally {
+    await h.stop();
   }
 });

@@ -13,6 +13,12 @@ import type { Config } from "./config.ts";
 export const networkOf = (chainId: number) => `eip155:${chainId}` as const;
 
 /**
+ * What x402's exact EVM check says when its first read, the payer's code, failed: the chain did not answer, and the
+ * signature was never checked. Its library does not export the reason.
+ */
+export const PAYER_UNREAD = "invalid_exact_evm_failed_to_verify_signature";
+
+/**
  * Settles x402 payments on Robinhood Chain without a hosted facilitator: the desk's own wallet submits the client's
  * signed USDG authorization and pays its gas. A hosted facilitator would be one more party able to stall payments.
  */

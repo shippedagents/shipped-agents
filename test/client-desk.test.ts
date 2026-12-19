@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { custom, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, ShippedError, type ClientOptions, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, ShippedError, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
 import { checkRun } from "../src/runreport.ts";
 import { seatMessage } from "../src/signing.ts";
@@ -237,6 +237,30 @@ test("a desk that raises the price between the quote and the payment gets nothin
   assert.match((error as Error).message, /The quote says 2 USDG and the desk now asks for 3 USDG/);
   assert.equal(await h.balance(buyer.address), before, "nothing was paid");
   assert.equal(client.spent(), 0n);
+});
+
+test("a payment the desk could not check because the chain did not answer is a refusal to try again, counted against nothing, and the hire resumes", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const before = await h.balance(buyer.address);
+  const request = { product: "run" as const, client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs." };
+  let hire: Hire | undefined;
+  h.chainDown.payer = true;
+  const error = await client
+    .commissionRun(request, { maxPrice: "2", onProgress: (p) => void (p.hire && (hire = p.hire)) })
+    .then(() => null, (e: unknown) => e)
+    .finally(() => (h.chainDown.payer = false));
+  assert.ok(error instanceof DeskRefusal, String(error));
+  assert.deepEqual([error.status, error.code, error.retryAfter, error.message], [503, "chain_unavailable", 60, "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a minute."]);
+  assert.doesNotMatch(error.message, /signature/i);
+  assert.equal(await h.balance(buyer.address), before, "nothing was paid");
+  assert.equal(client.spent(), 0n, "and nothing is counted against the limit");
+
+  assert.ok(hire, "the hire was saved before the payment");
+  const { task } = await client.commissionRun(request, { maxPrice: "2", resume: hire });
+  assert.equal(before - (await h.balance(buyer.address)), 2_000_000n);
+  assert.equal(h.till.forTask(task.id)[0]!.state, "held");
+  assert.equal(client.spent(), 2_000_000n);
 });
 
 test("the till the desk publishes is the only payee the client pays, and a pinned till must agree", async () => {

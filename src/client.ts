@@ -878,7 +878,8 @@ export function createClient(options: ClientOptions = {}) {
     try {
       answer = await api.send("POST", path, { body, headers: { "PAYMENT-SIGNATURE": payment }, accept: [402, 409], signal });
     } catch (error) {
-      if (error instanceof DeskRefusal && error.status < 500 && error.status !== 429) release();
+      // A desk that could not reach the chain to check the payment did not take it: it counts against nothing.
+      if (error instanceof DeskRefusal && ((error.status < 500 && error.status !== 429) || error.code === "chain_unavailable")) release();
       throw error;
     }
     if (answer.status === 409) {

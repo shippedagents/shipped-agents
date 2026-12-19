@@ -295,6 +295,31 @@ test("hire checks the brief before the wallet signs, and a decline signs nothing
   assert.equal(run.asked.length, 0, "nothing to confirm");
 });
 
+test("hire run whose payment the desk could not check, because the chain did not answer, says to try again with the command that resumes it", async () => {
+  const key = generatePrivateKey();
+  const buyer = privateKeyToAccount(key).address;
+  await h.mint(buyer, 10_000_000n);
+  const before = await h.balance(buyer);
+  const t = terminal(key);
+  h.chainDown.payer = true;
+  let code: number;
+  try {
+    code = await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2"]);
+  } finally {
+    h.chainDown.payer = false;
+  }
+  assert.equal(code, EXIT.refused, t.text());
+  const quoteId = /hire run --resume ([0-9a-f-]{36}) --yes --max 2$/m.exec(t.text())?.[1];
+  assert.ok(quoteId, t.text());
+  assert.match(t.text(), /^The desk could not reach the chain to check your payment\. Nothing was charged\. Try again in a minute\. To pay again: /m);
+  assert.doesNotMatch(t.text(), /signature|refused the payment/i);
+  assert.equal(await h.balance(buyer), before, "nothing was paid");
+
+  const again = terminal(key);
+  assert.equal(await again.run(["hire", "run", "--resume", quoteId, "--yes", "--max", "2"]), EXIT.ok, again.text());
+  assert.equal(before - (await h.balance(buyer)), 2_000_000n);
+});
+
 test("hire run pays over x402 with a ceiling, and the public report verifies as JSON", async () => {
   const key = generatePrivateKey();
   await h.mint(privateKeyToAccount(key).address, 10_000_000n);
