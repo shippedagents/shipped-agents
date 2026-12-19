@@ -24,7 +24,7 @@ import { checkRefund, payArgs, REFUND_ABI, refundNonce, signedBy, wellFormed, ty
 import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "./subagents/check.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
-import { checkEvidence } from "./runner/part.ts";
+import { checkEvidence } from "./runner/evidence-check.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
