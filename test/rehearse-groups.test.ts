@@ -70,6 +70,8 @@ test("the CI steps that start a fork run once more on fork trouble only", () => 
   assert.equal(retryReason(0, STALE), null, "a passing run is not run again");
   assert.equal(retryReason(1, `Error: ${STALE}`), STALE);
   assert.match(retryReason(1, "TimeoutError: The request took too long to respond.\n\nURL: http://127.0.0.1:8611\nRequest body: {}")!, /^A request to the fork did not answer in time/);
+  // As a desk read met it on #219: anvil gave the failed fetch as the revert reason.
+  assert.match(retryReason(1, 'Error: USDG on Robinhood Chain: its domain could not be read (The contract function "DOMAIN_SEPARATOR" reverted with the following reason:\nfailed to get account for 0x68184C449E1a8f3).')!, /^The fork could not fetch state it had not read yet/);
   assert.equal(retryReason(1, "AssertionError [ERR_ASSERTION]: the rotation moved every unit"), null, "an assertion failure is never run again");
 });
 

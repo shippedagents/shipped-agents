@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseSignature, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { checkJob, COUNCIL, COUNCIL_MIN_FEE, createClient, DEEDS, hashJson, silenceSplit } from "@shippedcalls/sdk";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -1407,8 +1407,12 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const seatId = qa.terms.agentId;
       const [seenA, seenB]: [Request[], Request[]] = [[], []];
       const [sa, sb] = [await sign(a, qa), await sign(b, qb)];
-      const [ra, rb] = await Promise.all([payQuote(a, qa, sa, seenA), payQuote(b, qb, sb, seenB)]);
-      assert.deepEqual([ra.status, rb.status].sort(), [202, 409]);
+      const [ra, rb] = await payAtOnce([(before) => payQuote(a, qa, sa, seenA, API, before), (before) => payQuote(b, qb, sb, seenB, API, before)]) as [Response, Response];
+      const statuses = [ra.status, rb.status].sort();
+      // What the winner's settlement reads on the fork is not read ahead; a fork that cannot read new state by now fails
+      // here, with this script's patience, as fork trouble.
+      if (statuses.join() !== "202,409") await pub.getCode({ address: fresh().address });
+      assert.deepEqual(statuses, [202, 409], `one payment takes the seat and the other is refused; the desk answered ${await answered([ra, rb])}`);
       const [winner, loser, loserSeen, won] = ra.status === 202 ? [a, b, seenB, ra] : [b, a, seenA, rb];
       assert.equal(await usdgOf(loser.address), 5_000_000n, "the loser kept every unit");
       for (const req of loserSeen) {
@@ -2140,17 +2144,62 @@ const sign = (account: PrivateKeyAccount, quote: Quoted) => {
   const m = quote.typedData.message;
   return account.signTypedData(engagementTypedData(4663, registry, { agentId: BigInt(m.agentId!), client: m.client as Address, provider: m.provider as Address, start: BigInt(m.start!), end: BigInt(m.end!), termsHash: m.termsHash as Hex, nonce: BigInt(m.nonce!), deadline: BigInt(m.deadline!) }));
 };
-const payer = (account: PrivateKeyAccount, seen: Request[] = []) => {
+/** What runs before each request a payer sends, the paid one included. */
+type BeforeSend = (req: Request) => Promise<void>;
+const payer = (account: PrivateKeyAccount, seen: Request[] = [], before?: BeforeSend) => {
   const buyer = new x402Client();
   registerExactEvmScheme(buyer, { signer: toClientEvmSigner(account as never, pub as never), networks: ["eip155:4663"] });
   buyer.setSpendControls({ maxAmountPerPayment: "$5" });
-  return wrapFetchWithPayment(((input: string | URL | Request, init?: RequestInit) => {
+  return wrapFetchWithPayment((async (input: string | URL | Request, init?: RequestInit) => {
     const req = new Request(input, init);
     seen.push(req.clone());
+    await before?.(req);
     return fetch(req);
   }) as typeof fetch, buyer);
 };
-const payQuote = (account: PrivateKeyAccount, quote: Quoted, signature: Hex, seen?: Request[], base = API) => payer(account, seen)(`${base}/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+const payQuote = (account: PrivateKeyAccount, quote: Quoted, signature: Hex, seen?: Request[], base = API, before?: BeforeSend) => payer(account, seen, before)(`${base}/v1/quotes/${quote.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+/**
+ * What the desk's x402 check reads before it takes a payment, read first on the fork: the payer's code, then the
+ * transfer simulated. On a fork both are state not read before, fetched from its RPC, and x402 reports a read that
+ * failed as a refused payment (`invalid_exact_evm_failed_to_verify_signature` when the code could not be read), so a
+ * stalled RPC would look like the desk refusing. Read here, with this script's patience, a stall fails as fork trouble.
+ */
+async function preread(req: Request) {
+  const header = req.headers.get("payment-signature");
+  if (!header) return;
+  const { authorization: auth, signature } = decodePaymentSignatureHeader(header).payload as { authorization: { from: Address; to: Address; value: string; validAfter: string; validBefore: string; nonce: Hex }; signature: Hex };
+  const { v, r, s, yParity } = parseSignature(signature);
+  await pub.getCode({ address: auth.from });
+  await pub.simulateContract({ account: app.deskAccount.address, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [auth.from, auth.to, BigInt(auth.value), BigInt(auth.validAfter), BigInt(auth.validBefore), auth.nonce, Number(v ?? BigInt(yParity + 27)), r, s] });
+}
+
+/**
+ * Payments sent together: each paid request waits, once `preread` has read what it needs, until every payment is
+ * signed and read, so all of them reach the desk at once. A payment that ends early lets the others go; a read that
+ * fails sends none. Throws the first error once every payment has ended.
+ */
+async function payAtOnce(pays: ((before: BeforeSend) => Promise<Response>)[]): Promise<Response[]> {
+  const all = Promise.withResolvers<void>();
+  all.promise.catch(() => {});
+  let read = 0;
+  const before: BeforeSend = async (req) => {
+    if (!req.headers.get("payment-signature")) return;
+    await preread(req).catch((error: unknown) => {
+      all.reject(error);
+      throw error;
+    });
+    if (++read === pays.length) all.resolve();
+    await all.promise;
+  };
+  const ended = await Promise.allSettled(pays.map((pay) => pay(before).finally(() => all.resolve())));
+  const failed = ended.find((e) => e.status === "rejected");
+  if (failed) throw failed.reason;
+  return ended.map((e) => (e as PromiseFulfilledResult<Response>).value);
+}
+
+/** Each answer's status and what the desk said, for a failure message. */
+const answered = async (answers: Response[]) => (await Promise.all(answers.map(async (r) => `${r.status} ${(await r.clone().text()).slice(0, 300)}`))).join("; ");
+
 /** Shipped's SDK for a wallet. */
 const shipped = (account: PrivateKeyAccount) => createClient({ account, rpc: LOCAL, chainId: 4663 });
 
