@@ -151,7 +151,7 @@ export interface DeskDeps {
   limits: Limiter;
   holdings: Holdings;
   usage: SeatUsage;
-  catalog?: Pick<Catalog, "resolve" | "skillAt" | "secretsOf">;
+  catalog?: Pick<Catalog, "resolve" | "skillAt" | "secretsOf" | "live">;
   screen?: Screening;
   log?: Logger;
   /** A seat started or a top-up settled, so the seat's agent needs float from the treasury now. */
@@ -168,6 +168,8 @@ export interface DeskDeps {
   invited?: (wallet: string) => void;
   /** The system-prompt text of the skills a job or a run with these terms loads, to size its first request. */
   skillsPrompt?: (terms: Terms) => string;
+  /** Whether a job with these catalog skills loads, in full, the skill with this hash (src/skills/seat.ts). */
+  jobSkill?: (pins: readonly CatalogPin[], hash: Hash) => boolean;
   /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
   trading?: Pick<Trading, "mandateFor"> | null;
   /** Shipped's bond pool (src/pool/pool.ts): when it is on, job bonds come from it, and an agent needs only its gas. */
@@ -185,7 +187,7 @@ export interface DeskDeps {
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -298,15 +300,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * open quotes on it. A client that chose an agent gets that one if it is free for the product, and is told which are
    * otherwise.
    */
-  function agentFor(request: QuoteRequest, caller?: string): Agent {
+  function agentFor(request: QuoteRequest, caller?: string, pins: readonly CatalogPin[] = []): Agent {
     const price = request.product === "job" ? priceOf(request, config, singleJob(request)) : null;
     const bond = request.product === "job" ? bondFor(request, price!) : 0n;
     // The pool is one for every agent: a hire it cannot bond is refused before any agent is looked at.
     const full = price !== null && bondPool ? bondPool.room(bond, { client: request.client, caller }) : null;
     if (full) poolRefuses(full, "signed");
     const blocked: (number | null)[] = [];
+    // An agent whose message for this client goes out through a skill the request does not load is passed over.
+    let unsendable: string | null = null;
     const available = (row: AgentRow) => {
       if (!freeFor(row, request.product, pool.ready)) return false;
+      const missing = signingSkillMissing(row, request, pins);
+      if (missing) {
+        unsendable = missing;
+        return false;
+      }
       if (price === null) return true;
       const retryAt = jobBlocked(row, price, bond);
       if (retryAt === undefined) return true;
@@ -317,6 +326,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (request.product === "seat" && request.agentId) throw new DeskError(400, "bad_request", "A renewal keeps its seat's agent. Leave agent out.");
       const chosen = pool.get(request.agent);
       if (chosen && available(chosen.row)) return chosen;
+      if (unsendable) throw new DeskError(409, "skill_unavailable", unsendable);
       const refusal = blocked[0];
       const free = store.agents.list().filter((row) => row.agent_id !== request.agent && available(row)).map((row) => row.agent_id);
       if (refusal !== undefined && !free.length) refuseJob([refusal]);
@@ -338,6 +348,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const row = byLoad(store, store.agents.list().filter(available))[0];
     if (!row && blocked.length) refuseJob(blocked);
+    if (!row && unsendable) throw new DeskError(409, "skill_unavailable", unsendable);
     const agent = row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);
     return agent;
@@ -474,13 +485,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
     try {
-      const agent = agentFor(request, caller);
+      const agent = agentFor(request, caller, pins);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent, pins), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
       const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
@@ -610,8 +621,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     refuseWallet(client, "client", route);
     if (!renewal(row)) invited(client);
     admit(client);
-    // A job under the hire minimum is taken only while the invited route is on and its client is still on the list.
-    if (row.product === "job" && config.hire && BigInt(row.price) < config.hire.min && !(config.invitedSingleJobs && listed(client))) throw new DeskError(400, "below_hire_minimum", `A job hire on this desk is at least ${usdg(config.hire.min)}. This quote is under it. Nothing was recorded or charged. Ask for a new quote.`);
+    // A job under the hire minimum is taken only when its signed terms carry the invitation, the invited route is still
+    // on and its client is still on the list.
+    if (row.product === "job" && config.hire && BigInt(row.price) < config.hire.min && !(termsOfRow(row).invitedSingle && config.invitedSingleJobs && listed(client))) throw new DeskError(400, "below_hire_minimum", `A job hire on this desk is at least ${usdg(config.hire.min)}. This quote is under it. Nothing was recorded or charged. Ask for a new quote.`);
     stillOffered(termsOfRow(row));
     // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
     const unsent = inputsUnsent(row.id, route);
@@ -889,11 +901,32 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return config.invitedSingleJobs && request.product === "job" && request.parts === undefined && request.subagents !== true && visibilityOf(request) === "parties" && listed(request.client);
   }
 
-  /** What a job's terms say the agent signs for its client: its pinned message, when the client is one of its payers. */
-  function signsFor(request: QuoteRequest, agent: Agent) {
+  /**
+   * Why `row` cannot take this job request: it signs a message for this client that goes out through a skill the
+   * request does not load. Null when it signs nothing for the client, or the request loads the skill.
+   */
+  function signingSkillMissing(row: AgentRow, request: QuoteRequest, pins: readonly CatalogPin[]) {
     if (request.product !== "job" || request.parts !== undefined || visibilityOf(request) !== "parties") return null;
-    const pin = config.pinnedSigning.find((p) => p.agentId === agent.row.agent_id && isAddressEqual(p.wallet, agent.account.address) && p.payers.some((payer) => isAddressEqual(payer, request.client)));
-    return pin ? { signer: agent.account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek } : null;
+    const pin = config.pinnedSigning.find((p) => p.agentId === row.agent_id && isAddressEqual(p.wallet, row.wallet as Address) && p.payers.some((payer) => isAddressEqual(payer, request.client)));
+    if (!pin?.skill || jobSkill?.(pins, pin.skill.hash)) return null;
+    return sendingSkill(row.agent_id, pin.skill.hash);
+  }
+
+  /** What a client's job request has to name for agent `agentId` to send its signed message through the skill with `hash`. */
+  function sendingSkill(agentId: string, hash: Hash) {
+    const listed = catalog?.live().find((s) => s.hash.toLowerCase() === hash.toLowerCase());
+    if (!listed) return `Agent ${agentId} sends the message it signs for this wallet through a skill the catalog does not list now, so it cannot take the job. Nothing was signed.`;
+    return `Agent ${agentId} sends the message it signs for this wallet through the catalog skill ${listed.product.id}. Name ${listed.product.id} in skills and ask again. Nothing was signed.`;
+  }
+
+  /** What a job's terms say the agent signs for its client: its pinned message, when the client is one of its payers. */
+  function signsFor(job: { product: string; client: Address; parts?: unknown; visibility?: "public" | "parties" }, agent: Agent, pins: readonly CatalogPin[]) {
+    if (job.product !== "job" || job.parts !== undefined || (job.visibility ?? "parties") !== "parties") return null;
+    const pin = config.pinnedSigning.find((p) => p.agentId === agent.row.agent_id && isAddressEqual(p.wallet, agent.account.address) && p.payers.some((payer) => isAddressEqual(payer, job.client)));
+    if (!pin) return null;
+    // The skill that sends the signature is part of what the client signs for, and the job has to load it.
+    if (pin.skill && !jobSkill?.(pins, pin.skill.hash)) throw new DeskError(409, "skill_unavailable", sendingSkill(agent.row.agent_id, pin.skill.hash));
+    return { signer: agent.account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek, ...(pin.skill ? { skillHash: pin.skill.hash } : {}) };
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
@@ -915,7 +948,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
-      usable(row.agent_id);
+      const current = usable(row.agent_id);
+      // The message the client signed for is still the one the agent's wallet signs, with the same skill to send it.
+      if (terms.signs && canonical(terms.signs) !== canonical(signsFor(terms, current, terms.catalog ?? []))) throw new DeskError(409, "signer_changed", "The agent no longer signs the message this quote names. Nothing was recorded or charged. Ask for a new quote.");
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
       // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of

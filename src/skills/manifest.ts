@@ -31,6 +31,7 @@ export const RUNTIME_TOOLS = [
   "buy_card",
   "card_status",
   "sign_typed_data",
+  "sign_pinned_message",
   "email_send",
   "email_reply",
   "email_threads",

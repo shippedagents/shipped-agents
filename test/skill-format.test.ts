@@ -233,6 +233,7 @@ test("MCP servers are validated strictly against the declared hosts and secrets"
   refusedManifest(server({ tools: ["pay_transfer"] }), /name of a built-in tool/);
   // The workroom's tool, though no hire with a workroom has connectors.
   refusedManifest(server({ tools: ["shell"] }), /shell is the name of a built-in tool/);
+  refusedManifest(server({ tools: ["sign_pinned_message"] }), /sign_pinned_message is the name of a built-in tool/);
   refusedManifest(server({ tools: ["a b"] }), /not a tool name/);
   refusedManifest(server({ name: "Search_1" }), /lowercase letters/);
   refusedManifest(server({ transport: "sse" }), /transport is not an MCP field/);

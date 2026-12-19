@@ -9,12 +9,17 @@ import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { openInvites } from "../src/invites.ts";
 import { buildQuote, quoteRequest } from "../src/quote.ts";
 import { signingPins } from "../src/pinned/settings.ts";
+import { loadSkills } from "../src/skills/load.ts";
+import { byLoad } from "../src/agents.ts";
+import { submitHash, type ProductInput } from "../src/catalog.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
+import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { fakeDesk, recording, REGISTRY } from "./fake-desk.ts";
 import { signing } from "./pinned-world.ts";
 
 // A desk that takes hires of at least 100 USDG, parts of at least 5, and lets invited wallets hire one private part.
-const HIRES = { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_INVITED_SINGLE_JOBS: "1" };
+const HIRES = { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_INVITED_SINGLE_JOBS: "1", SA_LIMITS: JSON.stringify({ quoteIp: { burst: 100, perMinute: 100 }, quoteClient: { burst: 100, perMinute: 100 }, openQuotes: 50 }) };
 
 let d: DeskWorld;
 let held: string;
@@ -87,6 +92,92 @@ test("a quote under the hire minimum is accepted only while the route is on and 
   assert.deepEqual(await accept(await quoted()), [202, undefined]);
 });
 
+test("an invited quote under the minimum carries the invitation in its signed terms, and none is accepted under the minimum without it", async () => {
+  const signer = privateKeyToAccount(generatePrivateKey());
+  openInvites(d.store.db).add(signer.address, "a third commissioning client");
+  const invitedQuote = await ask(job(signer.address));
+  assert.equal(invitedQuote.json.private.invitedSingle, true);
+  const atMinimum = await ask(job(signer.address, { amount: "100" }));
+  assert.equal(atMinimum.status, 201, JSON.stringify(atMinimum.json));
+  assert.equal(atMinimum.json.private.invitedSingle, undefined, "a price at the minimum needs no invitation");
+  // The minimum rose after the quote: the client is invited and the route is on, yet its terms grant no invitation.
+  const min = d.config.hire!.min;
+  d.config.hire!.min = 200_000_000n;
+  try {
+    const res = await d.post(`/v1/quotes/${atMinimum.json.quoteId}/accept`, { signature: await d.sign(signer, atMinimum.json as never) });
+    assert.deepEqual([res.status, ((await res.json()) as { error?: string }).error], [400, "below_hire_minimum"]);
+  } finally {
+    d.config.hire!.min = min;
+  }
+});
+
+test("a pinned skill is named in the signed terms, has to load at the quote, and has to be the same at accept", async () => {
+  const agent = d.store.agents.get(free)!;
+  const builtIns = loadSkills({ dataDir: d.config.dataDir }).active;
+  const builtIn = builtIns.find((s) => s.name === "research")!.hash;
+  const another = builtIns.find((s) => s.name === "notes")!.hash;
+  const pinWith = (hash: string) => (d.config.pinnedSigning = signingPins(JSON.stringify([signing({ agentId: free, wallet: agent.wallet, payers: [payer.address], skill: { hash, hosts: ["api.example.test"] } })])));
+  try {
+    pinWith(`0x${"aa".repeat(32)}`);
+    const refused = await ask(job(payer.address, { agent: free }));
+    assert.deepEqual([refused.status, refused.json.error], [409, "skill_unavailable"]);
+    pinWith(builtIn);
+    const quote = await ask(job(payer.address, { agent: free }));
+    assert.equal(quote.status, 201, JSON.stringify(quote.json));
+    assert.equal((quote.json.private.signs as { skillHash?: string }).skillHash, builtIn.toLowerCase());
+    const signature = await d.sign(payer, quote.json as never);
+    // The pin moved to another skill after the client signed.
+    pinWith(another);
+    const res = await d.post(`/v1/quotes/${quote.json.quoteId}/accept`, { signature });
+    assert.deepEqual([res.status, ((await res.json()) as { error?: string }).error], [409, "signer_changed"]);
+    assert.equal(d.store.tasks.forQuote(quote.json.quoteId) ?? null, null, "nothing was recorded");
+  } finally {
+    d.config.pinnedSigning = [];
+  }
+});
+
+/** Lists a catalog skill `id` through the operator's approval, and gives its hash. */
+async function listSkill(id: string) {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([
+    file("SKILL.md", `---\nname: ${id}\ndescription: Sends a signed ballot for the client each week.\n---\n\n# ${id}\n\nCall the API at api.example.test.\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: ["api.example.test"], spend: [], payees: [], secrets: [], publisher: owner.address })),
+  ]);
+  const product: ProductInput = { id, name: id, description: `${id} sends a signed ballot for the client each week.`, site: "https://api.example.test", owner: owner.address, payees: [] };
+  const at = Math.floor(Date.now() / 1000);
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
+  const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
+  assert.equal((await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) })).status, 200);
+  return d.catalog.get(id)!.skill.hash;
+}
+
+test("a payer's job that does not load the pinned agent's sending skill goes to another free agent, or says which skill to name", async () => {
+  const hash = await listSkill("ballot-sender");
+  // The pinned agent is the one a request naming no agent would get: the least busy.
+  const [first, other] = byLoad(d.store, [held, free].map((id) => d.store.agents.get(id)!));
+  const pinned = first!.agent_id;
+  const pinWith = (skillHash: string) => (d.config.pinnedSigning = signingPins(JSON.stringify([signing({ agentId: pinned, wallet: first!.wallet, payers: [payer.address], skill: { hash: skillHash, hosts: ["api.example.test"] } })])));
+  try {
+    pinWith(hash);
+    const elsewhere = await ask(job(payer.address));
+    assert.equal(elsewhere.status, 201, JSON.stringify(elsewhere.json));
+    assert.equal(elsewhere.json.terms.agentId, other!.agent_id, "the job went to the agent that signs nothing for this payer");
+    assert.equal(elsewhere.json.private.signs, undefined);
+    const named = await ask(job(payer.address, { agent: pinned }));
+    assert.deepEqual([named.status, named.json.error], [409, "skill_unavailable"]);
+    assert.equal(named.json.detail, `Agent ${pinned} sends the message it signs for this wallet through the catalog skill ballot-sender. Name ballot-sender in skills and ask again. Nothing was signed.`);
+    const withSkill = await ask(job(payer.address, { agent: pinned, skills: ["ballot-sender"] }));
+    assert.equal(withSkill.status, 201, JSON.stringify(withSkill.json));
+    assert.equal((withSkill.json.private.signs as { skillHash?: string }).skillHash, hash.toLowerCase());
+    pinWith(`0x${"aa".repeat(32)}`);
+    const unlisted = await ask(job(payer.address, { agent: pinned }));
+    assert.equal(unlisted.json.detail, `Agent ${pinned} sends the message it signs for this wallet through a skill the catalog does not list now, so it cannot take the job. Nothing was signed.`);
+  } finally {
+    d.config.pinnedSigning = [];
+  }
+});
+
 test("a pinned worker takes any client's work, and only its payer's terms name its wallet as the signer of the pinned message", async () => {
   const wallet = d.store.agents.get(held)!.wallet as Address;
   const pins = signingPins(JSON.stringify([signing({ agentId: held, wallet, payers: [payer.address] })]));
@@ -123,19 +214,24 @@ test("a client refuses terms whose signer is not the agent's own wallet, and rea
   assert.equal(buildQuote(request, ctx).private.signs, undefined);
 });
 
-test("the client takes a private quote of one part under the hire minimum only from a desk that publishes the invited route", async () => {
-  const desk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000" } });
+test("the client takes a private quote of one part under the hire minimum only with the invitation in its signed terms, from a desk that publishes the route", async () => {
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
-  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: (() => ({})) as never, limit: "1000", maxWait: 5 });
-  const configOf = (invited: boolean) => publicView(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_CHAIN_ID: "4663", ...(invited ? { SA_INVITED_SINGLE_JOBS: "1" } : {}) }));
+  const hires = { SA_DEV: "1", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_INVITED_SINGLE_JOBS: "1" };
+  const configOf = (invited: boolean) => publicView(loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_CHAIN_ID: "4663", ...hires, ...(invited ? {} : { SA_INVITED_SINGLE_JOBS: "0" }) }));
   const ask = { product: "job" as const, client: signer.address, title: "Weekly summary", brief: "Review this week's open items and sign the weekly summary from your own wallet.", amount: "5", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer };
-  for (const [invited, visibility, takes] of [[true, "parties", true], [true, "public", false], [false, "parties", false]] as const) {
+  // An invited desk writes the invitation into the private terms; a desk without a hire minimum quotes the same price without it.
+  const invitedDesk = fakeDesk({ env: hires, invited: true });
+  const plainDesk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000" } });
+  for (const [desk, published, visibility, takes] of [[invitedDesk, true, "parties", true], [plainDesk, true, "parties", false], [invitedDesk, false, "parties", false], [plainDesk, true, "public", false]] as const) {
+    const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: (() => ({})) as never, limit: "1000", maxWait: 5 });
     const request = { ...ask, visibility };
-    const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG, config: configOf(invited) as never };
+    const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG, config: configOf(published) as never };
     const view = await shipped.quote(request);
+    assert.equal(view.private?.invitedSingle, desk === invitedDesk && visibility === "parties" ? true : undefined);
     const document = await (await desk.fetch(view.termsURI)).text();
     const check = () => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed: false });
-    if (takes) assert.doesNotThrow(check, `invited ${invited}, ${visibility}`);
-    else assert.throws(check, (e: unknown) => e instanceof CheckFailed && e.check === "price", `invited ${invited}, ${visibility}`);
+    const label = `${desk === invitedDesk ? "invitation in the terms" : "no invitation"}, route ${published ? "published" : "not published"}, ${visibility}`;
+    if (takes) assert.doesNotThrow(check, label);
+    else assert.throws(check, (e: unknown) => e instanceof CheckFailed && e.check === "price", label);
   }
 });

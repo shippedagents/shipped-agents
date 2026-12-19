@@ -8,6 +8,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the
+  client signs for the invitation itself; the client library and the desk at accept take a quote under the minimum
+  only with it. Where a pinned message names a skill, its `signs` carries `skillHash`. A payer's request that does
+  not load that skill goes to another free agent, or, naming the pinned agent, is refused with the catalog skill to
+  name (409 `skill_unavailable`); accept is refused when the message changed after the quote (409 `signer_changed`);
+  `sign_pinned_message` is offered only while that skill is loaded at the version the job pins, and only a request
+  under it sends the signature. A funded job whose message the desk no longer signs as agreed, or whose skill would
+  not load, is given up before the agent posts its bond, and again at the start of the work.
 - Pinned holdings and messages, each off unless its setting is present. `SA_PINNED_HOLDINGS` names, for each agent, a
   token it buys once with ETH from its own wallet through a fixed pool of ETH and that token, with the most ETH in, the
   least it holds of the token once bought, the most its gas may cost, a slippage of at most 1% and the time it holds the

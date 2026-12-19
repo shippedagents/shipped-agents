@@ -55,9 +55,11 @@ export function pinnedFor(pins: readonly SigningPin[], { task, terms, agentId, w
   if (task.product !== "job" || terms.product !== "job" || !privateHire(terms) || terms.parts?.length || terms.subagents || task.funded_at === null) return null;
   if (task.agent_id !== agentId || terms.agentId !== agentId || !isAddressEqual(terms.agentWallet, wallet)) return null;
   if (!isAddressEqual(task.client as Address, terms.client)) return null;
-  // The client signed for exactly this: the terms name the wallet, the domain, the type and the weekly limit.
+  // The client signed for exactly this: the terms name the wallet, the domain, the type, the weekly limit and the skill
+  // that sends the signature, or no skill where the pin names none.
   const signs = terms.signs;
   if (!signs || !isAddressEqual(signs.signer, wallet) || signs.perWeek !== pin.perWeek || signs.domain.toLowerCase() !== domainSeparator({ domain: pin.domain }).toLowerCase() || signs.type.toLowerCase() !== keccak256(stringToBytes(pin.encodeType)).toLowerCase()) return null;
+  if (signs.skillHash?.toLowerCase() !== pin.skill?.hash) return null;
   return pin.payers.some((p) => isAddressEqual(p, terms.client)) ? pin : null;
 }
 
@@ -214,8 +216,13 @@ export const hasJournal = (db: DatabaseSync) => db.prepare("select 1 from sqlite
 
 export interface PinnedSigning {
   tool: ToolSpec;
-  /** A request's body with each placeholder for a digest this task signed filled in, and what takes every signature of the task back out of its answer. */
-  fill: (host: string, headers: Record<string, string>, body: string | null) => Promise<{ body: string | null; redact: (value: unknown) => unknown }>;
+  /** The one skill that may send the signature, and the hosts both it and the message allow; absent where the pin names none. */
+  skill?: { hash: Hex; hosts: string[] };
+  /**
+   * A request's body with each placeholder for a digest this task signed filled in, and what takes every signature of
+   * the task back out of its answer. `skillHash` is the hash of the skill the request goes out under.
+   */
+  fill: (host: string, headers: Record<string, string>, body: string | null, skillHash?: string) => Promise<{ body: string | null; redact: (value: unknown) => unknown }>;
 }
 
 /** The pinned signing tool and its placeholders for one run of one task. `tx` runs its work in one store transaction. */
@@ -296,10 +303,14 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
     return redact;
   }
 
-  async function fill(host: string, headers: Record<string, string>, body: string | null) {
+  const skill = pin.skill && { hash: pin.skill.hash, hosts: pin.skill.hosts.filter((h) => pin.hosts.includes(h)) };
+
+  async function fill(host: string, headers: Record<string, string>, body: string | null, skillHash?: string) {
     if (Object.values(headers).some((v) => new RegExp(PLACEHOLDER.source).test(v))) throw new PolicyError("signature_in_header", "Put the signature's placeholder in the request's body. Nothing was sent.");
     const digests = [...new Set([...(body ?? "").matchAll(PLACEHOLDER)].map((m) => m[1]!.toLowerCase() as Hex))];
     if (digests.length && !pin.hosts.includes(host)) throw new PolicyError("signature_host", `A signature goes only to ${pin.hosts.join(" or ")}. Nothing was sent.`);
+    // Another skill may declare the same host; only the pinned one sends the signature.
+    if (digests.length && skill && (skillHash?.toLowerCase() !== skill.hash || !skill.hosts.includes(host))) throw new PolicyError("signature_skill", "Only the skill this job's message names sends its signature, to a host both allow. Nothing was sent.");
     for (const digest of digests) {
       const row = journal.get(pin.agentId, digest);
       if (!row || row.task_id !== taskId) throw new PolicyError("signature_unknown", `No message with digest ${digest} was signed in this task. Sign it with sign_pinned_message first. Nothing was sent.`);
@@ -310,5 +321,5 @@ export function pinnedSigner({ pin, db, tx, account, taskId, log = () => {}, now
     return { body: filled, redact: await scrubber() };
   }
 
-  return { tool, fill };
+  return { tool, fill, ...(skill ? { skill } : {}) };
 }

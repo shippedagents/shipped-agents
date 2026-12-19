@@ -270,7 +270,7 @@ function scrubbed(error: unknown, redact: (value: unknown) => unknown): ToolErro
 const sentence = (text: string) => text.replace(/\.$/, "");
 
 /** Refusals `http_request` returns before it counts a request against a skill's limit. */
-const UNCOUNTED = /^(bad_input|unknown_skill|skill_needed|host_not_declared|over_skill_requests|secret_|card_|bad_header|bad_reference|headers_too_large)/;
+const UNCOUNTED = /^(bad_input|unknown_skill|skill_needed|host_not_declared|over_skill_requests|signature_(host|skill|unknown|in_header)|secret_|card_|bad_header|bad_reference|headers_too_large)/;
 
 /**
  * Requests made under each skill so far in a task, from its transcript, so a restart does not hand a skill its whole
@@ -397,6 +397,13 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return skill;
   };
   const declaring = (host: string) => ctx.skills.filter((s) => s.hosts.includes(host));
+  // The skill a pinned message names, loaded in full from the image or at the catalog version the job's terms pin.
+  const sender = ctx.pinned?.skill;
+  const pinnedSkill = sender && ctx.skills.find((s) => {
+    if (s.mode !== "full" || s.hash?.toLowerCase() !== sender.hash || !s.hosts.some((h) => sender.hosts.includes(h))) return false;
+    if (s.builtIn) return s.source === "built-in";
+    return s.source === "catalog" && (ctx.signingPins ?? []).some((p) => p.id === s.product?.id && p.version === s.product.version && p.hash.toLowerCase() === sender.hash);
+  });
   const ownSite = (host: string) => ctx.ownHosts.some((own) => sameSite(host, own));
   // A run's terms say the client owns the product its docs are for, so a catalog product on that site is the client's.
   const hirer: Hirer = { client: ctx.hirer.client, own: [...ctx.hirer.own, ...ctx.skills.flatMap((s) => (s.product && s.hosts.some(ownSite) ? [s.product.owner] : []))] };
@@ -750,7 +757,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const skill = skillOf(input.skill) ?? found[0] ?? null;
         const declared = skill?.hosts.includes(url.host) || viaOwnHost;
         if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
-        const signed = ctx.pinned ? await ctx.pinned.fill(url.host, input.headers ?? {}, input.body ?? null) : null;
+        const signed = ctx.pinned ? await ctx.pinned.fill(url.host, input.headers ?? {}, input.body ?? null, skill && skill === pinnedSkill ? skill.hash : undefined) : null;
         const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: signed ? signed.body : (input.body ?? null) }, (id) => ctx.cards?.open(id, who) ?? null);
         const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
         const redact = (value: unknown) => {
@@ -999,9 +1006,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     (s.mode === "full" && s.source === "catalog" && ctx.signingPins.some((pin) =>
       pin.id === s.product?.id && pin.version === s.product.version && pin.hash === s.hash))));
   const signable = config.signDomains.filter((d) => signingSkills.some((s) => s.sign?.some((ref) => sameDomain(d, ref))));
-  // A task with a pinned message signs that one and nothing else.
-  if (ctx.pinned) tools.push(ctx.pinned.tool);
-  else if (signable.length) {
+  // A task with a pinned message signs that one and nothing else, and only while the skill that sends it is loaded.
+  if (ctx.pinned) {
+    if (!sender || pinnedSkill) tools.push(ctx.pinned.tool);
+  } else if (signable.length) {
     tools.push(
       tool({
         name: "sign_typed_data",
