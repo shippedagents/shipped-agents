@@ -301,7 +301,7 @@ test("a bond the pool takes back from an agent with a refund order out leaves th
   assert.ok(BigInt(taken!.amount) < back);
 });
 
-test("an order its holder sent while the desk was down, on a job that owed none, is booked as the pool's loss", async () => {
+test("an order its holder sent while the desk was down, on a job that owed none, is booked as the pool's loss and comes off the client's room for bonds", async () => {
   const hire = await delivered();
   await hire.rule("silence");
   // The desk is down from here to past the order's date. Its agent's wallet holds the pool's float.
@@ -312,6 +312,7 @@ test("an order its holder sent while the desk was down, on a job that owed none,
   await landed(sent);
   const lostBefore = U(Number(pool.status().lostThisWeek));
   const madeGood = totals("made_good");
+  const room = gas.earnedBy(hire.client.address);
   await passes(4);
   assert.equal(hire.task().state, "refunded", hire.task().error ?? "");
   assert.equal(rowOf(hire.id).state, "taken");
@@ -319,4 +320,6 @@ test("an order its holder sent while the desk was down, on a job that owed none,
   const bondLost = hire.job().bond - due.bondBack;
   assert.equal(U(Number(pool.status().lostThisWeek)) - lostBefore, bondLost + U(50), "the order and the bond's fee are the pool's loss");
   assert.equal(totals("made_good") - madeGood >= U(50), true, "and the books count the order as made good");
+  assert.equal(room - gas.earnedBy(hire.client.address), U(50), "and it comes off what the client's paid hires earned, its room for bonds");
+  assert.equal(pool.bonding(hire.client.address, U(10)).earned, room - U(50));
 });

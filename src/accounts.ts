@@ -9,6 +9,7 @@ import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
 import type { Product, Store, TaskRow } from "./store.ts";
 import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN } from "./refund.ts";
+import { takenBy } from "./refunds.ts";
 import { ofKey } from "./subagents/table.ts";
 
 /**
@@ -158,11 +159,12 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
     },
     /**
      * What a client's hires paid in full and accepted brought in, net: each job's pay as booked at its settlement, after
-     * the registry's fee and anything paid back to the client out of it.
+     * the registry's fee and anything paid back to the client out of it, less what the client took with refund orders it
+     * sent on jobs that owed none.
      */
     earnedBy(client: string): bigint {
       const rows = all<{ revenue: string }>("select s.revenue from job_settlements s join tasks t on t.id = s.task_id where lower(t.client) = lower(?) and t.earned = 1", client);
-      return rows.reduce((sum, r) => sum + BigInt(r.revenue), 0n);
+      return rows.reduce((sum, r) => sum + BigInt(r.revenue), 0n) - takenBy(db, client);
     },
     /** Every version this process signed at a wallet's nonce, oldest first: what a stuck nonce holds and since when. */
     versions(chainId: number, wallet: Address, nonce: number): GasRow[] {

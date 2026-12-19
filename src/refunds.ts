@@ -51,6 +51,12 @@ export function refundsHeld(db: DatabaseSync, agentId: string): bigint {
   return (db.prepare("select refund from part_refunds where state = 'open' and agent_id = ?").all(agentId) as { refund: string }[]).reduce((sum, r) => sum + BigInt((JSON.parse(r.refund) as Refund).amount), 0n);
 }
 
+/** What a client took with orders it sent on jobs that owed none, in USDG base units. */
+export function takenBy(db: DatabaseSync, client: string): bigint {
+  schema(db);
+  return (db.prepare("select r.refund from part_refunds r join tasks t on t.id = r.task_id where r.state = 'taken' and lower(t.client) = lower(?)").all(client) as { refund: string }[]).reduce((sum, r) => sum + BigInt((JSON.parse(r.refund) as Refund).amount), 0n);
+}
+
 /** What a task shows of its refund: the order of one of its deliveries, or null when that one carries none. */
 export function refundOfTask(db: DatabaseSync, taskId: string, delivery: number): RefundRow | null {
   schema(db);
