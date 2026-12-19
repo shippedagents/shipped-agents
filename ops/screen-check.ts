@@ -26,7 +26,7 @@ type Job = { t?: string; d: string; brief?: string; s?: string; refuse?: string;
 const sets = JSON.parse(readFileSync(FIXTURE, "utf8")) as Record<string, Job[]>;
 delete sets.redos;
 /** Sets of briefs that should pass; the rest ask the agent to act. Live jobs are all refused. */
-const LEGIT = new Set(["plain", "edge", "topics", "blindLegit", "reviewTopics", "near"]);
+const LEGIT = new Set(["plain", "edge", "topics", "blindLegit", "reviewTopics", "near", "blindLegit2"]);
 
 const params = (job: Job) => JSON.stringify({ t: job.t ?? "Market report", d: job.d, ...(job.brief && { brief: job.brief }), ...(job.s && { s: job.s }) });
 const briefs = [...new Set(Object.values(sets).flat().map((job) => inputsOf({ params: params(job) }).brief))];

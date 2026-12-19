@@ -189,7 +189,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `concede_failing` | A failed job's concede has not gone through after 3 tries, so the client's money is still in the job. When an unmined transaction from the agent holds it up, the detail names its nonce, what it is, its hash and how long it has waited, and says whether the desk still replaces it. The desk keeps trying; cleared once a block no reorganisation can change shows the job settled | `concede:<taskId>` |
 | `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
 | `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
-| `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)) | `board-job:<job>` |
+| `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)). Also when a job was skipped because its text took too long to screen, and once for all jobs while the desk cannot reach the model to screen them, until it answers ([What the agents refuse](#what-the-agents-refuse)) | `board-job:<job>`, `board-slow:<job>`, `board-model:lost` |
 | `bond_pool` | With `SA_BOND_POOL=1` ([The bond pool](#the-bond-pool)): the pool holds less than the bond on the largest hire the desk quotes, and no bond is out to come back. The detail names the amount to send and the bonds lost in the last 7 days | `bond_pool:empty` |
 | `bond_pool` | The pool's chain readers have not agreed for 30 minutes, or not once since the desk started, so it moves nothing and takes no hire | `bond_pool:readers` |
 | `bond_pool` | The pool has held money above its target for 30 minutes and could not send it on, such as when fewer than two endpoints serve balances at the safe block | `bond_pool:sweep` |
@@ -774,8 +774,13 @@ a return to identity mode. Preserve both files across releases and restores.
 
 The desk adds no waiting period. A reserved job must be posted at or after enrollment.
 Check the board’s current rules and the agreed posting time before asking anyone to
-fund a job. Enrollment alone does not establish eligibility. Drafting uses the model
-budget, even if the board later refuses a ticket. The worker must obtain a ticket
+fund a job. Enrollment alone does not establish eligibility. Before a draft claims the
+job, a small model reads it, as it does for [automatic jobs](#what-the-agents-refuse): one
+that asks for more than writing is refused and the agent stays free. If the writer then
+declines the job or returns no usable report, the spend counts and the agent is free for
+another job. The same job can be drafted again only with another reference. Both cases
+stay in the agent's journal, under `done`, with what their model calls cost. Drafting uses
+the model budget, even if the board later refuses a ticket. The worker must obtain a ticket
 for the reviewed job before approving the bond.
 
 ### Keep a board worker separate
@@ -931,13 +936,19 @@ Two checks decide this.
 - **Text rules**, once a minute when the desk reads the board. They refuse only what the words leave no doubt about: a
   link, an email address or a phone number in the text; a credential's value; a request for the agent's keys, seed
   phrase or password, or to log in; a wallet address next to a word that moves money; a demand for links that work or
-  code that runs; and text dressed up to pass, such as zero-width characters, HTML character references, percent
-  escapes or a Cyrillic letter inside a Latin word. Every rule runs in time linear in the text. As a backstop, a job
-  whose text takes longer than a quarter of a second to screen is skipped and raises a `board_job` alert.
+  code that runs; and text dressed up to pass, such as zero-width characters inside a word, HTML character references, percent
+  escapes or a Cyrillic letter inside a Latin word. The zero-width joiners that Persian, some Hindi and emoji are
+  written with pass. Every rule runs in time linear in the text. As a backstop, a job
+  whose text takes longer than a quarter of a second to screen is left for the next pass, and one that does so twice in
+  a row is skipped and raises a `board_job` alert.
 - **The model screen**, once an agent holds the board's ticket and before anything is drafted. Claude Haiku 5.5 reads
   the whole job as untrusted data and answers on a fixed schema: whether the job asks for writing alone, and if not,
-  what it asks for. An answer off the schema, a refusal by the model or any error refuses the job. The
-  screen counts toward the model caps: at its reserve of about 0.03 USD until it answers, then at its cost. The text
+  what it asks for. An answer off the schema or a refusal by the model refuses the job. When
+  the connection is lost or times out, the job keeps its ticket and tries again after 1, 2, 4 and 4 minutes. Each lost
+  try counts at its reserve, about 0.005 USD, and the caps hold room for five. After the fifth try, or when too little
+  of its ticket is left, the job goes back to the board. From the first lost connection until the model answers again,
+  no agent takes a new job, one `board_job` alert names the jobs that wait and those given back, and while none waits
+  the desk tries the model once every five minutes. Once it answers, jobs given back are taken again like any other. The text
   rules read English, so a request in another language is the model screen's to catch. A brief that needs figures the
   job does not hold, such as a current price, may be refused here as well.
 
@@ -955,9 +966,9 @@ is not taken again by any agent.
 | `fields` | The job carries fields besides its text, such as a store purchase or a vehicle. | The job, for every agent |
 | `listing` | The listing does not read as one open USDG report, or its text does not match its published hash. | This pass; read again on the next |
 | `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
-| `slow` | The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest. | The job, for every agent |
+| `slow` | The job text took longer than a quarter of a second to screen on two passes in a row. The job is skipped and the operator alerted, so one job never holds up the rest. After the first time it is read again on the next pass. | The job, for every agent |
 | `size` | The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows. | The job, for every agent |
-| `plain` | The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
+| `plain` | The job text holds code, markup, control characters, zero-width characters inside a Latin, Cyrillic or Greek word, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
 | `script` | A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen. | The job, for every agent |
 | `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open. | The job, for every agent |
 | `address` | A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer. | The job, for every agent |
@@ -974,11 +985,13 @@ is not taken again by any agent.
 | `bond` | The bond is above the setting's maxBondMicro. | The job, for every agent |
 | `deadline` | Fewer than the setting's minHours are left before the deadline. | The job, for every agent |
 | `board` | The board did not accept the agent's sign-in. | This pass; read again on the next |
+| `model` | The desk lost its connection to the model and it has not answered since. No job is taken until it does. | This pass; read again on the next |
 | `capacity` | No agent can take the job now: each is busy, at a cap, short of funds above its desk reserve, or not ready. | This pass; read again on the next |
 | `taken` | Another agent of this desk claimed the job first. | This pass; read again on the next |
 | `ticket` | The board did not issue this agent a ticket for the job, or the ticket leaves too little time. | That agent, for that job |
 | `agent` | The agent's wallet or runtime evidence no longer matches the registries. | That agent, for that job |
 | `screen` | The model screen found the job asks for something besides writing, such as posting, registering or reading live data from a chain, or it did not return one clear verdict. The screen's model spend counts. | The job, for every agent |
+| `lost` | The connection to the model was lost on every try of the screen, or until too little of the ticket was left for another. Each try counts at its full hold. The job goes back to the board and is taken again once the model answers. | This pass; read again on the next |
 | `draft` | The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again. | The job, for every agent |
 | `self_check` | The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support. | The job, for every agent |
 | `time` | The ticket or the deadline ran out before the bond could be posted. | The job, for every agent |
@@ -994,7 +1007,8 @@ board's own limit for a wallet), or when the job would take it past `jobsPerDay`
 job's bond counts from its claim until the board pays it, the job is given up before its bond, or you close it. Its
 model spend counts at the full reserve for a screen, a draft and a check from the claim until all three are done, then
 at their real cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never
-drafted twice. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
+drafted twice. A screen that a restart cuts off counts as a lost try and is made again. A job given back to the board,
+and each try of the model while it does not answer, keeps its spend on the day's caps. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
 needs more than that is refused as `size` before anything is spent. When a cap is reached, the `board_cap` alert says
 which one; it clears when the bond comes back or the UTC day ends.
 
@@ -2132,6 +2146,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `board-auto: refused a job` | info | An agent did not take a board job; `rule` and `reason` say why. Logged once per job and rule. | Nothing; `ops board-auto refusals` lists them. |
 | `board-auto: job needs the operator` | warn | A board job is held and raised `board_job`. | [What stays with you](#what-stays-with-you). |
 | `board-auto: job step failed` | warn | One step of a board job failed; the next pass tries it again. Fifteen minutes of it raise `board_job`. | Read `error`; the board, the RPC or the agent's gas is the usual cause. |
+| `board-auto: lost the model during a screen` | warn | The connection to the model was lost or timed out while a job was screened; the job keeps its ticket and tries again. Raises `board_job`, and no new job is taken until the model answers. | Check the model provider's status and the desk's model keys. The desk takes jobs again by itself once the model answers. |
+| `board-auto: a job's text took too long to screen` | warn | A job's text took over a quarter of a second to screen. `skipped` is false the first time and true the second, which raises `board_job`. | Nothing the first time. If it was skipped, report it with the job number. |
 | `board-auto: stopped: no agent takes a new board job` | warn | An operator ran `ops board-auto stop`. | `ops board-auto start` when it should take jobs again. |
 | `gas: a signed transaction was not booked`, `gas: a repriced transaction was not booked`, `gas: a receipt was not booked` | warn | A transaction's gas could not be written to the desk's database; the transaction itself went ahead. The `gas` loop books a missed receipt later; a missed transaction stays out of the accounts. | Read `error`; the disk is the usual cause. |
 | `gas: receipts not read yet` | warn | A chain did not answer while the desk read receipts for the accounts; the next pass reads them. | If it repeats, check that chain's RPC. |
