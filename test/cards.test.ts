@@ -221,3 +221,11 @@ test("discovery states invitation requirements and shows fixed job prices once",
   assert.doesNotMatch(open.llmsTxt(), /invite-only/);
   assert.match(open.llmsTxt(), /1 to 10 USDG/);
 });
+
+test("a hire cannot cost less than one part in the public price or example", () => {
+  const { cards } = setup({ SA_HIRE_MIN: "2", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "50" });
+  for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard())]) {
+    assert.match(text, /5 to 50 USDG/);
+    assert.doesNotMatch(text, /2 to 50 USDG/);
+  }
+});
