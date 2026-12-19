@@ -3,15 +3,20 @@ import { createDecipheriv, createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { secp256k1 } from "@noble/curves/secp256k1";
-import { decodeFunctionData, erc20Abi, hashStruct, keccak256, stringToHex, zeroAddress, type Address, type Hash } from "viem";
+import { decodeFunctionData, erc20Abi, hashStruct, keccak256, stringToHex, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CHAIN_ID, SendError, USDG, type Chains } from "../src/chain.ts";
-import { zeniJob as job } from "../src/board/contract.ts";
-import { openOtc, otcRequest } from "../src/board/otc.ts";
+import { board, zeniJob as job } from "../src/board/contract.ts";
+import { openOtc, otcRequest, otcSeller, sample } from "../src/board/otc.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { spendingNow } from "../src/gas.ts";
+import { opsRoutes } from "../src/operator.ts";
 import { readWant, seaport, seaportDomain, wants } from "../src/board/otc-wire.ts";
 import { withBoardLock } from "../src/board/worker.ts";
 
 const digest = (s: string) => keccak256(stringToHex(s));
+/** The buyer's order book, as SA_OTC_URL names it inside SA_PINNED. */
+const BOOK = "https://otc.example.test/otc/v0/wants";
 const now = job.created + 3600;
 const buyer = privateKeyToAccount(generatePrivateKey());
 const key = secp256k1.utils.randomPrivateKey();
@@ -40,14 +45,14 @@ test("the seller only accepts explicit exact terms, defaults to dry runs and nev
 });
 
 test("buy requests must match the pinned ID, buyer, pair, lot, expiry, encryption key, signature and ceiling", async () => {
-  const valid = await readWant(offer, now, async () => book([entry]));
+  const valid = await readWant(offer, now, async () => book([entry]), BOOK);
   assert.equal(valid.buyerSigned, true);
   assert.equal(valid.total, 94_400n);
-  const pinned = await readWant(offer, now, async () => book([{ id: wantId, want }]));
+  const pinned = await readWant(offer, now, async () => book([{ id: wantId, want }]), BOOK);
   assert.equal(pinned.buyerSigned, false);
-  await assert.rejects(readWant({ ...offer, buyer: job.poster }, now, async () => book([{ id: wantId, want }])));
+  await assert.rejects(readWant({ ...offer, buyer: job.poster }, now, async () => book([{ id: wantId, want }]), BOOK));
   for (const rows of [[], [entry, entry], [{ ...entry, signature: digest("bad") }], [{ ...entry, want: { ...want, nonce: 98n } }]]) {
-    await assert.rejects(readWant(offer, now, async () => book(rows)));
+    await assert.rejects(readWant(offer, now, async () => book(rows), BOOK));
   }
   for (const change of [
     { token: USDG }, { payToken: job.token }, { maker: job.wallet }, { qtyWei: job.reward - 1n },
@@ -55,12 +60,12 @@ test("buy requests must match the pinned ID, buyer, pair, lot, expiry, encryptio
   ]) {
     const changed = { ...want, ...change };
     const id = hashStruct({ types: wants, primaryType: "Want", data: changed });
-    await assert.rejects(readWant({ ...offer, wantId: id }, now, async () => book([{ id, want: changed }])));
+    await assert.rejects(readWant({ ...offer, wantId: id }, now, async () => book([{ id, want: changed }]), BOOK));
   }
   const impostor = privateKeyToAccount(generatePrivateKey());
   const bad = await impostor.signTypedData({ domain, types: wants, primaryType: "Want", message: want });
-  await assert.rejects(readWant(offer, now, async () => book([{ ...entry, signature: bad }])), /signature/);
-  await assert.rejects(readWant(offer, now, async () => new Response("[]", { headers: { "content-type": "text/plain" } })));
+  await assert.rejects(readWant(offer, now, async () => book([{ ...entry, signature: bad }]), BOOK), /signature/);
+  await assert.rejects(readWant(offer, now, async () => new Response("[]", { headers: { "content-type": "text/plain" } }), BOOK));
 });
 
 function fixture() {
@@ -80,13 +85,20 @@ function fixture() {
     },
   };
   const agent = { id: BigInt(job.agentId), account, row: { kind: "pool", status: "idle" } };
-  const flags = { paused: true, rejected: false, lostReceipt: false, active: false, failPost: false, unknown: false, gas: 1n, blocked: [] as Address[] };
+  const flags = {
+    paused: true, rejected: false, lostReceipt: false, active: false, failPost: false, unknown: false, gas: 1n, blocked: [] as Address[],
+    rows: [entry] as unknown[],
+    /** What the nth reading sees differently from the chain's state, as when it moves between two readings. */
+    tamper: (_: number): Partial<typeof state> => ({}),
+  };
+  const purposes: (string | undefined)[] = [];
+  let readings = 0;
   const env = {
     SA_REPORT_BOARD: JSON.stringify({ origin: job.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", poster: job.poster,
       rewardMicro: 5_000_000, totalMicro: 5_250_000, maxBondMicro: 250_000, gasWei: "1000000000", modelNanos: 100, names: [job.name] }),
   };
   const ctx = {
-    config: { env, chainId: CHAIN_ID, operators: [job.poster], paused: true, dev: false, blockedWallets: flags.blocked, blocked: [] },
+    config: { env, chainId: CHAIN_ID, operators: [job.poster], paused: true, dev: false, blockedWallets: flags.blocked, blocked: [], otcUrl: BOOK },
     enclave: { mode: "tdx", composeHash: digest("deployment"), sealer: { seal: (v: Buffer) => v, open: (v: Buffer) => v } },
     store: { db, tasks: { forAgent: () => flags.active ? [{ state: "paid", job_id: 1, outcome: null }] : [] } },
     pool: { get: () => agent, all: () => [agent], ready: () => true, rotating: () => false },
@@ -104,16 +116,17 @@ function fixture() {
   function start() {
     return openOtc(ctx, chains, {
       now: () => state.at, identity: async () => digest("identity"),
-      read: async () => ({ block: 90n, value: { ...state } }),
+      read: async () => ({ block: 90n, value: { ...state, ...flags.tamper(++readings) } }),
       request: async (url, opts) => {
         assert.equal(opts?.redirect, "error");
-        if (opts?.method === "GET") return book([entry]);
-        assert.equal(String(url), "https://206-189-237-229.sslip.io/otc/v0/wants/" + wantId + "/offers");
+        if (opts?.method === "GET") return book(flags.rows);
+        assert.equal(String(url), BOOK + "/" + wantId + "/offers");
         posts.push(JSON.parse(String(opts?.body)));
         if (flags.failPost) throw new Error("untrusted response");
         return Response.json({ ok: true, wantId, seller: job.wallet });
       },
       broadcast: async (_, sender, tx, record) => {
+        purposes.push(spendingNow()?.purpose);
         assert.equal(sender.address, job.wallet);
         assert.equal(tx.to, job.token);
         assert.equal(tx.value, undefined);
@@ -133,7 +146,7 @@ function fixture() {
       },
     });
   }
-  return { db, state, signatures, flags, writes, posts, start, run: start() };
+  return { db, ctx, chains, state, signatures, flags, writes, posts, purposes, start, run: start() };
 }
 
 test("no approval or signature before payment, return of bond, buyer checks, desk idleness and operator pause", async (t) => {
@@ -249,4 +262,108 @@ test("an approval recovered after a lost receipt can only be used for the same o
   await assert.rejects(start()({ ...send, price: "0.000232" }), /Revoke/);
   await start()(send);
   assert.deepEqual(writes, [job.reward]);
+});
+
+test("a reading is refused unless the board, Seaport and the token run the agreed code and the job is the agreed one", async () => {
+  const code = { board: "0x60016001", seaport: "0x60026002", token: "0x60036003" } as Record<string, Hex>;
+  const pins = { board: keccak256(code.board!), seaport: keccak256(code.seaport!), token: keccak256(code.token!) };
+  const reader = (change: { number?: bigint; code?: Record<string, Hex>; row?: Record<number, unknown> } = {}) => ({
+    getBlock: async () => ({ hash: digest("block"), number: change.number ?? 90n, timestamp: BigInt(now) }),
+    getCode: async ({ address }: { address: Address }) => ({ ...code, ...change.code })[address === board ? "board" : address === seaport ? "seaport" : "token"],
+    readContract: async ({ functionName }: { functionName: string }) => {
+      if (functionName === "jobOf") {
+        const row: unknown[] = [job.poster, job.wallet, job.reward, 0n, BigInt(job.created), BigInt(job.deadline), 7n, 255, 3, job.paramsHash, digest("report"), job.token];
+        for (const [i, value] of Object.entries(change.row ?? {})) row[Number(i)] = value;
+        return row;
+      }
+      return { getCounter: 1n, getOrderStatus: [true, false, 0n, 0n], allowance: 0n, balanceOf: 1n }[functionName];
+    },
+    getTransactionCount: async () => 11,
+  }) as never;
+  assert.equal((await sample(reader(), 90n, undefined, pins)).paid, true);
+  const changes: [string, Parameters<typeof reader>[0]][] = [["block", { number: 91n }], ["board", { code: { board: "0x00" } }], ["seaport", { code: { seaport: "0x00" } }], ["token", { code: { token: "0x00" } }]];
+  for (const [name, change] of changes) await assert.rejects(sample(reader(change), 90n, undefined, pins), /Unrecognized OTC contracts/, name);
+  // Poster, reward, created, deadline, kind, params and the asset must be the agreed job's.
+  for (const [i, value] of [[0, buyer.address], [2, job.reward - 1n], [4, BigInt(job.created) + 1n], [5, BigInt(job.deadline) + 1n], [7, 1], [9, digest("other")], [11, USDG]] as const) {
+    await assert.rejects(sample(reader({ row: { [i]: value } }), 90n, undefined, pins), /agreed ZENI assignment/, `field ${i}`);
+  }
+  // Paid means settled, delivered, with a report, to the Reader.
+  for (const [i, value] of [[8, 2], [6, 0n], [10, zeroHash], [1, buyer.address]] as const) {
+    assert.equal((await sample(reader({ row: { [i]: value } }), 90n, undefined, pins)).paid, false, `field ${i}`);
+  }
+});
+
+test("the last reading before posting must still show payment, the bond back, the exact allowance, the same counter and time to fill", async (t) => {
+  const reason = /Check payment, counter, expiry and allowance before posting/;
+  for (const change of [{ paid: false }, { balance: job.reward + job.bond - 1n }, { allowance: job.reward - 1n }, { bondAllowance: 1n }, { counter: 2n }, { at: Number(want.expiry) - 30 }]) {
+    const { db, flags, posts, signatures, run } = fixture();
+    t.after(() => db.close());
+    // The first reading opens the request and the second checks the approval; the third is the one before posting.
+    flags.tamper = (n) => (n === 3 ? change : {});
+    await assert.rejects(run(send), reason, JSON.stringify(change, (_, v) => typeof v === "bigint" ? String(v) : v));
+    assert.equal(posts.length + signatures.length, 0);
+  }
+});
+
+test("a new offer after an expired one waits for its reading to show no late fill and the expiry passed", async (t) => {
+  const later = { ...want, expiry: want.expiry + 1600n, nonce: want.nonce + 1n };
+  const laterId = hashStruct({ types: wants, primaryType: "Want", data: later });
+  for (const change of [{ status: [false, false, 1n, 4n] as [boolean, boolean, bigint, bigint] }, { at: Number(want.expiry) - 1 }]) {
+    const { db, state, flags, posts, run } = fixture();
+    t.after(() => db.close());
+    await run(send);
+    state.at = Number(want.expiry) + 100;
+    await run(revoke);
+    flags.rows = [entry, { id: laterId, want: later }];
+    const reads = { n: 0 };
+    flags.tamper = () => (++reads.n === 3 ? change : {});
+    await assert.rejects(run({ ...send, wantId: laterId }), /before posting/);
+    assert.equal(posts.length, 1, "only the first offer was posted");
+  }
+});
+
+test("a price under half the buyer's limit is taken for a slip of unit and refused", async () => {
+  // The buyer pays up to 0.000241 USDG for each whole token.
+  assert.equal((await readWant({ ...offer, price: "0.000121" }, now, async () => book([entry]), BOOK)).total, 48_400n);
+  for (const price of ["0.00012", "0.0000236", "0.000001"]) {
+    await assert.rejects(readWant({ ...offer, price }, now, async () => book([entry]), BOOK), /under half the buyer's limit/, price);
+  }
+});
+
+test("the Reader's approvals for a sale book their gas as a sale", async (t) => {
+  const { db, state, run, purposes } = fixture();
+  t.after(() => db.close());
+  await run(send);
+  state.at += 1800;
+  await run(revoke);
+  assert.deepEqual(purposes, ["sale", "sale"]);
+});
+
+test("the seller exists only beside a manual board, its route answers only then, and it needs the sealed order book", async (t) => {
+  const { db, ctx, chains, start } = fixture();
+  t.after(() => db.close());
+  const board = { run: async () => ({}) };
+  assert.equal(otcSeller(ctx, chains, undefined, undefined), undefined);
+  assert.equal(otcSeller(ctx, chains, board, { tick: async () => {} }), undefined);
+  assert.equal(typeof otcSeller(ctx, chains, board, undefined), "function");
+
+  const calls: unknown[] = [];
+  const otc = async (req: unknown) => (calls.push(req), { ok: true });
+  const deps = { config: loadConfig({ ...DEV_PRICES, SA_DEV: "1" }), store: { tasks: { forAgent: () => [] } }, gas: {}, chains: {}, till: {}, log: { info: () => {}, warn: () => {} } };
+  const status = async (parts: Record<string, unknown>) => {
+    const app = opsRoutes({ ...deps, ...parts } as never, (async (_: unknown, next: () => Promise<void>) => next()) as never);
+    app.onError((error, c) => c.json({ code: Reflect.get(error, "code") }, Reflect.get(error, "status") ?? 500));
+    return (await app.request("/otc", { method: "POST", body: JSON.stringify({ action: "status" }), headers: { "content-type": "application/json" } })).status;
+  };
+  assert.deepEqual([await status({ otc }), await status({ board }), await status({ board, otc, boardAuto: {} }), calls.length], [404, 404, 404, 0]);
+  assert.equal(await status({ board, otc }), 200);
+  assert.deepEqual(calls, [{ action: "status" }]);
+
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_OTC_URL: BOOK }).otcUrl, BOOK);
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_DEV: "1" }).otcUrl, null);
+  for (const url of ["http://otc.example.test/otc/v0/wants", BOOK + "/", BOOK + "?all=1", BOOK + "#top", "https://user@otc.example.test/otc", "https://otc.example.test", "otc.example.test/otc"]) {
+    assert.throws(() => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_OTC_URL: url }), /SA_OTC_URL/, url);
+  }
+  (ctx.config as { otcUrl: string | null }).otcUrl = null;
+  await assert.rejects(start()({ action: "status" }), /SA_OTC_URL/);
 });

@@ -124,7 +124,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     advise: (draft, admit) => screen!.advise(draft, admit),
     screen: async (terms) => (terms.brief.includes("(declined at signing)") ? { decision: "decline" as const, code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model" as const, retryAfter: null } : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
   });
-  screen = createScreen({ db: new DatabaseSync(":memory:"), api: { create: async (params) => reply(String(params.messages[0]!.content)) }, policy: h.policy });
+  screen = createScreen({ verifyForecast: null, db: new DatabaseSync(":memory:"), api: { create: async (params) => reply(String(params.messages[0]!.content)) }, policy: h.policy });
   const built = mkdtempSync(join(tmpdir(), "sa-web-"));
   await buildWeb({ out: built, jobs: "test/web-jobs.ts" });
   // Chromium keeps a page on a public origin from reaching loopback, so the page reads anvil through a stand-in host.

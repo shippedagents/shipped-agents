@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `POST /v1/ops/otc` and `ops otc status|offer|revoke FILE` sell the Reader's paid ZENI board reward for USDG through a
+  Seaport order encrypted to the buyer: dry runs by default, `"send": true` with new hires paused, exactly the reward
+  approved, and a revoke that stops further fills at any time. The order book is `SA_OTC_URL`, sealed in `SA_PINNED`. A
+  price under half the buyer's limit is refused, and the Reader's approvals are booked as `sale` gas. See
+  [Selling a paid board reward](docs/operate/operations.md#selling-a-paid-board-reward).
 - Signed invitations for commissioned forecasts now check the pinned skill, operator receipt and public wallet
   disclosure before review. Drafts carry no verified commission. See [pinned messages](docs/operate/operations.md#sign-a-pinned-message).
 - A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the

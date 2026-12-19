@@ -36,7 +36,7 @@ function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} a
       return reply(brief);
     },
   };
-  const screen = createScreen({ db, api: api === "model" ? model : null, policy, scripted: api === "scripted", now: () => clock });
+  const screen = createScreen({ verifyForecast: null, db, api: api === "model" ? model : null, policy, scripted: api === "scripted", now: () => clock });
   const app = new Hono();
   app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 400) : c.json({ error: "internal" }, 500)));
   const callerOf = (c: Context) => c.req.header("x-test-ip") ?? "203.0.113.7";

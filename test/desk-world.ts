@@ -259,7 +259,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     notices,
     facilitator: facilitator(localFacilitator(facilitatorChains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
-    advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
+    advise: advise ?? createScreen({ verifyForecast: null, db: store.db, api: null, policy }).advise,
     limits,
     auth,
     ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts, pause, invites },

@@ -5,7 +5,7 @@ import { createTestClient, encodeFunctionData, erc20Abi, getAddress, http, kecca
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { MIN_GAS, type Agent, type AgentPool } from "../src/agents.ts";
 import { zeniJob } from "../src/board/contract.ts";
-import { board, boardChain, boardSettings, type Call } from "../src/board/chain.ts";
+import { board, boardChain, boardSettings, boardWallet, type Call } from "../src/board/chain.ts";
 import { CHAIN_ID, connect, IDENTITY_REGISTRY, USDG, type Chains } from "../src/chain.ts";
 import { evidenceHashOf } from "../src/evidence.ts";
 import { bindingOf } from "../src/registry.ts";
@@ -326,4 +326,51 @@ test("ZENI requires its own balance and zero board allowances while retaining th
     await assert.rejects(chain.send(agent, { operation, job }, () => { throw new Error("stop before signing"); }, () => assert.fail()), /stop before signing/);
   }
   assert.deepEqual(txs, [amount, 0n].map(n => [zeniJob.token, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, n] })]));
+});
+
+test("a ZENI transaction goes only from the Reader's wallet, for its job and bond, and no USDG job starts while a ZENI allowance is left", async () => {
+  const s = {
+    ...settings, origin: zeniJob.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", name: zeniJob.name,
+    wallet: zeniJob.wallet, poster: zeniJob.poster, agentId: zeniJob.agentId,
+  };
+  const zeniAllowance = { n: 0n };
+  const reads = {
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 1n }), getBalance: async () => 10n ** 18n, getGasPrice: async () => 1n,
+    estimateGas: async () => 100n, getCode: async () => "0x6000" as Hex,
+    readContract: async ({ functionName, address }: { functionName: string; address: Address }) =>
+      functionName === "allowance" ? (address === USDG ? 0n : zeniAllowance.n) : functionName === "decimals" ? 18 : 10n ** 24n,
+  };
+  const chains = { reads, chain: { id: CHAIN_ID } } as unknown as Chains;
+  const reader = { id: BigInt(zeniJob.agentId), account: { address: zeniJob.wallet } } as Agent;
+  const call = { operation: "approve", job: zeniJob.id } as Call;
+  const stop = () => { throw new Error("stop before signing"); };
+  const zeni = boardWallet(chains, zeniJob.wallet, { bondFloor: floor, bonds: 1n }, "ZENI");
+  await assert.rejects(zeni.send(reader, call, zeniJob.bond, stop, () => assert.fail()), /stop before signing/);
+  const wrong: [string, Promise<void>][] = [
+    ["job", zeni.send(reader, { ...call, job: zeniJob.id + 1 } as Call, zeniJob.bond, stop, () => assert.fail())],
+    ["bond", zeni.send(reader, call, zeniJob.bond - 1n, stop, () => assert.fail())],
+    ["agent", zeni.send({ ...reader, id: 7n } as Agent, call, zeniJob.bond, stop, () => assert.fail())],
+    ["signer", zeni.send({ ...reader, account: { address: wallet } } as Agent, call, zeniJob.bond, stop, () => assert.fail())],
+    ["wallet", boardWallet(chains, wallet, { bondFloor: floor, bonds: 1n }, "ZENI").send({ ...reader, account: { address: wallet } } as Agent, call, zeniJob.bond, stop, () => assert.fail())],
+    ["chain", boardWallet({ ...chains, chain: { id: 1 } } as unknown as Chains, zeniJob.wallet, { bondFloor: floor, bonds: 1n }, "ZENI").send(reader, call, zeniJob.bond, stop, () => assert.fail())],
+  ];
+  for (const [name, sent] of wrong) await assert.rejects(sent, /Wrong ZENI assignment/, name);
+
+  // The job read on two hosts must be the approved one, on the token's own code.
+  const at = {
+    block: 9n, code: true, kind: 255, poster: zeniJob.poster, token: zeniJob.token, paramsHash: zeniJob.paramsHash as Hash, created: zeniJob.created,
+    deadline: zeniJob.deadline, reward: zeniJob.reward, worker: zeroAddress, status: 0, deliverable: zeroHash, locked: 0n, paused: false, houseFunded: false,
+    bondBps: 500n, feeBps: 500n,
+  };
+  const make = (change: Record<string, unknown> = {}, tokenCode = keccak256("0x6000")) =>
+    boardChain(chains, {} as AgentPool, s, measurement, { bondFloor: floor, bonds: 1n }, { agreed: async () => ({ ...at, ...change }) as never, tokenCode });
+  assert.equal((await make().job(zeniJob.id)).job, zeniJob.id);
+  await assert.rejects(make({}, keccak256("0x6001")).job(zeniJob.id), /Unrecognized ZENI code/);
+  for (const change of [{ code: false }, { kind: 1 }, { poster }, { token: USDG }, { paramsHash: digest("other") }, { created: zeniJob.created + 1 }, { deadline: zeniJob.deadline + 1 }, { reward: zeniJob.reward - 1n }]) {
+    await assert.rejects(make(change).job(zeniJob.id), /approved ZENI report/, Object.keys(change)[0]);
+  }
+
+  // A USDG job waits until no ZENI allowance is left.
+  zeniAllowance.n = 1n;
+  await assert.rejects(make().funded(zeniJob.id + 1), /already has a ZENI allowance/);
 });

@@ -26,6 +26,8 @@ const port = parseAbi([
   "function getOrderStatus(bytes32) view returns (bool,bool,uint256,uint256)",
 ]);
 const seaportCode = "0x95809b70c9659c30188db5fdd87103e24b1a55379af8c851fca393aba0224a00";
+/** The code hashes a reading must find: the board's, Seaport's and the token's. Tests stand in their own. */
+const CODES = { board: codeHash, seaport: seaportCode, token: job.tokenCode } as { board: Hash; seaport: Hash; token: Hash };
 const gasCap = 10_000_000_000_000n;
 
 interface Offer {
@@ -52,7 +54,8 @@ interface Context {
   books: Books;
 }
 
-async function sample(r: PublicClient, blockNumber: bigint, recorded?: Offer) {
+/** The job, Seaport and the Reader's balances as one reader sees them at one block, refused unless the contracts and job are the agreed ones. */
+export async function sample(r: PublicClient, blockNumber: bigint, recorded?: Offer, codes = CODES) {
   const { wallet, token } = job;
   const zeni = { address: token, abi: erc20Abi, blockNumber } as const;
   const sp = { address: seaport, abi: port, blockNumber } as const;
@@ -67,8 +70,8 @@ async function sample(r: PublicClient, blockNumber: bigint, recorded?: Offer) {
     r.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet], blockNumber }),
     r.getTransactionCount({ address: wallet, blockNumber }),
   ]);
-  requireBoard(block.hash && block.number === blockNumber && bc && keccak256(bc) === codeHash &&
-    sc && keccak256(sc) === seaportCode && zc && keccak256(zc) === job.tokenCode, "Unrecognized OTC contracts.");
+  requireBoard(block.hash && block.number === blockNumber && bc && keccak256(bc) === codes.board &&
+    sc && keccak256(sc) === codes.seaport && zc && keccak256(zc) === codes.token, "Unrecognized OTC contracts.");
   const [poster, worker, reward, , created, deadline, delivered, kind, state, params, report, asset] = row;
   requireBoard(isAddressEqual(poster, job.poster) && params === job.paramsHash && reward === job.reward
     && created === BigInt(job.created) && deadline === BigInt(job.deadline) && kind === 255 && isAddressEqual(asset, token),
@@ -114,6 +117,8 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
 
   async function run(req: OtcRequest) {
     const fleet = boardFleet((config.env ?? process.env).SA_REPORT_BOARD);
+    const book = config.otcUrl;
+    requireBoard(book, "Set SA_OTC_URL, sealed in SA_PINNED, to the buyer's order book.");
     requireBoard(fleet && fleet.origin === job.origin && isAddressEqual(fleet.poster, job.poster) && config.chainId === CHAIN_ID
       && config.operators.length === 1 && !config.dev && config.paused && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
       "OTC needs the measured Tokyo desk.");
@@ -167,7 +172,7 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
       ready();
       const writes = chains.writer(account);
       requireBoard(writes.chain?.id === CHAIN_ID, "Wrong chain for Seaport approval.");
-      const hash = await spending({ purpose: "holding", agentId }, () =>
+      const hash = await spending({ purpose: "sale", agentId }, () =>
         broadcast(writes, account, { to: token, data, gas, gasPrice, type: "legacy" }, (hash, nonce) => {
           journal.transactions.push({ action: amount ? "approve" : "revoke", hash, nonce, gasCost: String(cost), order });
           save(journal);
@@ -198,8 +203,8 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
       .some((a) => [wallet, token, USDG, seaport, req.buyer].some((w) => isAddressEqual(a, w)))
       && !pool.all().some((a) => isAddressEqual(a.account.address, req.buyer)), "Check the OTC wallet policy.");
     requireBoard(!offer || (offer.soldZENI === "0" && offer.expired),
-      "An OTC order already exists. Check its fills and revoke unused allowance after expiry.");
-    const terms = await readWant(req, Math.max(at.at, now()), request);
+      "An OTC order already exists. Check its fills. A revoke stops further fills at any time; a new offer waits until this one expires unsold.");
+    const terms = await readWant(req, Math.max(at.at, now()), request, book);
     const hash = orderHash(terms, at.counter);
     const plan = {
       wantId: req.wantId, buyer: req.buyer, buyerSigned: terms.buyerSigned, expiry: terms.expiry, orderHash: hash,
@@ -218,7 +223,7 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
     // A lost response can mean the buyer has the signature. Wait out this order even after a crash or a failed POST.
     journal.offer = { wantId: req.wantId, buyer: req.buyer, expiry: terms.expiry, price: req.price, totalMicro: String(terms.total), hash, posted: false };
     save(journal);
-    await postOffer(terms, at.counter, account, request);
+    await postOffer(terms, at.counter, account, request, book);
     journal.offer.posted = true;
     save(journal);
     return { ...plan, approval, posted: true };
@@ -232,4 +237,9 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
       throw new DeskError(409, "board_hold", "OTC operation stopped. Check the order status and allowance before retrying.");
     }
   });
+}
+
+/** The manual seller, on a desk that takes board work by hand only: none beside SA_BOARD_AUTO or without a board. */
+export function otcSeller(ctx: Context, chains: Chains, board: unknown, boardAuto: unknown) {
+  return board && !boardAuto ? openOtc(ctx, chains) : undefined;
 }

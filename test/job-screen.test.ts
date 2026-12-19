@@ -42,7 +42,7 @@ const settings = screenSettings({ SA_SCREEN_PER_CLIENT_HOUR: "3", SA_SCREEN_PER_
 
 before(async () => {
   d = await deskWorld({ env: { SA_LIMITS: JSON.stringify({ quoteIp: { burst: 500, perMinute: 500 }, quoteClient: { burst: 500, perMinute: 500 }, openQuotes: 20 }) }, screen: (terms) => screen.screen(terms), advise: (draft, admit) => screen.advise(draft, admit) });
-  screen = createScreen({ db: new DatabaseSync(":memory:"), api, policy: d.policy, settings });
+  screen = createScreen({ verifyForecast: null, db: new DatabaseSync(":memory:"), api, policy: d.policy, settings });
   poolId = await d.addAgent("pool");
   agentWallet = d.store.agents.get(poolId)!.wallet as Address;
   await d.mint(agentWallet, 5_000_000n);
@@ -141,7 +141,7 @@ test("a review that fails, cannot be read or has no model key is a retry, and no
   assert.equal(reviewed.length - unread, 2, "an answer that cannot be read is asked for once more");
 
   const keyed = screen;
-  screen = createScreen({ db: new DatabaseSync(":memory:"), api: null, policy: d.policy, settings });
+  screen = createScreen({ verifyForecast: null, db: new DatabaseSync(":memory:"), api: null, policy: d.policy, settings });
   try {
     const keyless = await accept("Find the five largest x402 sellers on Base and list each with a source (keyless).");
     assert.deepEqual([keyless.status, keyless.body.error, keyless.retryAfter], [503, "screening_unavailable", null], "asking again does not help, so there is no Retry-After");

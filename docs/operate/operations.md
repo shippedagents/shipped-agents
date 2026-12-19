@@ -846,16 +846,16 @@ An entry written before the desk kept nonces waits only while the node has it. A
 
 The manual board worker can take one reserved ZENI assignment. It checks the poster, token, Reader, reservation, deadline and listing hash against the measured terms. It reads a finalized receipt on two hosts and checks the seller guide against its reviewed digest. The writer sees only plain text. Review the attested report before acceptance and use its review hash again for delivery. Automatic job selection still accepts only USDG.
 
-The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data.
+The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data. The seller is off until `SA_OTC_URL`, the buyer's order book, arrives sealed in `SA_PINNED`, so the partner's host is in no public file and the release still measures it.
 
 Use the same pinned HTTPS origin and operator account as for the board. Give each command a private JSON file with a matching action.
 
 - `ops otc status FILE` takes `{"action":"status"}`. Check the payment, balances, pending transaction, existing order and allowance.
-- `ops otc offer FILE` takes `action` set to `offer`, the buyer's `wantId`, their `buyer` wallet and a decimal string `price` in USDG per whole token. The desk checks the request digest, wallet, assets, quantity, ceiling, expiry and any signature. Confirm the request ID through the partner channel, especially if the public listing omits the signature. The digest binds the encryption key. Check the preview and total before sending.
+- `ops otc offer FILE` takes `action` set to `offer`, the buyer's `wantId`, their `buyer` wallet and a decimal string `price` in USDG per whole token. The desk checks the request digest, wallet, assets, quantity, ceiling, expiry and any signature. A price under half the buyer's limit is refused as a likely slip of unit. Confirm the request ID through the partner channel, especially if the public listing omits the signature. The digest binds the encryption key. Check the preview and total before sending.
 - To submit the reviewed offer, pause new hires, confirm the Reader is idle, and repeat the same request with `"send": true`. The Reader approves exactly the reward and encrypts the order for the buyer. Check status before reopening. The order can settle while the desk is open.
-- `ops otc revoke FILE` takes `{"action":"revoke"}` for a preview. After expiry, pause new hires and add `"send": true` to clear any remaining allowance. Confirm zero allowance and reopen.
+- `ops otc revoke FILE` takes `{"action":"revoke"}` for a preview. With new hires paused, add `"send": true` to set the Reader's Seaport allowance to zero. That stops any further fill at once, before or after the order expires. A new offer waits until the last one has expired unsold, with no allowance left. Confirm zero allowance and reopen.
 
-The buyer chooses which offers to fill. Seaport permits partial fills and anyone holding the decrypted order can settle it at the signed terms. Each fill pays the Reader directly. An interrupted submission may still have reached the buyer. Check the recorded order hash and on-chain fill fraction before any further action. Reconcile the actual token transfers against the buyer's settlement receipt.
+The buyer chooses which offers to fill. The order names no buyer, because Tokyo's buyer takes open orders only: anyone who gets the decrypted order can fill it, in whole or in part, at the signed price. Each fill pays the Reader its exact share directly. The Reader's approvals are booked as `sale` gas. An interrupted submission may still have reached the buyer. Check the recorded order hash and on-chain fill fraction before any further action. Reconcile the actual token transfers against the buyer's settlement receipt.
 
 ## Automatic board work
 
@@ -1434,9 +1434,9 @@ request that does not load that skill goes to another free agent; one that names
 `skill_unavailable`) with the catalog skill to name in `skills`. A quote whose message changed before it was accepted
 is refused at accept (409 `signer_changed`). Nothing is recorded or charged either way.
 
-For a private invitation at the configured job minimum with a pinned forecast skill, the desk checks the worker's recorded
-purchase, signing terms, approved host and public commission disclosure
-before reviewing the signed brief. The brief must cite the receipt, the word `Commissioned` and the public link. The roster
+A job with a pinned forecast skill is taken only as a private invitation of one part at the configured job minimum; the
+desk refuses any other (`commission_mismatch`). For that job it checks the worker's recorded purchase, signing terms,
+approved host and public commission disclosure before reviewing the signed brief. The brief must cite the receipt, the word `Commissioned` and the public link. The roster
 must cover the two UTC weeks ending at the holding deadline. With a sole pinned host of `api.example.com`, the desk reads
 `https://example.com/payout/commissions.json` and checks the public link `https://example.com/payout#commissioned`.
 It sends neither the brief nor a wallet. A mismatch stops the job (`commission_mismatch`). If the disclosure cannot be
@@ -2051,6 +2051,9 @@ The purposes a `gas` line can carry:
 | `sweep` | Sending a job's revenue on |
 | `rotation` | Rotating an agent's wallet |
 | `registration` | Registering a new agent |
+| `holding` | A pinned buy of a token |
+| `sale` | The Reader's Seaport approvals and revokes when it sells a paid board reward |
+| `pool` | The bond pool's transactions |
 | `other` | Anything signed outside these |
 
 The desk books each transaction as it is signed, with its purpose, task, agent and chain, and completes it from the

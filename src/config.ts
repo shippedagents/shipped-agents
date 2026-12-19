@@ -142,7 +142,12 @@ export interface Config {
    */
   invitedSingleJobs: boolean;
   /**
-   * The sha256 of SA_PINNED as the release measures it (SA_PINNED_SHA256), or null. The four pinned settings travel
+   * Where the buyer's order book for the board reward sale is (SA_OTC_URL), or null: the manual seller is off without it.
+   * It travels sealed, so a partner's host is in no public file, and its hash is measured with the rest.
+   */
+  otcUrl: string | null;
+  /**
+   * The sha256 of SA_PINNED as the release measures it (SA_PINNED_SHA256), or null. The pinned settings travel
    * sealed in SA_PINNED, so the compose every agent's evidence serves names none of their targets.
    */
   pinnedHash: string | null;
@@ -721,6 +726,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     pinnedHoldings: holdingPins(sealed.values.SA_PINNED_HOLDINGS),
     pinnedHoldingsCap: null,
     invitedSingleJobs: invitedSingle(sealed.values.SA_INVITED_SINGLE_JOBS, env.SA_HIRE_MIN),
+    otcUrl: otcUrl(sealed.values.SA_OTC_URL),
     pinnedSigning: signingPins(sealed.values.SA_PINNED_SIGNING),
     pinnedHash: sealed.hash,
     pinnedSealed: sealed.sealed,
@@ -772,7 +778,22 @@ function invitedSingle(value: string | undefined, hireMin: string | undefined): 
 }
 
 /** The settings that travel sealed in SA_PINNED, with only SA_PINNED_SHA256, their hash, in the measured compose. */
-export const SEALED_SETTINGS = ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS"] as const;
+/** SA_OTC_URL: the buyer's order book, an https address with a path and nothing after it. */
+function otcUrl(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  let url: URL | null = null;
+  try {
+    url = new URL(value);
+  } catch {
+    // Refused below with the form it takes.
+  }
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.search || url.hash || url.pathname.length < 2 || url.pathname.endsWith("/") || url.href !== value) {
+    throw new Error("SA_OTC_URL is the https address of the buyer's order book, written out in full with its path, as in https://otc.example/otc/v0/wants: no user, query, fragment or trailing slash.");
+  }
+  return value;
+}
+
+export const SEALED_SETTINGS = ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS", "SA_OTC_URL"] as const;
 type Sealed = (typeof SEALED_SETTINGS)[number];
 
 /** The sha256, in hex, a release measures for SA_PINNED: of its exact value as sent. */
@@ -781,7 +802,7 @@ export const sealedHash = (value: string) => createHash("sha256").update(value, 
 /**
  * SA_PINNED: a JSON object of SEALED_SETTINGS, each a string as the setting would be written. It arrives as an encrypted
  * variable, and only its hash is measured (SA_PINNED_SHA256): a SA_PINNED that does not hash to it stops the desk. A
- * development desk may take the four settings on their own instead; any other takes them sealed or not at all.
+ * development desk may take these settings on their own instead; any other takes them sealed or not at all.
  */
 function sealedOf(env: NodeJS.ProcessEnv, dev: boolean): { values: Partial<Record<Sealed, string>>; hash: string | null; sealed: boolean } {
   const raw = env.SA_PINNED || undefined;

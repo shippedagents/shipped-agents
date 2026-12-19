@@ -2284,8 +2284,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let replaced = versions.length - 1;
     let current = newest.tx as Hash;
     let note = "";
-    // A pinned buy's gas price is fixed and capped: it is never replaced at a higher one.
-    const fixed = first.purpose === "holding";
+    // A pinned buy's or a reward sale's gas price is fixed and capped: it is never replaced at a higher one.
+    const fixed = first.purpose === "holding" || first.purpose === "sale";
     if (!fixed && newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
       try {
         current = await replace(chains.reads, agent.account, current);

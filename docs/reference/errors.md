@@ -384,7 +384,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 9 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews; the x402 pay routes, when the payment could not be checked |
-| `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. | `POST /v1/quotes/{quoteId}/accept` |
+| `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. (and 1 more) | `POST /v1/quotes/{quoteId}/accept` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |

@@ -79,7 +79,7 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | `SA_ALERT_WEBHOOK_SECRET` | the secret, at least 32 characters, that signs each event sent to `SA_ALERT_WEBHOOK_URL`; empty when no alert webhook is set ([Alerts](operate/operations.md#the-alert-webhook)) |
 | `SA_BLOCKED_PAYEES` | the payees agents may never pay |
 | `SA_BLOCKED_WALLETS` | the wallets the desk takes no work from: the EVM addresses on the US Treasury's SDN list |
-| `SA_PINNED` | the sealed pinned settings, in a release that pins holdings or messages: the release file names their hash, `SA_PINNED_SHA256`, the compose admits `SA_PINNED` only then, and the desk does not start on a value that does not match it ([Pinned holdings and messages](operate/operations.md#pinned-holdings-and-messages)). Such a release adds it to the allowed names and to the prepare command below |
+| `SA_PINNED` | the sealed pinned settings, in a release that pins holdings or messages or sells a board reward: the release file names their hash, `SA_PINNED_SHA256`, the compose admits `SA_PINNED` only then, and the desk does not start on a value that does not match it ([Pinned holdings and messages](operate/operations.md#pinned-holdings-and-messages)). Such a release adds it to the allowed names and to the prepare command below |
 | `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
 
 Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay. It may be empty: an
