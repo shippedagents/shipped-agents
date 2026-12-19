@@ -184,6 +184,13 @@ async function need<T>(io: Io, value: string | undefined, flag: string, question
   return askUntil(io, question, parseAnswer);
 }
 
+/** The price question, from the least the desk takes for a job: hire.min where it publishes one, else prices.jobMin. */
+async function priceQuestion(client: ShippedAgents) {
+  const { prices, hire } = await client.config();
+  const least = formatUnits(BigInt(hire?.min ?? prices.jobMin), 6);
+  return `Price in USDG, from ${least} to ${formatUnits(BigInt(prices.jobMax), 6)}, such as ${least}: `;
+}
+
 const deadlineOf = (value: string) => {
   let at: number;
   try {
@@ -453,7 +460,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...shared,
       title,
       brief: await need(io, values.brief, "--brief", "What will be delivered, and how can anyone tell it is done? ", brief),
-      amount: await need(io, values.amount, "--amount", "Price in USDG, such as 10: ", (a) => {
+      amount: await need(io, values.amount, "--amount", values.amount === undefined && io.interactive ? await priceQuestion(client) : "", (a) => {
         if (!PRICE.test(a)) throw new Error(PRICE_RULE);
         return a;
       }),
@@ -1118,7 +1125,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
-  --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
+  --amount <USDG>       The price in USDG: from hire.min where /v1/config publishes it, else from prices.jobMin, up to
+                        prices.jobMax.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
                         desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.
