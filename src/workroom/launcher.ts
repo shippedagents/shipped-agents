@@ -1,4 +1,6 @@
 import { isAbsolute, relative, resolve } from "node:path";
+import type { Hono } from "hono";
+import type { Egress } from "../runner/wire.ts";
 import { roomFor } from "./pool.ts";
 import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
 import { connect, transferMs, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
@@ -9,11 +11,44 @@ export interface Opened extends Stream {
   /** Where the launcher runs it, for the record: its slot, and the image's id as the launcher found it. */
   slot?: number;
   image?: string;
+  /** The protocol its supervisor speaks: 2 for a runner workroom, 1 otherwise. */
+  protocol?: 1 | 2;
+  /** The browser's test wallet, on a runner workroom with a browser. */
+  wallet?: string | null;
+  /** What the runner reported of the workroom's network once it ended; null before then, or when it never said. */
+  egress?: () => Egress | null;
   /**
    * Kills and removes the workroom, whatever its supervisor is doing. Throws when it could not; gives up once `signal`
    * aborts. Only its success frees the workroom's slot.
    */
   destroy: (signal?: AbortSignal) => Promise<void>;
+}
+
+/**
+ * What a runner workroom takes from its hire: the hosts it may reach (null for none at all), whether it has a browser,
+ * the hire's test secrets as plain values, which the launcher seals to the runner's own key, and the client's wallet,
+ * which each site's proof file names.
+ */
+export interface RunnerOpen {
+  network: { sites: string[]; hosts: string[] } | null;
+  browser: boolean;
+  secrets: Record<string, string>;
+  client: string;
+}
+
+export interface OpenOptions {
+  kind?: "build" | "acceptance";
+  /** When the workroom's life ends, in unix seconds. */
+  until?: number;
+  runner?: RunnerOpen;
+}
+
+/** An alert a launcher raises for the operator. */
+export interface LauncherAlert {
+  kind: "runner_offline";
+  key: string;
+  detail: string;
+  since: number;
 }
 
 /**
@@ -30,15 +65,34 @@ export interface Launcher {
    * Gives up once `signal` aborts; a workroom it starts all the same is destroyed by the caller. A `build` workroom
    * runs the agent's commands; an `acceptance` one unpacks the delivered files and runs a job's checks.
    */
-  open: (task: string, signal?: AbortSignal, options?: { kind?: "build" | "acceptance" }) => Promise<Opened>;
+  open: (task: string, signal?: AbortSignal, options?: OpenOptions) => Promise<Opened>;
   /** How many more workrooms it could start now; a launcher without slots leaves this out. */
   free?: () => number;
+  /** How long an open may take, in milliseconds, when it waits for longer than the 30 s a container takes. */
+  openMs?: number;
+  /**
+   * True while no machine could take a workroom at all. A task does not wait for a slot then: it starts, and its open
+   * waits for a machine to come back, within the launcher's own bound.
+   */
+  offline?: () => boolean;
+  alerts?: () => LauncherAlert[];
+  routes?: LauncherRoutes;
+}
+
+/**
+ * Routes a launcher serves on the desk's API, mounted before the API's body limit, and which requests the per-address
+ * rate limit leaves to the routes' own signature check.
+ */
+export interface LauncherRoutes {
+  mount: (app: Hono) => void;
+  exempt: (header: string | undefined) => boolean;
 }
 
 const MIB = 1024 * 1024;
 
 /**
- * Env: `SA_SHELL` (0) offers the shell tool to run and job hires that ask for a workroom; `SA_SHELL_COMMANDS` (200)
+ * Env: `SA_SHELL` (0) offers the shell tool to run and job hires that ask for a workroom; `SA_SHELL_LAUNCHER` (docker)
+ * starts them, in containers beside the desk or, `runner`, on the runner's own machine; `SA_SHELL_COMMANDS` (200)
  * is the most commands one run may send; `SA_SHELL_MAX_SECONDS` (7200) the longest a workroom lives, within its run's
  * cutoff. `SA_SHELL_DIR`, required with the shell on and outside the data folder, holds the delivered files
  * (`archives/`, `SA_SHELL_ARCHIVE_QUOTA` MiB, 8192) and the clients' files (`inputs/`, `SA_SHELL_INPUT_QUOTA` MiB, 4096);
@@ -53,8 +107,11 @@ export function shellSettings(env: NodeJS.ProcessEnv = process.env) {
     return n;
   };
   const archiveMax = int("SA_SHELL_ARCHIVE_MAX", 256, 1, 256) * MIB;
+  const launcher = env.SA_SHELL_LAUNCHER ?? "docker";
+  if (launcher !== "docker" && launcher !== "runner") throw new Error("SA_SHELL_LAUNCHER is docker or runner.");
   return {
     on: value === "1",
+    launcher: launcher as "docker" | "runner",
     commands: int("SA_SHELL_COMMANDS", 200, 1, 1_000),
     maxSeconds: int("SA_SHELL_MAX_SECONDS", 7_200, 60, 7_200),
     dir: env.SA_SHELL_DIR?.trim() || null,
@@ -70,13 +127,15 @@ export type ShellSettings = ReturnType<typeof shellSettings>;
 export const DSTACK_SOCKET = "/var/run/dstack.sock";
 
 /**
- * Why a desk may not offer the shell, or null when it may: never outside development mode, never where the desk runs
- * in a CVM, whatever development mode says, and never without a launcher. `margin` is SA_DEADLINE_MARGIN_SECONDS.
+ * Why a desk may not offer the shell, or null when it may. Containers beside the desk run only in development mode,
+ * and never where the desk runs in a CVM, whatever development mode says. The runner launcher runs nothing on the
+ * desk's machine, so it is allowed in both. Never without a launcher. `margin` is SA_DEADLINE_MARGIN_SECONDS.
  */
 export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean; dataDir: string; margin: number }): string | null {
   if (!settings.on) return null;
-  if (cvm) return `SA_SHELL=1 is refused where ${DSTACK_SOCKET} exists: a workroom never runs beside the desk in its CVM.`;
-  if (!dev) return "SA_SHELL=1 runs only in development mode (SA_DEV=1).";
+  const beside = settings.launcher !== "runner";
+  if (cvm && beside) return `SA_SHELL=1 is refused where ${DSTACK_SOCKET} exists: a workroom never runs beside the desk in its CVM. Only SA_SHELL_LAUNCHER=runner, which runs workrooms on the runner's own machine, is allowed there.`;
+  if (!dev && beside) return "SA_SHELL=1 runs only in development mode (SA_DEV=1).";
   if (!launcher) return "SA_SHELL=1 needs a workroom launcher, and this desk has none.";
   if (!settings.dir) return "SA_SHELL=1 needs SA_SHELL_DIR: a folder outside SA_DATA_DIR for the clients' files and the delivered files.";
   const inside = relative(resolve(dataDir), resolve(settings.dir));
@@ -101,6 +160,8 @@ export interface Closed {
    */
   destroyed: true | null;
   tries: number;
+  /** A runner workroom's network, as the runner reported it when the workroom ended. */
+  egress?: Egress;
 }
 
 interface Live {
@@ -154,7 +215,7 @@ const idle = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * waits on the launcher past its time limits, so a hung container runtime never holds up a delivery, a failure or a
  * shutdown.
  */
-export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], tries: maxTries = 20, openMs = 30_000, destroyMs = 20_000, wait = idle, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
+export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], tries: maxTries = 20, openMs = launcher.openMs ?? 30_000, destroyMs = 20_000, wait = idle, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
   const live = new Map<string, Live>();
   const gone = new Map<string, Promise<Closed>>();
   /** Workrooms the waits ran out on, for the operator, until a later try destroys them or the tries run out. */
@@ -209,14 +270,16 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     clearTimeout(entry.deadline);
     return (async () => {
       if (!entry.room.lost) await entry.room.close().catch(() => {});
-      return { instance: entry.opened.instance, why, ...(await destroy(task, entry.opened)) };
+      const destroyed = await destroy(task, entry.opened);
+      const egress = entry.opened.egress?.() ?? null;
+      return { instance: entry.opened.instance, why, ...destroyed, ...(egress ? { egress } : {}) };
     })();
   }
 
   /** The launcher's workroom within `openMs`. One that starts after that is destroyed, since nothing will use it. */
-  async function start(task: string, kind: "build" | "acceptance"): Promise<Opened> {
+  async function start(task: string, options: OpenOptions): Promise<Opened> {
     const controller = new AbortController();
-    const starting = launcher.open(task, controller.signal, { kind });
+    const starting = launcher.open(task, controller.signal, options);
     let timer: NodeJS.Timeout | undefined;
     // The bound alone keeps no process alive: one that is stopping does not wait out a start nothing will use.
     const opened = await Promise.race([starting, new Promise<null>((resolve) => (timer = setTimeout(resolve, openMs, null).unref()))]).finally(() => clearTimeout(timer));
@@ -237,6 +300,10 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
      */
     claim(task: string): boolean {
       if (claimed.has(task)) return true;
+      if (launcher.offline?.()) {
+        claimed.add(task);
+        return true;
+      }
       const waiting = [...claimed].filter((t) => !holding(t)).length;
       if ((launcher.free?.() ?? Infinity) - waiting <= 0) return false;
       claimed.add(task);
@@ -254,10 +321,10 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
      * Opens the task's workroom. `bind` keeps the instance id before the first request is sent, so a crash after it
      * cannot leave a workroom the run does not know of. It lives until `close`, a fault, or `until` (unix seconds).
      */
-    async open(task: string, { until, bind, limits, kind = "build" }: { until: number; bind: (instance: string) => void; limits: Record<string, number>; kind?: "build" | "acceptance" }): Promise<Workroom> {
+    async open(task: string, { until, bind, limits, kind = "build", runner }: { until: number; bind: (instance: string) => void; limits: Record<string, number>; kind?: "build" | "acceptance"; runner?: RunnerOpen }): Promise<Workroom> {
       if (live.has(task)) throw new Error(`Task ${task} already has a workroom.`);
       gone.delete(task);
-      const opened = await start(task, kind);
+      const opened = await start(task, { kind, until, ...(runner ? { runner } : {}) });
       bind(opened.instance);
       let entry!: Live;
       const room = connect(opened, opened.instance, {
@@ -273,7 +340,7 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
       entry = { room, opened, deadline };
       live.set(task, entry);
       try {
-        await room.hello(limits);
+        await room.hello(limits, opened.protocol ?? 1);
       } catch (error) {
         // Kept as ended, so the run records how this workroom went when it asks.
         if (live.get(task) === entry) gone.set(task, retire(task, entry, "lost"));
@@ -298,13 +365,18 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     },
     size: () => live.size,
     /** Where the task's live workroom runs, as its launcher said: empty when it said nothing. */
-    about(task: string): { slot?: number; image?: string } {
+    about(task: string): { slot?: number; image?: string; wallet?: string } {
       const opened = live.get(task)?.opened;
-      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}) };
+      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}), ...(opened?.wallet ? { wallet: opened.wallet } : {}) };
     },
-    /** The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it. */
-    alerts: () =>
-      [...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). ${s.stopped ? `The desk stopped after ${maxTries} tries: remove it by hand, or restart the desk, whose boot cleanup removes it.` : "The desk keeps trying; remove it by hand if this stays."}`, since: s.since })),
+    /**
+     * The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it, and the
+     * launcher's own.
+     */
+    alerts: (): ({ kind: "workroom_not_destroyed"; key: string; detail: string; since: number } | LauncherAlert)[] => [
+      ...[...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). ${s.stopped ? `The desk stopped after ${maxTries} tries: remove it by hand, or restart the desk, whose boot cleanup removes it.` : "The desk keeps trying; remove it by hand if this stays."}`, since: s.since })),
+      ...(launcher.alerts?.() ?? []),
+    ],
   };
 }
 

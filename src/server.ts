@@ -486,6 +486,7 @@ export async function boot(config: Config, options: BootOptions) {
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
+    runnerRoutes: options.launcher?.routes ?? null,
     modelKeys: clientKeys,
     config,
     chains,

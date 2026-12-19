@@ -14,6 +14,8 @@ import { boot, run, type BootOptions } from "../server.ts";
 import { workerSettings } from "../worker.ts";
 import { skillRecord } from "../skills/seat.ts";
 import { mountWebapp, webTree } from "../webapp.ts";
+import { runnerLauncher } from "../runner/desk.ts";
+import { runnerSettings } from "../runner/settings.ts";
 import { deskId, dockerLauncher, dockerSettings } from "../workroom/docker.ts";
 import { DSTACK_SOCKET, shellRefusal, shellSettings } from "../workroom/launcher.ts";
 
@@ -132,13 +134,18 @@ export async function serveDesk(config: Config, options: DeskOptions = {}) {
 }
 
 /**
- * The workroom launcher a desk with SA_SHELL=1 starts its workrooms with, once its image is on this machine and the
- * containers an earlier run of this desk left are gone. None where the shell is off or boot will refuse it, so boot's
- * own refusal says why.
+ * The workroom launcher a desk with SA_SHELL=1 starts its workrooms with. The runner's takes them to the runner's
+ * machine, which polls the desk. Docker's starts once its image is on this machine and the containers an earlier run
+ * of this desk left are gone. None where the shell is off or boot will refuse it, so boot's own refusal says why.
  */
 export async function workroomLauncher(config: Config, { log = openLogger({ base: { service: "shipped-agents" } }), docker }: { log?: Logger; docker?: string } = {}): Promise<Pick<DeskOptions, "launcher">> {
   const shell = shellSettings(config.env);
   if (shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(DSTACK_SOCKET), launcher: true, dataDir: config.dataDir, margin: workerSettings(config.env).margin }) || !shell.on) return {};
+  if (shell.launcher === "runner") {
+    const runner = runnerSettings(config.env)!;
+    log.info("workrooms: runner", { image: runner.image, runners: runner.keys.map((k) => k.id), browser: runner.browser, network: runner.network, secrets: runner.secrets });
+    return { launcher: runnerLauncher({ settings: runner, log: (text, level = "info") => log[level](text) }) };
+  }
   const settings = dockerSettings(config.env);
   if (!settings.image) throw new Error("SA_SHELL=1 needs SA_SHELL_IMAGE: the workroom image, pinned by digest.");
   const launcher = dockerLauncher({ image: settings.image, slots: settings.slots, uidBase: settings.uidBase, desk: deskId(config.dataDir), ...(docker ? { docker } : {}), log: (text, level = "info") => log[level](text) });

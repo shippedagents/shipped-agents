@@ -23,13 +23,14 @@ const PINNED = /^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/;
 export type Kind = "build" | "acceptance";
 
 /**
- * Env: `SA_SHELL_LAUNCHER` (docker) starts the workrooms; `SA_SHELL_IMAGE`, required with the shell on, is the
+ * Env, with `SA_SHELL_LAUNCHER` docker, the default: `SA_SHELL_IMAGE`, required with the shell on, is the
  * workroom image pinned by digest, which the desk never pulls; `SA_SHELL_SLOTS` (2) is how many run at once;
  * `SA_SHELL_UID_BASE` (20000) is the first uid of the 200 the desk's workrooms run as.
  */
 export function dockerSettings(env: NodeJS.ProcessEnv = process.env) {
   const launcher = env.SA_SHELL_LAUNCHER ?? "docker";
-  if (launcher !== "docker") throw new Error("SA_SHELL_LAUNCHER is docker, the one launcher this desk has.");
+  if (launcher === "runner") throw new Error("The docker launcher's settings are read only with SA_SHELL_LAUNCHER=docker.");
+  if (launcher !== "docker") throw new Error("SA_SHELL_LAUNCHER is docker or runner.");
   const image = env.SA_SHELL_IMAGE?.trim() || null;
   if (image && !PINNED.test(image)) throw new Error("SA_SHELL_IMAGE is pinned by digest: sha256:<image id>, or name@sha256:<digest>.");
   const int = (key: string, fallback: number, min: number, max: number) => {

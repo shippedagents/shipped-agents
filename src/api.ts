@@ -22,6 +22,7 @@ import { noticePage, type Notices } from "./notices.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
+import type { LauncherRoutes } from "./workroom/launcher.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -156,6 +157,8 @@ export interface ApiDeps {
   councilMember?: (address: Address) => Promise<boolean>;
   /** Workroom hires' files: the clients' inputs and the delivered archives. Null when the desk runs no workrooms. */
   files?: WorkroomFiles | null;
+  /** The routes the runner polls, on a desk whose workrooms run on the runner's machine. */
+  runnerRoutes?: LauncherRoutes | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
@@ -164,7 +167,7 @@ export interface ApiDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, runnerRoutes = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -277,6 +280,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
+    // A pinned runner polls often; its routes check its signature on every request instead.
+    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && runnerRoutes.exempt(c.req.header("x-runner-auth"))) return next();
     const ip = callerOf(c);
     const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {
@@ -312,6 +317,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     app.put("/v1/quotes/:id/inputs/:name", none);
     app.get("/v1/quotes/:id/inputs", none);
   }
+  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too.
+  runnerRoutes?.mount(app);
   app.post("/v1/ops/backup/verify", async (c) => {
     if (!ops.verifyBackup) throw new DeskError(503, "unavailable", "Restore checks are unavailable.");
     c.header("cache-control", "no-store");

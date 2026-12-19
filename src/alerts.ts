@@ -14,7 +14,7 @@ import type { Store } from "./store.ts";
 
 /** What the worker raises about its jobs. */
 export type JobAlertKind = "job_made_good" | "part_refund" | "funding" | "concede_failing" | "delivery_stuck";
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "part_refund" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open" | "bond_pool";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "part_refund" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "runner_offline" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open" | "bond_pool";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -116,7 +116,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   /** The worker's alerts about jobs (src/worker.ts): agents short of gas for a job's next step, clients paid back or owed. */
   jobs?: () => { kind: JobAlertKind; key: string; detail: string; since: number }[];
   /** Workrooms that could not be destroyed (src/workroom/launcher.ts), each until an operator removes it. */
-  workrooms?: () => { kind: "workroom_not_destroyed"; key: string; detail: string; since: number }[];
+  workrooms?: () => { kind: "workroom_not_destroyed" | "runner_offline"; key: string; detail: string; since: number }[];
   /** Automatic board work (src/board/auto.ts): taking stopped, a cap reached, or a job only the operator can settle. */
   board?: () => { kind: "board_stopped" | "board_cap" | "board_job"; key: string; detail: string; since: number }[];
   /** Seat trading (src/trading/seat.ts): a client's Stop trading that has not closed everything after two runs. */

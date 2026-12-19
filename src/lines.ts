@@ -1,5 +1,6 @@
 import { zeroHash, type Hash } from "viem";
 import { hashJson } from "@shippedcalls/sdk";
+import type { Egress } from "./runner/wire.ts";
 
 /**
  * Everything the model did on one task, as a hash chain: its turns, each tool call and each result. The head is
@@ -32,15 +33,23 @@ export type Step =
    */
   | { type: "revision"; n: number; by: "client" | "reviewer"; wallet: string; note: string }
   /**
-   * A workroom opened: its instance, and where the launcher says, its slot and the image's id as it found it; the
-   * client's files it holds, each by name, size and sha256; and `checks` for the one that runs a job's acceptance checks.
+   * A workroom opened: its instance, and where the launcher says, its slot, the image's id as it found it and, on a
+   * runner workroom with a browser, the test wallet's address; the client's files it holds, each by name, size and
+   * sha256; and `checks` for the one that runs a job's acceptance checks.
    */
-  | { type: "workroom"; instance: string; slot?: number; image?: string; limits: Record<string, number>; inputs?: { name: string; size: number; sha256: string }[]; role?: "checks" }
+  | { type: "workroom"; instance: string; slot?: number; image?: string; wallet?: string; limits: Record<string, number>; inputs?: { name: string; size: number; sha256: string }[]; role?: "checks" }
   /**
    * The files the agent left in /work/out when it delivered, as the desk received and stored them: the archive's size,
-   * its sha256 as the desk computed it, and its entries and the entries left out. Over the limit, its size alone.
+   * its sha256 as the desk computed it, and its entries and the entries left out. Over the limit, its size alone. On a
+   * runner workroom, `withheld` counts the files left out because they held one of the hire's secrets.
    */
-  | { type: "archive"; instance: string; size: number; sha256: string | null; entries: number; skipped: number; overLimit?: true }
+  | { type: "archive"; instance: string; size: number; sha256: string | null; entries: number; skipped: number; overLimit?: true; withheld?: number }
+  /**
+   * A runner workroom's evidence, collected when its work ended: the tar's size and its sha256 as the desk computed
+   * it, each file in it by name, kind, size and sha256 as the desk read them, the test wallet and the files the browser
+   * left out at a limit, from its manifest. Null sha256, with `why`, when none could be collected.
+   */
+  | { type: "evidence"; instance: string; size: number; sha256: string | null; files: EvidenceFile[]; wallet: string | null; dropped: { screenshots: number; videos: number }; overLimit?: true; why?: string }
   /**
    * A job's acceptance checks, run on the delivered files in a fresh workroom, under the terms whose hash they were read
    * with: each by its place in the terms, with its command and how it ended (`pass` null when it did not run), and why
@@ -51,7 +60,15 @@ export type Step =
    * How the run's workroom ended, and whether the first try destroyed it: null when it did not and the tries went on
    * after the work ended, or when a restart lost it and boot removes it.
    */
-  | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number };
+  | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number; egress?: Egress };
+
+/** One file of a runner workroom's evidence. `manifest` is the browser's own list of them. */
+export interface EvidenceFile {
+  name: string;
+  kind: "screenshot" | "video" | "log" | "manifest";
+  bytes: number;
+  sha256: string;
+}
 
 /** A stream of a command's output as the record keeps it: every byte counted and hashed by the desk, and its ends, raw. */
 export interface KeptStream {
