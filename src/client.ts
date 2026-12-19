@@ -59,11 +59,13 @@ export interface Step {
   details: Record<string, unknown>;
 }
 
-/** A request as a hire keeps it, to save and resume: without the model key, which goes to the desk once, with the quote. */
+/**
+ * A request as a hire keeps it, to save and resume: without the model key or the address for email updates, which
+ * go to the desk once, with the quote, and are never written to a saved hire.
+ */
 export const keyless = <T extends QuoteInput>(request: T): T => {
-  if (typeof request.modelKey !== "string") return request;
-  const { modelKey: _, ...rest } = request;
-  return rest as T;
+  const { modelKey, notifyEmail, ...rest } = request as T & { notifyEmail?: string };
+  return typeof modelKey === "string" || notifyEmail !== undefined ? (rest as T) : request;
 };
 
 /** What a hire keeps of its request: the request without its model key, and that one was sent. */
