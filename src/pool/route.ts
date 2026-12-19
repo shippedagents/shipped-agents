@@ -73,14 +73,14 @@ export class RouteError extends Error {}
 export const ethFor = (usdg: bigint, price: Pick<Price, "usdgPerEth">) => (usdg * 10n ** 18n) / price.usdgPerEth;
 
 /**
- * The least ETH a swap may return: the tighter of the route's quote less 0.3% and Chainlink's price less 1%. A quote
- * more than 1% under Chainlink's price refuses the swap, since the least out would then be more than the pool gives.
+ * The least ETH a swap may return: the route's quote less 0.3%. A swap goes out only while that is at least Chainlink's
+ * price less 1%, so the least out always leaves the quote its 0.3% and the swap never needs more than the pool gives.
  */
 export function minOutOf(quoted: bigint, oracleOut: bigint): bigint {
   const byQuote = (quoted * (10_000n - QUOTE_SLIP_BPS)) / 10_000n;
   const byOracle = (oracleOut * (10_000n - ORACLE_SLIP_BPS)) / 10_000n;
-  if (quoted < byOracle) throw new RouteError(`The pool quotes ${quoted} wei, more than ${Number(ORACLE_SLIP_BPS) / 100}% under Chainlink's ${oracleOut}: no swap.`);
-  return byQuote > byOracle ? byQuote : byOracle;
+  if (byQuote < byOracle) throw new RouteError(`The pool quotes ${quoted} wei, which less ${Number(QUOTE_SLIP_BPS) / 100}% is under Chainlink's ${oracleOut} less ${Number(ORACLE_SLIP_BPS) / 100}%: no swap.`);
+  return byQuote;
 }
 
 /**

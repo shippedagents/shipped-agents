@@ -223,6 +223,10 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   let unswept: { since: number; error: string } | null = null;
   /** Since when the pool holds less than one bond, with nothing out to come back. */
   let empty: number | null = null;
+  /** Since when the pool has held less ETH than it keeps, with no swap buying more, and why the last pass bought none. */
+  let wanting: { since: number; why: string } | null = null;
+  /** Since when hires have been refused for the pool's gas, with none taken since. */
+  let refusedForGas: number | null = null;
   /** The failed swap whose approval is known to be taken back. */
   let revoked = -1;
   let reading: Promise<void> | null = null;
@@ -432,7 +436,12 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     // A first hire spends of the day's ETH only up to its share, so that the rest stays for clients who have paid.
     const dayLimit = first ? (settings.dayEth * FIRST_DAY_BPS) / 10_000n : settings.dayEth;
     if (fee > 0n && dayEth() + sends > dayLimit) return { code: "gas_day", at: ethFreesAt(sends, dayLimit) };
-    return fee > 0n && v.eth < sends + finishing(v.holds) + FINISH_GAS * fee ? { code: "gas" } : null;
+    if (fee > 0n && v.eth < sends + finishing(v.holds) + FINISH_GAS * fee) {
+      refusedForGas ??= now();
+      return { code: "gas" };
+    }
+    refusedForGas = null;
+    return null;
   }
 
   /**
@@ -637,36 +646,54 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     if (!v || !route) return;
     const expected = BigInt(Math.min(FINISH_JOBS, store.tasks.jobsSince(now() - DAY)));
     const want = short + ownGas() + atLeast(heldGas(v.holds), expected * FINISH_GAS * fee) + hireGas() * fee;
-    if (v.eth >= want) return;
-    const tries = entries("swap").filter((e) => e.at > now() - DAY);
-    if (tries.length >= SWAPS_PER_DAY || (tries.at(-1)?.at ?? 0) > now() - SWAP_EVERY) return;
-    if (unresolved(journal, (e) => e.kind === "swap").length) return;
-    // With less than finishing its jobs takes, it buys whatever the day's limit has left.
-    const needed = v.eth < finishing(v.holds);
-    if (v.eth < SWAP_GAS * fee || (!needed && dayEth() + SWAP_GAS * fee > settings.dayEth)) return void log.warn("pool: no gas to buy gas with", { eth: formatEther(v.eth), day: formatEther(dayEth()) });
-    const budget = spendable(v, settings) - settings.bondMax;
-    const rate = await route.price();
-    // Twice the shortfall at Chainlink's price, in steps of 0.1 USDG, from MIN_SWAP to SA_POOL_SWAP_USDG.
-    const step = 100_000n;
-    const lacking = ((want - v.eth) * 2n * rate.usdgPerEth) / 10n ** 18n;
-    const amount = least(atLeast(((lacking + step - 1n) / step) * step, MIN_SWAP), settings.swap);
-    if (amount > budget) {
-      log.warn("pool: gas is low and no USDG is free to buy more", { eth: formatEther(v.eth), free: usdg(atLeast(budget, 0n)) });
+    if (v.eth >= want) {
+      wanting = null;
       return;
     }
-    const plan = await route.plan(address, amount, rate);
+    const note = (why: string) => void (wanting = { since: wanting?.since ?? now(), why });
+    const tries = entries("swap").filter((e) => e.at > now() - DAY);
+    if (tries.length >= SWAPS_PER_DAY) return note(`it has tried ${SWAPS_PER_DAY} swaps in the last day`);
+    if ((tries.at(-1)?.at ?? 0) > now() - SWAP_EVERY) return note("it tried a swap less than an hour ago");
+    if (unresolved(journal, (e) => e.kind === "swap").length) return note("a swap has no outcome yet");
+    // With less than finishing its jobs takes, it buys whatever the day's limit has left.
+    const needed = v.eth < finishing(v.holds);
+    if (v.eth < SWAP_GAS * fee || (!needed && dayEth() + SWAP_GAS * fee > settings.dayEth)) {
+      log.warn("pool: no gas to buy gas with", { eth: formatEther(v.eth), day: formatEther(dayEth()) });
+      return note(v.eth < SWAP_GAS * fee ? "it holds too little ETH for a swap's own gas" : "the day's ETH would not hold a swap's gas");
+    }
+    const budget = spendable(v, settings) - settings.bondMax;
+    let rate: Price;
+    let plan: Awaited<ReturnType<Route["plan"]>>;
+    let amount: bigint;
+    try {
+      rate = await route.price();
+      // Twice the shortfall at Chainlink's price, in steps of 0.1 USDG, from MIN_SWAP to SA_POOL_SWAP_USDG.
+      const step = 100_000n;
+      const lacking = ((want - v.eth) * 2n * rate.usdgPerEth) / 10n ** 18n;
+      amount = least(atLeast(((lacking + step - 1n) / step) * step, MIN_SWAP), settings.swap);
+      if (amount > budget) {
+        log.warn("pool: gas is low and no USDG is free to buy more", { eth: formatEther(v.eth), free: usdg(atLeast(budget, 0n)) });
+        return note("no USDG is free beyond the promised bonds and the next one");
+      }
+      plan = await route.plan(address, amount, rate);
+    } catch (error) {
+      note((error as Error).message.slice(0, 300));
+      throw error;
+    }
     const entry = authorize({ kind: "swap", agentId: "pool", scope: "gas", client: null, product: null, purpose: `USDG to ETH, at least ${formatEther(plan.minOut)} ETH`, asset: USDG, amount, to: plan.router });
     log.info("pool: buying gas", { usdg: usdg(amount), quoted: formatEther(plan.quoted), least: formatEther(plan.minOut) });
     try {
       for (const call of plan.calls.slice(0, -1)) await approve(call);
     } catch (error) {
       journal.fail(entry.seq, `its approvals did not land: ${(error as Error).message}`.slice(0, 200));
+      note(`its approvals did not land: ${(error as Error).message}`.slice(0, 300));
       throw error;
     }
     try {
       await send(entry.seq, plan.calls.at(-1)!);
     } catch (error) {
       log.warn("pool: the swap did not land", { error });
+      note(`the swap did not land: ${(error as Error).message}`.slice(0, 300));
       await revokeApproval();
     }
   }
@@ -908,6 +935,12 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     const sends = HIRE_SENDS * POOL_SEND_GAS * fee;
     if (v && fee > 0n && dayEth() + sends > settings.dayEth) {
       list.push({ key: "bond_pool:day_eth", detail: `The bond pool has used ${formatEther(dayEth())} of the ${formatEther(settings.dayEth)} ETH it may spend in a day (SA_POOL_DAY_ETH), so the desk takes no new hire until ${new Date(ethFreesAt(sends) * 1000).toISOString()}. Jobs in progress are still settled or given up.`, since: snap!.readAt });
+    }
+    const short = [wanting?.since, refusedForGas].filter((t): t is number => t !== null && t !== undefined);
+    if (short.length && now() - Math.min(...short) >= STUCK) {
+      const at = (t: number) => new Date(t * 1000).toISOString();
+      const parts = [...(refusedForGas !== null ? [`has refused hires for want of gas since ${at(refusedForGas)}`] : []), ...(wanting ? [`has held less ETH than it keeps for its sends and its jobs since ${at(wanting.since)}, and no swap has bought more: ${wanting.why}`] : [])];
+      list.push({ key: "bond_pool:buy", detail: `The bond pool ${parts.join(", and ")}.`, since: Math.min(...short) });
     }
     if (v && fee > 0n && v.eth < HIRE_SENDS * POOL_SEND_GAS * fee) list.push({ key: "bond_pool:gas", detail: `The bond pool holds ${formatEther(v.eth)} ETH, under the gas for one hire's sends, and ${route ? "has not been able to buy more" : "no swap route on this chain"}.`, since: snap!.readAt });
     return list;

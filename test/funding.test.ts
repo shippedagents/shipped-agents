@@ -6,7 +6,7 @@ import type { AgentPool } from "../src/agents.ts";
 import { BUNDLE_MAX } from "../src/bundles.ts";
 import { USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { boardWalletFloor, deskReserve, fundingNeeds, fundedUnbonded, poolFloor } from "../src/funding.ts";
+import { boardKeeps, boardWalletFloor, deskReserve, fundingNeeds, fundedUnbonded, poolFloor } from "../src/funding.ts";
 
 /** One pool agent holding `usdg` and plenty of gas, and the desk with gas too. */
 function world(usdg: bigint) {
@@ -236,7 +236,7 @@ function deskJobs() {
   };
   const store = {
     tasks: { forAgent: (agentId: string) => tasks.filter((t) => t.agent_id === agentId) },
-    quotes: { get: (id: string) => ({ terms: JSON.stringify({ review: { workerBond: String(tasks.find((t) => t.quote_id === id)!.bond) } }), private: null }) },
+    quotes: { get: (id: string) => { const t = tasks.find((t) => t.quote_id === id)!; return { terms: JSON.stringify({ review: { workerBond: String(t.bond), bondAfterFunding: t.afterFunding ?? true } }), private: null }; } },
   } as never;
   const books = ((agentId: string) => ({
     payments: (filter: (e: object) => boolean) => [...posted].map(([task, status]) => ({ agentId, kind: "bond", scope: `task:${task}`, status })).filter(filter),
@@ -263,4 +263,21 @@ test("a pool agent keeps back from board work the bonds of every hire it accepte
   posted.set("funded", "settled");
   assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 12_000_000n, bonds: 3n }, "a bond in its job, or on its way there, is no longer held back");
   assert.deepEqual(fundedUnbonded(store, books, "1").map((t) => t.id), ["pending", "failed"], "the desk's own funded-and-waiting count is unchanged");
+});
+
+test("with the bond pool on, board work keeps back the bonds an agent holds or owes itself, and keeps no job's gas", () => {
+  const { job, posted, store, books } = deskJobs();
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30", SA_CAPS: "[]", SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk });
+  const floor = boardWalletFloor(config);
+  assert.deepEqual(boardKeeps(config, store, books, "1"), floor, "no hire accepted: one task's purchases, and no job's gas");
+  assert.equal(floor.pooled, true);
+  job("funded", 10_000_000n);
+  job("unfunded", 7_000_000n, { funded_at: null });
+  job("old terms", 3_000_000n, { funded_at: null, afterFunding: false });
+  job("posting", 5_000_000n);
+  posted.set("posting", "pending");
+  const kept = boardKeeps(config, store, books, "1");
+  // The funded hire's bond may already be in the wallet, sent by the pool for the agent to post; the hire on old terms
+  // is bonded from the agent's own USDG. The unfunded one's comes later, and the one being posted has left.
+  assert.deepEqual([kept.bondFloor, kept.bonds, kept.pooled], [floor.bondFloor + 13_000_000n, 0n, true]);
 });

@@ -76,13 +76,13 @@ export interface BoardWork {
 
 /**
  * What a pool agent keeps below the bond a board step needs (src/board/chain.ts `funded`), and the jobs its gas covers.
- * With the bond pool on, the bond and the gas of each job come from the pool as the job needs them, so beside the
- * board's bond the agent keeps one task's purchases, as its floor (`pooledFloor`) does, and no gas for jobs.
+ * With the bond pool on (`pooled`), the bond and the gas of each job come from the pool as the job needs them, so beside
+ * the board's bond the agent keeps one task's purchases, as its floor (`pooledFloor`) does, and no gas for jobs.
  */
-export function boardWalletFloor(config: Config) {
+export function boardWalletFloor(config: Config): ReturnType<typeof poolFloor> & { pooled?: boolean } {
   const floor = poolFloor(config);
   if ((config.env ?? process.env).SA_BOND_POOL !== "1") return floor;
-  return { ...floor, bondFloor: floor.cap?.perJob ?? 0n, bonds: 0n };
+  return { ...floor, bondFloor: floor.cap?.perJob ?? 0n, bonds: 0n, pooled: true };
 }
 
 /**
@@ -120,11 +120,18 @@ export function deskReserve(store: Pick<Store, "tasks" | "quotes">, books: Books
 }
 
 /**
- * What a pool agent keeps back from board work, read at each check: with the bond pool on, what `boardWalletFloor`
- * keeps, since the pool sends each job's bond and gas as the job needs them; without it, `deskReserve`.
+ * What a pool agent keeps back from board work, read at each check. Without the bond pool, `deskReserve`. With it, what
+ * `boardWalletFloor` keeps, and the bonds of the agent's accepted hires that are in its own wallet or due from it: a
+ * funded hire's, which the pool sends just before the agent posts it, and one on terms that lock the bond as the job
+ * opens, which the agent posts from its own USDG.
  */
-export const boardKeeps = (config: Config, store: Pick<Store, "tasks" | "quotes">, books: Books, agentId: string) =>
-  (config.env ?? process.env).SA_BOND_POOL === "1" ? boardWalletFloor(config) : deskReserve(store, books, agentId);
+export function boardKeeps(config: Config, store: Pick<Store, "tasks" | "quotes">, books: Books, agentId: string): { bondFloor: bigint; bonds: bigint; pooled?: boolean } {
+  if ((config.env ?? process.env).SA_BOND_POOL !== "1") return deskReserve(store, books, agentId);
+  const floor = boardWalletFloor(config);
+  const review = (t: { quote_id: string }) => termsOfRow(store.quotes.get(t.quote_id)!).review;
+  const own = promisedJobs(store, books, agentId).filter((t) => review(t)?.bondAfterFunding !== true || t.funded_at !== null);
+  return { ...floor, bondFloor: floor.bondFloor + own.reduce((sum, t) => sum + BigInt(review(t)?.workerBond ?? 0), 0n) };
+}
 
 // On a one-bond desk without purchases, a live job can already hold the entire daily allowance.
 async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigint, chainId: number) {

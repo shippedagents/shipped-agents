@@ -197,6 +197,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `bond_pool` | A floor the pool covers has waited 30 minutes, because the day's limit is used up, its ETH is low or no USDG is free beyond the promised bonds and the next one | `bond_pool:floor:<address>:<token>` |
 | `bond_pool` | An agent's next step on a job has waited 30 minutes for gas the pool could not send | `bond_pool:agent_gas:<address>` |
 | `bond_pool` | The pool holds less ETH than its sends for one hire take, and has not been able to buy more | `bond_pool:gas` |
+| `bond_pool` | For 30 minutes the desk has refused hires for the pool's gas, or the pool has held less ETH than it keeps for its sends and its jobs with no swap buying more. The detail says why the last try bought none, such as a quote too far under Chainlink's price | `bond_pool:buy` |
 | `bond_pool` | The day's ETH (`SA_POOL_DAY_ETH`) is used up, so the desk takes no new hire until the time the detail names. Jobs in progress are still settled or given up | `bond_pool:day_eth` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
@@ -433,9 +434,8 @@ not read, and the desk does not start with fewer than two left. Robinhood Chain'
 6,000 blocks of balances, which the safe block often trails by more, so it does not count as one of the two.
 
 On Robinhood Chain a swap goes through Uniswap's UniversalRouter (`0x204FAca1764B154221e35c0d20aBb3c525710498`) in the
-ETH and USDG pool with a 0.01% fee and no hook. Its least ETH out is the tighter of the quote less 0.3% and Chainlink's
-ETH/USD and USDG/USD price less 1%, and a quote more than 1% under Chainlink's price, or a feed older than 25 hours,
-stops it. It approves exactly the swap's amount twice: USDG to Permit2, which the swap uses up and the pool takes back
+ETH and USDG pool with a 0.01% fee and no hook. Its least ETH out is the quote less 0.3%, and no swap goes out while that is under
+Chainlink's ETH/USD and USDG/USD price less 1%, or while a feed is older than 25 hours. It approves exactly the swap's amount twice: USDG to Permit2, which the swap uses up and the pool takes back
 if the swap fails, and Permit2 to the router, which lapses in 30 minutes. On any other chain the pool buys no ETH.
 
 ```sh

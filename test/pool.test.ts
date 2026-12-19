@@ -16,7 +16,7 @@ import { books as openBooks, ledger, type Books, type Ledger } from "../src/ledg
 import { deskPolicy } from "../src/policy.ts";
 import { networkOf } from "../src/limits.ts";
 import { bondPool, FINISH_GAS, FINISH_RISE, FINISH_SENDS, PROMISE, type BondPool } from "../src/pool/pool.ts";
-import type { Route } from "../src/pool/route.ts";
+import { RouteError, type Route } from "../src/pool/route.ts";
 import type { PoolSettings } from "../src/pool/settings.ts";
 import { readersOf, serving, witness } from "../src/pool/witness.ts";
 import type { Terms } from "../src/quote.ts";
@@ -674,6 +674,42 @@ test("the pool buys gas toward finishing as many jobs as were hired in the last 
   await holding(11n);
   await buying.pass();
   assert.equal(plans(), 1, "twenty hires: it keeps ten jobs' finishing and no more");
+});
+
+test("the operator is told when the pool has gone 30 minutes without buying the gas it keeps, or refusing hires for gas", async () => {
+  await mint(account.address, U(50));
+  const offMarket: Route = {
+    price: async () => ({ usdgPerEth: U(1_500), updatedAt: now() }),
+    plan: async () => {
+      throw new RouteError("The pool quotes 1 wei, which less 0.3% is under Chainlink's 2 less 1%: no swap.");
+    },
+    allowance: async () => 0n,
+    revoke: { to: USDG, data: "0x" },
+  };
+  const buying = open({ route: offMarket });
+  await buying.refresh();
+  const fee = (await w.reads.estimateFeesPerGas()).maxFeePerGas;
+  await test_.setBalance({ address: account.address, value: FINISH_GAS * fee });
+  await buying.pass();
+  assert.deepEqual(buying.alerts().filter((a) => a.key === "bond_pool:buy"), [], "not at once");
+  offset += 1_801;
+  await buying.pass();
+  const [alert] = buying.alerts().filter((a) => a.key === "bond_pool:buy");
+  assert.match(alert!.detail, /has held less ETH than it keeps for its sends and its jobs since .*, and no swap has bought more: The pool quotes 1 wei/);
+
+  // Hires refused for the pool's gas are named too, and the alert clears once a hire is taken.
+  const refusing = open();
+  await test_.setBalance({ address: account.address, value: 1n });
+  await refusing.refresh();
+  assert.equal(refusing.room(0n, { client: paidClient() })?.code, "gas");
+  offset += 1_801;
+  await refusing.refresh();
+  assert.equal(refusing.room(0n, { client: paidClient() })?.code, "gas");
+  assert.match(refusing.alerts().find((a) => a.key === "bond_pool:buy")!.detail, /^The bond pool has refused hires for want of gas since /);
+  await test_.setBalance({ address: account.address, value: parseEther("1") });
+  await refusing.refresh();
+  assert.equal(refusing.room(0n, { client: paidClient() }), null);
+  assert.equal(refusing.alerts().find((a) => a.key === "bond_pool:buy"), undefined);
 });
 
 test("a sweep that cannot read the safe block raises an alert, and clears once it goes out", async () => {

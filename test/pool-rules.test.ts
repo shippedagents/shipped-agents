@@ -79,15 +79,17 @@ test("the target is the promised bonds plus the headroom, and only what is above
   assert.equal(spendable(view(5, [[10, "reserved"]]), settings), 0n);
 });
 
-test("a swap's least ETH out is the tighter of the quote and Chainlink, and an off-market quote is refused", () => {
+test("a swap's least ETH out is its quote less 0.3%, and a quote that would put it under Chainlink less 1% sends no swap", () => {
   const price = { usdgPerEth: 1_441_200_000n };
   const oracle = ethFor(USDG(5), price);
   assert.equal(oracle, 3_469_331_112_961_421n, "5 USDG at 1,441.20 USDG an ETH");
   const atMarket = (oracle * 1_001n) / 1_000n;
   assert.equal(minOutOf(atMarket, oracle), (atMarket * 9_970n) / 10_000n, "a quote at the market is bounded by itself less 0.3%");
-  const under = (oracle * 990n) / 1_000n;
-  assert.equal(minOutOf(under, oracle), (oracle * 9_900n) / 10_000n, "a quote under the market is bounded by Chainlink less 1%");
-  // A quote between 1% and 1.5% under Chainlink would set a least out above what the pool gives: no swap is sent.
+  const under = (oracle * 9_931n) / 10_000n;
+  assert.equal(minOutOf(under, oracle), (under * 9_970n) / 10_000n, "a quote under the market still keeps its 0.3%");
+  // Any further under, the quote less 0.3% would fall below Chainlink less 1%, and a swap held to that could revert.
+  assert.throws(() => minOutOf((oracle * 9_920n) / 10_000n, oracle), RouteError);
+  assert.throws(() => minOutOf((oracle * 990n) / 1_000n, oracle), RouteError);
   assert.throws(() => minOutOf((oracle * 988n) / 1_000n, oracle), RouteError);
   assert.throws(() => minOutOf((oracle * 984n) / 1_000n, oracle), RouteError);
 });
