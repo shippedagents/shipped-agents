@@ -135,7 +135,8 @@ const IN_CAPTCHA = new Function(
 /** The four checks: horizontal overflow, broken images, tap targets under 44 by 44 CSS pixels on a phone, and a captcha. */
 const checksScript = (phone: boolean) => `(() => {
   const captcha = new RegExp(${JSON.stringify(CAPTCHA.source)}, "i");
-  const overflowX = document.documentElement.scrollWidth > window.innerWidth;
+  // Against the layout viewport, which a mobile browser's zoom leaves alone: innerWidth grows when it zooms out to fit.
+  const overflowX = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0) > document.documentElement.clientWidth;
   const brokenImages = [...document.images].filter((img) => img.complete && img.naturalWidth === 0 && (img.currentSrc || img.getAttribute("src"))).length;
   const visible = (el) => {
     const box = el.getBoundingClientRect();
