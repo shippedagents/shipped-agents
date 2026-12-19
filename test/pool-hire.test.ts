@@ -595,8 +595,11 @@ test("one wallet's bonded hires keep no other client out: with every bond commit
     assert.equal(reviewOf(await quote(other)).workerBond, String(U(10)));
     // Funded after all, it is checked again, and the pool has a bond for it.
     await first.fund();
-    await pool.refresh();
-    await worker.tick();
+    // A pass that finds the pool's last read too old waits for the next one, as the desk's loop would.
+    for (let i = 0; i < 5 && first.task().state === "awaiting_funds"; i++) {
+      await pool.refresh();
+      await worker.tick();
+    }
     assert.equal(first.task().state, "delivered", first.task().error ?? "");
     assert.ok(first.job().posted, "its bond posted from the pool");
   } finally {
