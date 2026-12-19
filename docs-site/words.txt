@@ -44,3 +44,4 @@ WCAG
 xhigh
 Hyperliquid
 Multicall
+ZENI
