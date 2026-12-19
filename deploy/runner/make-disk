@@ -14,7 +14,7 @@ out=$2
 # Fixed, so two builds of one commit agree; the runner names the root disk /dev/vda, never by UUID.
 UUID=8c3f2a51-6d0e-4b8a-9f43-5e2a7c1d9b60
 HASH_SEED=2b7e1d4c-91a0-4f35-8c6e-0d3b9a5f7e12
-CMDLINE="console=hvc0 root=/dev/vda rw quiet"
+CMDLINE="console=tty0 console=hvc0 root=/dev/vda rw quiet"
 # Room the guest writes in as it runs: the browser's profiles and temporary videos, Python's byte code, the journal.
 FREE_MIB=1536
 
