@@ -1591,14 +1591,15 @@ export function createClient(options: ClientOptions = {}) {
     if (!wellFormed(refund)) throw new CheckFailed("refund", "The refund in step one cannot be read. Nothing was sent.");
     const { order } = refund;
     const deeds = options.deeds ?? DEEDS;
-    const deed = (await chain().readContract({ address: deeds, abi: deedsAbi, functionName: "getDeed", args: [BigInt(doc.jobId)] })) as { creator: Address; status: number; remainderBps: number; terms: { refundTo: Address } };
+    const deed = (await chain().readContract({ address: deeds, abi: deedsAbi, functionName: "getDeed", args: [BigInt(doc.jobId)] })) as { creator: Address; status: number; remainderBps: number; createdAt: bigint; terms: { refundTo: Address } };
     if (deed.status !== SETTLED || deed.remainderBps !== 10_000) throw new ShippedError("not_accepted", `Job ${doc.jobId} is not accepted on chain, so nothing comes back for its parts. A rejection credits the client everything on Shipped's registry: withdraw it from there.`);
     if (!isAddressEqual(order.from, deed.creator) || !isAddressEqual(order.to, deed.terms.refundTo) || order.nonce !== refundNonce({ chainId, jobId: doc.jobId }, refund.delivery) || !(await signedBy(chainId, order))) throw new CheckFailed("refund", `The order is not one job ${doc.jobId}'s agent signed for its client. Nothing was sent.`);
     const amount = BigInt(order.value);
     const to = getAddress(order.to);
     // USDG marks a number spent when it pays and when it is cancelled: only the transaction that spent it says which.
     const spent = async (): Promise<RefundCollected> => {
-      const found = await orderSpend(chain(), order, doc.delivered.at);
+      // From the delivery, as step one or the report gives it, or else from the job's opening.
+      const found = await orderSpend(chain(), order, doc.delivered?.at ?? (doc as { deliveredAt?: number }).deliveredAt ?? Number(deed.createdAt));
       return { amount, to, state: found?.how === "paid" ? "paid" : found?.how === "cancelled" ? "cancelled" : "spent", tx: found?.tx ?? null };
     };
     if (await numberSpent(order)) return spent();

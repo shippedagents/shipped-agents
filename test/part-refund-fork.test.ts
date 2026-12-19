@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, keccak256, parseEther, parseEventLogs, parseUnits, toHex, type Address, type PrivateKeyAccount } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, getAddress, http, keccak256, parseEther, parseEventLogs, parseUnits, toHex, type Address, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient as createShipped, DEEDS, deedsAbi } from "@shippedcalls/sdk";
 import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { USDG } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
-import { PART_REFUND, payArgs, REFUND_ABI, REFUND_AFTER, refundOn, usableNow, voidArgs, type RefundJob } from "../src/refund.ts";
+import { PART_REFUND, payArgs, REFUND_ABI, REFUND_AFTER, refundOn, spentIn, usableNow, voidArgs, type RefundJob } from "../src/refund.ts";
 
 /**
  * The refund for a hire's failed parts on an anvil fork of Robinhood Chain, against Shipped's live job registry and the
@@ -74,7 +74,7 @@ test("with no desk, a client collects the refund of an accepted job from the liv
   assert.equal((await balance(client.address)) - before, 40_000_000n);
   // Price and bond less the registry's 1%, less the refund: the bond is whole, and the pay bore the fee and the refund.
   assert.equal(await balance(agent.address), 110_000_000n - 1_100_000n - 40_000_000n);
-  assert.equal((await alone(client).collectRefund("1", { stepOne })).tx, null);
+  assert.deepEqual(await alone(client).collectRefund("1", { stepOne }), { ...sent, state: "paid" }, "asked again, it names the payment and sends nothing");
 
   // A spent number is taken by the live token without an error, and moves nothing: a receipt alone proves no payment.
   const again = await call(client, "transferWithAuthorization", payArgs(refund.order)).catch(() => null);
@@ -88,12 +88,16 @@ test("the desk's prompt payment spends the order's number on the live USDG, and 
   await shipped(agent).collect();
   const before = await balance(client.address);
   const soon = Number((await pub.getBlock()).timestamp) + 600;
-  await call(agent, "transferWithAuthorization", payArgs(await usableNow(agent, 4663, refund.order, soon)));
+  const paid = await call(agent, "transferWithAuthorization", payArgs(await usableNow(agent, 4663, refund.order, soon)));
   assert.equal((await balance(client.address)) - before, 40_000_000n);
+  assert.deepEqual(spentIn(paid, refund.order), { how: "paid", tx: paid.transactionHash }, "the live token logs the number's use and the transfer to the client");
 
   const other = await job();
-  await call(other.agent, "cancelAuthorization", await voidArgs(other.agent, 4663, other.refund.order));
+  const cancelled = await call(other.agent, "cancelAuthorization", await voidArgs(other.agent, 4663, other.refund.order));
   assert.equal(await pub.readContract({ address: USDG, abi: REFUND_ABI, functionName: "authorizationState", args: [other.agent.address, other.refund.order.nonce] }), true);
+  assert.deepEqual(spentIn(cancelled, other.refund.order), { how: "cancelled", tx: cancelled.transactionHash }, "and the cancellation of its number");
+  await other.shipped(other.reviewer).accept(other.id, "Three of five parts, as listed.");
+  assert.deepEqual(await alone(other.client).collectRefund("1", { stepOne: other.stepOne }), { amount: 40_000_000n, to: getAddress(other.client.address), state: "cancelled", tx: cancelled.transactionHash }, "the client is told it was cancelled, and in which transaction");
   await usdgFromWhale(LOCAL, other.agent.address, 40_000_000n);
   const held = await balance(other.client.address);
   await fork.setNextBlockTimestamp({ timestamp: BigInt(Math.max(refund.order.validAfter, other.refund.order.validAfter)) + 1n });
