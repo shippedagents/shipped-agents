@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Hono } from "hono";
-import { authorize, checkMac, CLOCK_SKEW_SECONDS, END_HEADER, loadRunnerKeys, MAC_HEADER, newRunnerKeys, NO_EGRESS, openSecrets, parseRunnerKeys, type Beat, type Closed, type Open, type Work } from "../src/runner/wire.ts";
+import { authorize, checkMac, CLOCK_SKEW_SECONDS, END_HEADER, loadRunnerKeys, MAC_HEADER, OFFSET_HEADER, newRunnerKeys, NO_EGRESS, openSecrets, parseRunnerKeys, type Beat, type Closed, type Open, type Work } from "../src/runner/wire.ts";
 import type { BrowserResult } from "../src/runner/browser.ts";
 import { frame } from "../src/workroom/protocol.ts";
 import { pipe } from "./workroom-fake.ts";
@@ -31,10 +31,10 @@ export function fakeRunner(app: Hono, keys: ReturnType<typeof runnerKeys>, { now
   const { own, secret } = keys;
   async function send(method: string, path: string, { body, headers = {}, key = own.sign, id = own.id, nonce, at = now(), checked = true }: { body?: Uint8Array; headers?: Record<string, string>; key?: typeof own.sign; id?: string; nonce?: string; at?: number; checked?: boolean } = {}): Promise<Answer> {
     const bytes = body ?? new Uint8Array();
-    const auth = authorize({ key, id, method, path, body: bytes, now: at, ...(nonce ? { nonce } : {}) });
+    const auth = authorize({ key, id, method, path, body: bytes, end: headers[END_HEADER] ?? null, now: at, ...(nonce ? { nonce } : {}) });
     const response = await app.request(`http://desk.test${path}`, { method, headers: { "x-runner-auth": auth.header, ...headers }, ...(method === "GET" ? {} : { body: bytes as Uint8Array<ArrayBuffer> }) });
     const got = Buffer.from(await response.arrayBuffer());
-    if (checked) checkMac(response.headers.get(MAC_HEADER), { secret, status: response.status, nonce: auth.nonce, body: got, now: now() });
+    if (checked) checkMac(response.headers.get(MAC_HEADER), { secret, status: response.status, nonce: auth.nonce, body: got, stream: { offset: response.headers.get(OFFSET_HEADER), end: response.headers.get(END_HEADER) }, now: now() });
     return { status: response.status, headers: response.headers, bytes: got, json: () => JSON.parse(got.toString("utf8")) as Record<string, unknown> };
   }
   const json = (value: unknown) => Buffer.from(JSON.stringify(value), "utf8");

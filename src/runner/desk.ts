@@ -313,7 +313,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
   /** The `x-desk-mac`'d answer to a request that carried `nonce`. */
   function answer(c: Context, status: number, nonce: string, body: Uint8Array | Record<string, unknown> | null, headers: Record<string, string> = {}) {
     const bytes = body === null ? new Uint8Array() : body instanceof Uint8Array ? body : Buffer.from(JSON.stringify(body), "utf8");
-    const all = { ...headers, [MAC_HEADER]: mac({ secret: settings.secret, status, nonce, body: bytes, now: now() }), "cache-control": "no-store", ...(body === null ? {} : { "content-type": body instanceof Uint8Array ? "application/octet-stream" : "application/json" }) };
+    const all = { ...headers, [MAC_HEADER]: mac({ secret: settings.secret, status, nonce, body: bytes, stream: { offset: headers[OFFSET_HEADER] ?? null, end: headers[END_HEADER] ?? null }, now: now() }), "cache-control": "no-store", ...(body === null ? {} : { "content-type": body instanceof Uint8Array ? "application/octet-stream" : "application/json" }) };
     return status === 204 ? c.body(null, 204, all) : c.body(bytes as Uint8Array<ArrayBuffer>, status as 200, all);
   }
 
@@ -349,7 +349,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     const body = await bodyOf(c);
     if (!body) return answer(c, 413, claimed, { error: "too_large", detail: `A request to the desk's runner routes is at most ${BODY_MAX} bytes.` });
     try {
-      const { runner, nonce } = authenticate(header, { keys: settings.keys, method: c.req.method, path: sentPath(c), body, now: now(), seen });
+      const { runner, nonce } = authenticate(header, { keys: settings.keys, method: c.req.method, path: sentPath(c), body, end: c.req.header(END_HEADER) ?? null, now: now(), seen });
       return { runner: runners.get(runner.id)!, nonce, body };
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;

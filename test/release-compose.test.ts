@@ -108,7 +108,7 @@ test("a release refuses the runner's settings without the runner, and the docker
   for (const name of DOCKER_SETTINGS) assert.throws(with_({ ...runner, [name]: name === "SA_SHELL_IMAGE" ? `sha256:${"a".repeat(64)}` : "2" }), new RegExp(`^Error: ${name} belongs to the docker launcher, which no release runs`));
   for (const extra of [runner, {}]) assert.throws(with_({ ...extra, SA_RUNNER_SECRET: "cd".repeat(32) }), /^Error: SA_RUNNER_SECRET is a secret/);
   for (const image of ["", `sha256:${"ab".repeat(32)}`, "AB".repeat(32), "ab".repeat(31)]) assert.throws(with_({ ...runner, SA_RUNNER_IMAGE: image }), /SA_SHELL_LAUNCHER=runner needs SA_RUNNER_IMAGE/, image);
-  assert.throws(with_({ ...runner, SA_RUNNER_KEYS: pinned.split(".")[0]! }), /SA_RUNNER_KEYS holds <ed25519 public hex>\.<x25519 public hex> entries/);
+  assert.throws(with_({ ...runner, SA_RUNNER_KEYS: pinned.split(".")[0]! }), /SA_RUNNER_KEYS: The pinned runners are <ed25519 public hex>\.<x25519 public hex> entries/);
   assert.throws(with_({ ...runner, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
   assert.throws(with_({ ...runner, SA_DEADLINE_MARGIN_SECONDS: "600" }), /SA_DEADLINE_MARGIN_SECONDS is 600; with workrooms it must be above/, "the desk's own refusal of a workroom it could not finish in time");
 });

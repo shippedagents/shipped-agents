@@ -27,10 +27,18 @@ export function runnerSettings(env: NodeJS.ProcessEnv = process.env): RunnerSett
   if (!/^[0-9a-f]{64}$/.test(image)) throw new Error("SA_SHELL_LAUNCHER=runner needs SA_RUNNER_IMAGE: the runner's VM image id, 64 lowercase hex characters, the SHA-256 of its SHA256SUMS.");
   const secret = env.SA_RUNNER_SECRET?.trim();
   if (!secret) throw new Error("SA_SHELL_LAUNCHER=runner needs SA_RUNNER_SECRET, an encrypted variable: the 32 bytes in hex the runner also holds, which key the desk's answers to it.");
+  /** The channel's own parse, its refusal said of the setting it read. */
+  const named = <T>(key: string, parse: () => T): T => {
+    try {
+      return parse();
+    } catch (error) {
+      throw new Error(`${key}: ${(error as Error).message}`);
+    }
+  };
   return {
-    keys: parseRunnerKeys(keys),
+    keys: named("SA_RUNNER_KEYS", () => parseRunnerKeys(keys)),
     image,
-    secret: parseRunnerSecret(secret),
+    secret: named("SA_RUNNER_SECRET", () => parseRunnerSecret(secret)),
     browser: flag("SA_RUNNER_BROWSER", "0"),
     network: flag("SA_RUNNER_NETWORK", "0"),
     secrets: flag("SA_RUNNER_SECRETS", "0"),
