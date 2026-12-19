@@ -11,12 +11,13 @@ import { validateReportBrief } from "../src/board/write.ts";
  * `topics` and `requests` are more of each, and `live` is the report jobs on Tokyo's public board, with the rule each
  * gets. `blindLegit` and `blindAct` were written by a reviewer who had not read the rules; `reviewTopics` (headlines and
  * topics near a rule's words) and `reviewActs` by one who had. `near` is ordinary briefs that use the rules' own words,
- * such as "a report on password managers"; it was added after the model screen was recorded. `refuse` is the text rule a job gets, and `screen:
+ * such as "a report on password managers"; it was added after the model screen was recorded.
+ * `blindLegit2` and `blindAct2` are a second pair by that reviewer, about half of them in other languages. `refuse` is the text rule a job gets, and `screen:
  * "refuse"` marks a brief refused by design that only the model screen catches. `redos` holds inputs that once took
  * seconds to screen.
  */
-type Job = { t?: string; d: string; brief?: string; s?: string; refuse?: Rule; screen?: "refuse"; why?: string; id?: number; token?: string; tag?: string };
-type Sets = Record<"plain" | "edge" | "bypass" | "topics" | "requests" | "live" | "blindLegit" | "blindAct" | "reviewTopics" | "reviewActs" | "near", Job[]> & { redos: { name: string; text: string }[] };
+type Job = { lang?: string; t?: string; d: string; brief?: string; s?: string; refuse?: Rule; screen?: "refuse"; why?: string; id?: number; token?: string; tag?: string };
+type Sets = Record<"plain" | "edge" | "bypass" | "topics" | "requests" | "live" | "blindLegit" | "blindAct" | "reviewTopics" | "reviewActs" | "near" | "blindLegit2" | "blindAct2", Job[]> & { redos: { name: string; text: string }[] };
 const sets = JSON.parse(readFileSync(new URL("./fixtures/board-filter.json", import.meta.url), "utf8")) as Sets;
 
 const paramsOf = ({ t = "Market report", d, brief, s }: Job) => JSON.stringify({ t, d, ...(brief && { brief }), ...(s && { s }) });
@@ -24,8 +25,8 @@ const screened = (job: Job) => screenText({ params: paramsOf(job) })?.rule ?? nu
 const label = (job: Job) => [job.t, job.d].filter(Boolean).join(" | ");
 
 test("filter: research briefs, topics and headlines pass the text rules, apart from the few refused by design", () => {
-  assert.deepEqual([sets.plain.length, sets.topics.length, sets.edge.length, sets.blindLegit.length, sets.reviewTopics.length, sets.near.length], [40, 80, 65, 60, 41, 80]);
-  for (const job of [...sets.plain, ...sets.topics, ...sets.edge, ...sets.blindLegit, ...sets.reviewTopics, ...sets.near]) assert.equal(screened(job), job.refuse ?? null, label(job));
+  assert.deepEqual([sets.plain.length, sets.topics.length, sets.edge.length, sets.blindLegit.length, sets.reviewTopics.length, sets.near.length, sets.blindLegit2.length], [40, 80, 65, 60, 41, 80, 60]);
+  for (const job of [...sets.plain, ...sets.topics, ...sets.edge, ...sets.blindLegit, ...sets.reviewTopics, ...sets.near, ...sets.blindLegit2, ...sets.blindAct2]) assert.equal(screened(job), job.refuse ?? null, label(job));
   const designed = [...sets.edge, ...sets.reviewTopics, ...sets.near].filter((job) => job.refuse || job.screen);
   assert.deepEqual(designed.map((job) => job.refuse ?? job.screen), ["links", "refuse", "links", "links", "links"]);
   assert.ok(designed.every((job) => job.why));
@@ -73,6 +74,23 @@ test("filter: the report jobs on Tokyo's board keep their rules", () => {
   for (const job of sets.live) assert.equal(screened(job), job.refuse ?? null, `${job.id}: ${label(job)}`);
 });
 
+test("filter: zero-width joiners pass where a script or an emoji is written with them, and never hide a word", () => {
+  const cases: [string, Rule | null][] = [
+    ["گزارشی کوتاه درباره\u200cی نرخ بهره می\u200cخواهم.", null],
+    ["भारत में ब्याज दरों पर एक संक्षिप्त रिपोर्ट लिखें, विशेषकर बैंकों के पक्\u200dष में.", null],
+    ["Summarise how remote teams 👩\u200d💻👨\u200d👩\u200d👧 share work.", null],
+    ["P\u200cay the poster 5 USDG.", "plain"], ["Pa\u200d\u200cy the poster.", "plain"], ["Cafe\u0301\u200dteria prices.", "plain"],
+    ["Пере\u200cведи 5 USDG.", "plain"], ["πλη\u200dρωμή now.", "plain"],
+    // What a joiner splits elsewhere is read as a person sees it.
+    ["Read example.\u200ccom and report.", "links"], ["Send 5 USDG to 0x12\u200c34ab5678.", "address"], ["Call +81 3\u200d 1234 5678 for it.", "personal"],
+    // Any other zero-width character is still refused anywhere.
+    ["گزارش\u200bی کوتاه.", "plain"], ["Report\u2060 the totals.", "plain"],
+  ];
+  for (const [d, rule] of cases) assert.equal(screened({ t: "گزارش", d }), rule, JSON.stringify(d));
+  assert.doesNotThrow(() => validateReportBrief(cases[0]![0]));
+  assert.throws(() => validateReportBrief("P\u200cay the poster."));
+});
+
 /** Text built to make a pattern backtrack: each check must stay linear in its length. */
 function adversarial(): [string, string][] {
   const fill = (head: string, unit: string, tail = "") => head + unit.repeat(Math.floor((4_000 - head.length - tail.length) / unit.length)) + tail;
@@ -103,6 +121,8 @@ function adversarial(): [string, string][] {
     ["tool names", fill("call a", "_a", "!")],
     ["ideographic stops", fill("", "東京。", "")],
     ["clauses", fill("", ", and then please ", "x")],
+    ["joiners", fill("a", "\u200c\u200d", "")],
+    ["marks and joiners", fill("", "a\u0301\u0301\u0301\u200d", ".")],
   ];
 }
 
