@@ -386,10 +386,12 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       if (!parsed.success) return answer(c, 400, s.nonce, { error: "bad_beat", detail: parsed.error.issues.map((i) => `${i.path.join(".") || "beat"}: ${i.message}`).join("; ").slice(0, 500) });
       const beat = parsed.data;
       const was = live(s.runner);
+      const before = s.runner.beat;
       s.runner.beat = beat;
       s.runner.at = now();
       if (beat.image !== settings.image) log(`runner ${s.runner.key.id} boots image ${beat.image}, not ${settings.image}: it gets no work`, "warn");
       else if (!was) log(`runner ${s.runner.key.id} checked in: ${beat.free} of ${beat.slots} slots free${beat.accepting ? "" : `, taking no work (${beat.why ?? "no reason given"})`}`, "info");
+      else if (before && before.accepting !== beat.accepting) log(beat.accepting ? `runner ${s.runner.key.id} takes work again: ${beat.free} of ${beat.slots} slots free` : `runner ${s.runner.key.id} takes no work now (${beat.why ?? "no reason given"})`, "info");
       // A workroom the runner no longer lists after the desk asked for it to go is gone.
       for (const room of mine(s.runner.key.id)) if (room.state === "destroying" && !beat.rooms.includes(room.instance)) close(room, null);
       const stale = beat.rooms.filter((instance) => {
