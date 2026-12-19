@@ -46,6 +46,7 @@ import { HttpError, signatures } from "./skills/signed.ts";
 import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, partNamed, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
 import { firstEvidence } from "./runs.ts";
 import { formatTime } from "./client/checks.ts";
+import { refundOfTask } from "./refunds.ts";
 import { partKey, progressOf } from "./subagents/table.ts";
 import { transcriptText } from "./transcript.ts";
 import { LIVE } from "./store.ts";
@@ -180,7 +181,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const reads = chains.reads as PublicClient;
   const revisions = openRevisions(store.db);
   const margin = deadlineMargin(config.env ?? process.env);
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) }, parts: (taskId) => progressOf(store.db, taskId) };
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) }, parts: (taskId) => progressOf(store.db, taskId), refund: (taskId, delivery) => refundOfTask(store.db, taskId, delivery) };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.

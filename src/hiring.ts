@@ -7,6 +7,8 @@ import { MAX_REVISIONS, OPEN_STATES, ownAddress, revisable, revisableUntil, type
 import { sealedWhy } from "./release.ts";
 import { paymentView, type PaymentRow } from "./settlement.ts";
 import type { AcceptedView, QuoteView, TaskView, fundSchema } from "./shapes.ts";
+import type { Refund } from "./refund.ts";
+import type { RefundRow } from "./refunds.ts";
 import type { Store, TaskRow } from "./store.ts";
 import type { Progress } from "./subagents/table.ts";
 import type { z } from "zod";
@@ -40,6 +42,8 @@ export interface Sources {
   /** A job's revision notes, the desk's margin before a deadline, and where its first evidence went, for the task's revisions. */
   /** How far the parts of a hire worked by subagents are; null for any other task. */
   parts?: (taskId: string) => Progress | null;
+  /** The refund order of one delivery of a task, for parts it did not bring. */
+  refund?: (taskId: string, delivery: number) => RefundRow | null;
   revisions?: { list: (taskId: string) => RevisionRow[]; margin: number; first: (taskId: string) => { uri: string | null } | null };
 }
 
@@ -68,7 +72,7 @@ function fundOf(task: TaskRow, terms: PublicTerms): z.infer<typeof fundSchema> |
   };
 }
 
-export function taskView(task: TaskRow, { config, store, payments, chainNotice, revisions, parts }: Sources): TaskView {
+export function taskView(task: TaskRow, { config, store, payments, chainNotice, revisions, parts, refund }: Sources): TaskView {
   const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
   const row = store.quotes.get(base.quote_id)!;
   const terms = publicTermsOf(row);
@@ -94,11 +98,20 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice, 
     payment: payment ? paymentView(payment) : null,
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
     ...(progress ? { parts: progress } : {}),
+    ...(terms.refund && task.report ? refundView(task, refund?.(task.id, 1 + (revisions?.list(task.id).findLast((r) => r.state === "delivered")?.n ?? 0)) ?? null) : {}),
     fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,
     outcome: task.product === "job" ? (task.outcome ?? null) : null,
     ...(revisions ? { revisions: revisionsOf(task, terms, at, revisions, partsIn(row.private)) } : {}),
     updatedAt: task.updated_at,
   };
+}
+
+/** What a delivery with parts missing brings back, and how far that is. */
+function refundView(task: TaskRow, row: RefundRow | null): Pick<TaskView, "refund"> {
+  if (!row) return {};
+  const { amount, parts, order } = JSON.parse(row.refund) as Refund;
+  const state = row.state === "paid" || row.state === "taken" ? "paid" : row.state === "void" || task.state === "refunded" || task.state === "failed" ? "cancelled" : task.released_at !== null ? "owed" : "offered";
+  return { refund: { amount, parts, state, tx: row.tx, from: order.validAfter } };
 }
 
 /** An accepted job as POST /v1/quotes/{id}/accept answers it. `fund` is null while the job is still being opened. */

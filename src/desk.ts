@@ -854,7 +854,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
               : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
           ]
         : []),
-      ...(subagents ? ["If a part cannot be delivered after a second try, the report says which and why, and your reviewer rules on the hire as it stands. If no part can be, the agent gives the job up and you get everything back."] : []),
+      ...(subagents ? ["If a part cannot be delivered after a second try, step one says which, why and what it was worth. Accepting the rest brings the share of the parts you did not get back to you, and rejecting brings back everything. If no part can be, the agent gives the job up and you get everything back."] : []),
     ];
   }
 

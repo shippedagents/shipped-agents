@@ -9,6 +9,8 @@ import { escape, layout, RECORD_HEADERS, REPOSITORY, table } from "./pages.ts";
 import { chainRegistry } from "./chains.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
+import type { Refund } from "./refund.ts";
+import { paidRefund } from "./refunds.ts";
 import type { Outcome, Store } from "./store.ts";
 
 export const NUMBERS_FORMAT = "shipped-agents/numbers/v1";
@@ -54,8 +56,11 @@ export interface Hire {
   payment: { payer: Address; amount: string; tx: Hash; bundle?: { id: string; part: number } } | null;
   /** What the till sent on from that payment: to the revenue wallet, or back to the payer. */
   moves: { kind: "release" | "refund"; to: Address; amount: string; tx: Hash }[];
-  /** The Shipped job a job was paid through; its outcome is read from Shipped's job registry. */
-  job: { id: string; outcome: Outcome | null } | null;
+  /**
+   * The Shipped job a job was paid through; its outcome is read from Shipped's job registry. `refund` is what the agent's
+   * wallet paid the client back for parts that failed, with no transaction when only the spent order shows the payment.
+   */
+  job: { id: string; outcome: Outcome | null; refund?: { amount: string; tx: Hash | null } } | null;
 }
 
 /** One payment for a bundle of seats: what it came to, and every seat's part in order, which add up to it. */
@@ -162,14 +167,16 @@ export function jobOutcome(facts: JobFacts): Outcome | "open" | "refunded_unrule
 
 /**
  * What a hire paid Shipped Agents and did not get back: a payment less refunds, or the worker's share of what a job
- * held less the worker's own bond, when the bond was in. A default split that returns only the bond keeps nothing.
+ * held less the worker's own bond, when the bond was in, and less what it paid back for parts that failed. A default
+ * split that returns only the bond keeps nothing.
  */
 export function keptOf(hire: Hire, job: JobFacts | null): bigint {
   if (hire.product === "job") {
     if (!job || !job.settled || job.remainderBps === 0) return 0n;
     const share = (job.balance * BigInt(job.remainderBps)) / 10_000n;
     const own = job.balance >= job.amount + job.bond ? job.bond : 0n;
-    return share > own ? share - own : 0n;
+    const kept = share - own - BigInt(hire.job?.refund?.amount ?? 0);
+    return kept > 0n ? kept : 0n;
   }
   if (!hire.payment) return 0n;
   const refunded = hire.moves.filter((m) => m.kind === "refund").reduce((sum, m) => sum + BigInt(m.amount), 0n);
@@ -270,7 +277,7 @@ export function figures({ hires, jobs, payments, excluded }: { hires: readonly H
       title: "Fees from wallets Shipped Agents does not run",
       value: fees,
       display: amounts(fees),
-      method: "What hirers paid for hires and did not get back: a run's or a seat's x402 payment less the till's refunds, and a job's amount times the share its ruling gave the agent.",
+      method: "What hirers paid for hires and did not get back: a run's or a seat's x402 payment less the till's refunds, and a job's amount times the share its ruling gave the agent, less what the agent paid back for parts that failed.",
     },
     {
       id: "payments_by_label",
@@ -319,6 +326,11 @@ interface TillView {
   bundle?: (id: string) => { id: string; amount: string }[];
 }
 
+const refundPaid = (db: Store["db"], taskId: string) => {
+  const paid = paidRefund(db, taskId);
+  return paid && { refund: { amount: (JSON.parse(paid.refund) as Refund).amount, tx: paid.tx as Hash | null } };
+};
+
 /** Every hire the desk opened, with each bundle's payment once, from its own store and the till: the published export. */
 export function storeHires({ config, store, till, index, desk }: { config: Config; store: Store; till?: TillView | null; index: Indexer; desk: Address }): () => HireList {
   return () => {
@@ -353,7 +365,7 @@ export function storeHires({ config, store, till, index, desk }: { config: Confi
         price: { chainId: config.chainId, asset: USDG, amount: quote?.price ?? "0" },
         payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash, ...(payment.bundle ? { bundle: placeIn(payment.bundle, payment.id) } : {}) } : null,
         moves: payment ? till!.moves(payment.id).filter((m) => m.state === "done" && m.tx).map((m) => ({ kind: m.kind, to: getAddress(m.to_address), amount: m.value, tx: m.tx as Hash })) : [],
-        job: task.job_id ? { id: task.job_id, outcome: task.outcome } : null,
+        job: task.job_id ? { id: task.job_id, outcome: task.outcome, ...refundPaid(store.db, task.id) } : null,
       });
     }
     const hires = out.sort((a, b) => a.openedAt - b.openedAt || a.engagementId.localeCompare(b.engagementId, "en", { numeric: true }));

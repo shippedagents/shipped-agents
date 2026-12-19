@@ -325,6 +325,9 @@ Six optional settings decide how a release opens and which jobs it takes:
   and `SA_MODEL_OTPM` to what the provider's Console shows for the desk's model: every model request waits until the
   minute has room for it. [Work a hire's parts at the same time](operate/operations.md#work-a-hires-parts-at-the-same-time)
   has the sums and the measurements.
+
+  Accepted with parts missing, such a hire pays the client back their shares of the price. Step one of a hire quoted
+  from this release on is in a new format, so tell reviewers who use the CLI or the library to update first.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.

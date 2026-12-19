@@ -8,9 +8,9 @@ import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "v
 import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type RefundCollected, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { deskCheckRows, editShown, restsOn } from "../client/deskcheck.ts";
-import { endingLine, partsLine } from "../client/endings.ts";
+import { endingLine, partsLine, partsNamed, refundLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -278,6 +278,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     // The state line already says why a two-step job's report is held, at each point it can be.
     ["Report", task.sealed ? (endingLine(task) ? "Sealed" : `Sealed. ${task.sealed}`) : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Step one", task.delivery ?? null],
+    ["Refund", task.refund ? refundLine(task.refund) || null : null],
     ["Parts", task.parts && task.state !== "working" ? partsLine(task.parts) : null],
     ["Revisions", task.revisions ? revisionsLine(task.revisions, task.state) : null],
     ["Envelope", task.envelope],
@@ -685,6 +686,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     if (d.parts) {
       io.out("\nThe hire's parts:");
       for (const p of d.parts) io.out(`  ${String(p.part).padStart(3)}  ${shown(p.title)}  ${p.state === "delivered" ? sectionSize({ ...p, heading: null, cut: false }) : "not delivered"}${p.stuck ? `, stuck in ${plural(p.stuck, "place")}` : ""}`);
+      if (d.refund) io.out(`\nOn an acceptance, ${usdgText(BigInt(d.refund.amount))} USDG comes back to the client for ${partsNamed(d.refund.parts)}.`);
       const stuck = d.stuck ? [...d.stuck.points.map((p) => `  - ${shown(p.text)}${p.cut ? " …" : ""}`), ...(d.stuck.more ? [`  (${plural(d.stuck.more, "more stuck point")})`] : [])] : [];
       io.out(stuck.length ? `\nWhere the subagents got stuck, in their words:\n${stuck.join("\n")}` : "\nNo subagent listed a place it got stuck.");
     }
@@ -724,10 +726,12 @@ async function report(argv: string[], ctx: Context): Promise<number> {
       if (error instanceof ShippedError && (error.code === "no_wallet" || error instanceof DeskRefusal)) return null;
       throw error;
     });
+    if (values.out && one?.raw) writeFileSync(values.out, one.raw);
     if (values.json) json(io, { sealed: { state: result.state, detail: result.message, stepOne: result.stepOne }, delivery: one && { verdict: one.verdict, delivery: one.delivery } });
     else {
       if (one) printStepOne(io, one);
       else io.out(`Step one is read with the client's or the reviewer's key: set SHIPPED_AGENTS_KEY and run ${CLI} report ${taskId} again.`);
+      if (values.out && one?.raw) io.out(`\nSaved step one, byte for byte as served, to ${values.out}.`);
       io.out(`\n${result.state === "releasing" ? "RELEASING" : "SEALED"}: ${result.message}`);
     }
     return EXIT.waiting;
@@ -763,7 +767,7 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
   const client = await clientFor(values, ctx, { needsWallet: true });
   const accepting = () =>
     client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch(async (error: unknown) => {
-      if (error instanceof CheckFailed && ["evidence", "parts"].includes(error.check)) throw new CheckFailed(error.check, error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
+      if (error instanceof CheckFailed && ["evidence", "parts", "refund"].includes(error.check)) throw new CheckFailed(error.check, error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
       if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
       // A job delivered in two steps is ruled on step one, which `report` prints while the report is sealed.
       const what = error.message.startsWith("Step one") ? "Step one" : "The report";
@@ -1076,6 +1080,44 @@ async function withdraw(argv: string[], ctx: Context): Promise<number> {
   return EXIT.ok;
 }
 
+/** Step one, or the report it became, in a file `report` saved with --out or printed with --json. */
+function stepOneIn(file: string): string {
+  let kept: { deliverable?: unknown; delivery?: { delivery?: unknown }; report?: { deliverable?: unknown } };
+  try {
+    kept = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Usage(`${file} is not JSON. Give the file that ${CLI} report <taskId> --out <file> saved.`);
+  }
+  return JSON.stringify(kept.deliverable ?? kept.delivery?.delivery ?? kept.report?.deliverable ?? kept);
+}
+
+/** What became of a refund order, in a sentence or two with the transaction. */
+function collected({ amount, to, state, tx, instead }: RefundCollected): string {
+  const usdg = `${usdgText(amount)} USDG`;
+  if (state === "sent") return `${usdg} went to ${to}: ${tx}`;
+  if (state === "paid") return `The ${usdg} was already paid to ${to}, in ${tx}. Nothing was sent.`;
+  if (!tx) return `USDG shows this order's number spent, and the transaction that spent it was not found. Nothing was sent. The history of ${to} shows whether the ${usdg} arrived.`;
+  const why = state === "cancelled" ? `The agent's wallet cancelled this order in ${tx}, so it can pay nothing.` : `This order's number was used in ${tx} without paying ${to}, so the order can pay nothing.`;
+  const then = instead
+    ? `The desk paid the ${usdg} to ${to} by a direct transfer instead, in ${instead}.`
+    : `The job was accepted, so the desk pays the ${usdg} to ${to} by a direct transfer instead. If it has not arrived, give the desk's operator that transaction.`;
+  return `${why} ${then} Nothing was sent.`;
+}
+
+/** Sends the order for a hire's failed parts: from step one as the desk serves it, or from a copy kept in a file. */
+async function refund(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { "step-one": { type: "string" } });
+  if (values.help || positionals.length !== 1) return help(io, "refund", values.help ? EXIT.ok : EXIT.usage);
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const file = values["step-one"] as string | undefined;
+  const result = await client.collectRefund(positionals[0]!, file === undefined ? {} : { stepOne: stepOneIn(file) });
+  if (values.json) json(io, result);
+  else io.out(collected(result));
+  return EXIT.ok;
+}
+
 async function quote(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
   const { values, positionals } = parse(argv, {});
@@ -1285,7 +1327,7 @@ checked it against its record before taking it, and gives in full what it left o
 any check fails, unless the only failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
-                        with the verdict in place of the report.
+                        with the verdict in place of the report. While the report is sealed, save step one.
   --files <file.tar>    For a workroom hire: save the files the agent delivered, as the one tar the report names,
                         once its size and sha256 match the report's.
   --allow-unattested    Let a report from a development runtime pass, with a warning.
@@ -1380,6 +1422,22 @@ little ETH for gas. With nothing held, nothing is sent.
 Example:
   ${CLI} withdraw`,
     run: withdraw,
+  },
+  refund: {
+    summary: "Send the order for a hire's parts that were not delivered, if the desk has not paid it.",
+    usage: `Usage: ${CLI} refund <taskId> [--step-one <file>]
+
+When you accept a hire worked by subagents, the shares of any parts that were not delivered come back to the client's
+wallet. The desk pays them within minutes. Step one also holds an order the agent's wallet signed for that amount, and
+from the date in it anyone can send it. This sends it from your wallet, which needs a little ETH for gas. When the
+order was already paid or cancelled, nothing is sent, and the command says which, with the transaction.
+
+  --step-one <file>     Step one or the report as you saved it with ${CLI} report <taskId> --out <file>, in place of
+                        the desk's copy. With it this works without the desk.
+
+Example:
+  ${CLI} refund 6e4c3c60-0afb-4712-92a4-03abc0149461`,
+    run: refund,
   },
   invite: {
     summary: "Redeem an invite code for your wallet, on a desk in private beta.",
@@ -1498,7 +1556,7 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
 const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "list", "report", "revise", "accept", "reject", "withdraw", "invite", "model-key"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "list", "report", "revise", "accept", "reject", "withdraw", "refund", "invite", "model-key"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}

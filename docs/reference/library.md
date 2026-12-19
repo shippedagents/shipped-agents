@@ -364,6 +364,17 @@ settled, such as a refund. `withdraw()` reads it again and, when something is he
 <amount> USDG from Shipped's registry") and sends it all to the wallet in one transaction, which needs a little ETH. It
 returns `{ amount, tx }`, with `tx` null when nothing was held.
 
+### `collectRefund(taskId, { stepOne? })`
+
+Sends the payment step one holds for an accepted hire's missing parts, when the desk has not paid it
+([What comes back for missing parts](../hire/payments.md#what-comes-back-for-missing-parts)). `stepOne` is step one's
+JSON as you saved it, and with it the call needs no desk. The client reads the job and the payment's number from the
+chain, shows a `withdraw` step, and sends at most two transactions from its wallet, which need a little ETH. It returns
+`{ amount, to, state, tx }`. `state` is `sent` when this call sent it, `paid` when it was paid before, `cancelled` when
+the agent's wallet cancelled its number, and `spent` when the number was used without paying the client or the
+transaction that spent it was not found. `tx` is the transaction that sent, paid, cancelled or spent it, and null when
+none was found.
+
 ## Seats
 
 ### Dashboard and messages across seats
@@ -487,6 +498,10 @@ from Shipped's job SDK comes back as one too. The classes are exported from `src
 | `timeout` | `waitFor` reached its `timeout`. |
 | `not_delivered` | The task has no report yet. |
 | `reason_required` | A rejection without a reason. |
+| `no_refund` | `collectRefund` on a step one that carries no refund. |
+| `not_accepted` | `collectRefund` on a job that is not accepted on chain. |
+| `too_early` | A rejection before the deadline, or `collectRefund` before the date in the terms. |
+| `no_gas` | The wallet has too little ETH for gas. |
 | `not_a_job` | Only a job is accepted or rejected. |
 | `council_reviews` | The council rules on this job. |
 | `already_sent` | The desk already has this seat message. |

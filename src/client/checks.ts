@@ -5,6 +5,7 @@ import { plural } from "../plural.ts";
 import type { quoteRequest } from "../quote-request.ts";
 import type { bundleQuoteSchema, configSchema, QuoteView, TermsBill } from "../shapes.ts";
 import { bondOf, privateFits, privateTermsSchema, teamTermsSchema, termsV2Schema } from "../terms-shape.ts";
+import { REFUND_AFTER } from "../refund.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { checksSeconds } from "../workroom/wording.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
@@ -231,6 +232,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds - checks))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
     if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
+    if (terms.refund && terms.refund.from !== terms.deadline! + review.window + REFUND_AFTER) fail("review", "The date from which a refund for failed parts could be sent is not three days after the review window. Nothing was signed.");
     if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");
   } else {
     if (terms.payment !== "x402") fail("payment", `A ${request.product} is paid over x402, and this quote asks for another way. Nothing was signed.`);

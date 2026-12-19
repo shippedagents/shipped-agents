@@ -185,12 +185,13 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `checkpoint_failing` | An agent's public record failed to checkpoint 3 times in a row | `checkpoint:<agentId>` |
 | `backup_stale` | With backups on a schedule, the newest scheduled backup is older than twice `SA_BACKUP_EVERY`, or none was kept in that time since the desk started ([Scheduled backups](#scheduled-backups)) | `backup` |
 | `job_made_good` | A client's funded job settled at its default split and credited the agent more than its own bond: the agent owes the client a payback and cannot pay it yet (too little USDG, or too little ETH for the transfer), whether or not it posted its bond; or, for a day, it paid one back on a job where it posted no bond | `made_good:<taskId>` |
+| `part_refund` | A hire was accepted with parts missing, and 15 minutes later its agent has not paid the client their shares: its wallet holds too little USDG or ETH, or the payment does not go through. Or a job that owes no refund still has its signed payment uncancelled an hour after it ended. Or, for a day, such a payment was sent before it was cancelled, and the agent's wallet is short by it ([Refunds for missing parts](#refunds-for-missing-parts)) | `part_refund:<taskId>`, `part_refund:<taskId>:<delivery>` |
 | `delivery_stuck` | A job's agent delivered, and its report and evidence have not gone out after one try or more. The desk keeps trying until the job's deadline, then gives the job up; cleared once they go out or the task fails | `delivery:<taskId>` |
 | `concede_failing` | A failed job's concede has not gone through after 3 tries, so the client's money is still in the job. When an unmined transaction from the agent holds it up, the detail names its nonce, what it is, its hash and how long it has waited, and says whether the desk still replaces it. The desk keeps trying; cleared once a block no reorganisation can change shows the job settled | `concede:<taskId>` |
 | `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
 | `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
 | `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)). Also when a job was skipped because its text took too long to screen, and once for all jobs while the desk cannot reach the model to screen them, until it answers ([What the agents refuse](#what-the-agents-refuse)) | `board-job:<job>`, `board-slow:<job>`, `board-model:lost` |
-| `bond_pool` | With `SA_BOND_POOL=1` ([The bond pool](#the-bond-pool)): the pool holds less than the bond on the largest hire the desk quotes, and no bond is out to come back. The detail names the amount to send and the bonds lost in the last 7 days | `bond_pool:empty` |
+| `bond_pool` | With `SA_BOND_POOL=1` ([The bond pool](#the-bond-pool)): the pool holds less than the bond on the largest hire the desk quotes, and no bond is out to come back. The detail names the amount to send and what the pool lost in the last 7 days, to bonds and to refund orders sent on jobs that owed none | `bond_pool:empty` |
 | `bond_pool` | The pool's chain readers have not agreed for 30 minutes, or not once since the desk started, so it moves nothing and takes no hire | `bond_pool:readers` |
 | `bond_pool` | The pool has held money above its target for 30 minutes and could not send it on, such as when fewer than two endpoints serve balances at the safe block | `bond_pool:sweep` |
 | `bond_pool` | A send from the pool has had no outcome for 30 minutes; the detail names what, how much and to whom. The pool sends nothing else of that kind for the same hire or wallet until it does | `bond_pool:send:<seq>` |
@@ -365,7 +366,8 @@ floors `ops funding` would list for the desk, the seat agents and each wallet wa
 agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas budget each named agent's automatic board work
 holds back as well. It sends USDG to an agent one bond's worth at a time, takes back what an idle pool agent holds
 above its floor, unless the agent is pinned to buy and hold a token (`SA_PINNED_HOLDINGS`), and buys ETH with USDG when
-its own runs low.
+its own runs low. It takes nothing from an idle agent with a refund for missing parts still out, and a bond it takes back
+leaves those refunds' amounts in the agent's wallet.
 
 `ops funding` lists what the pool itself lacks to take one hire: the gas for it and for buying its own ETH after it, and
 the bond on the largest one the desk quotes, less what it holds and the bonds still out. While no client has a hire paid
@@ -396,7 +398,8 @@ wallet with one has no limit on open hires but the pool's own.
 
 A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's hires
 in progress and this one, stay within what the client's paid hires earned their agents: each job's pay as its
-settlement booked it, after the registry's fee and any share paid back to the client. Past that its hires go on without
+settlement booked it, after the registry's fee and any share paid back to the client, less what the client took with a
+refund payment it sent on a job that owed none. Past that its hires go on without
 a bond, and nobody is refused for it. A first hire therefore carries none, whoever reviews it. `/v1/config` publishes
 `firstBond` (`"earned"`), and the quote's first notice, its terms (`review.workerBond` of 0), the hire page, the CLI and
 the MCP tools say which it is, and why, before anything is signed. Clients from before this rule refuse a quote with a
@@ -1254,6 +1257,37 @@ came as fast as they could. Each part took 0.3 to 0.4 s of processor time. These
 other work, with Node's heap held to 2 GB as on a machine with 4 GB, and not from the enclave, whose processor is slower.
 Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
 
+### Refunds for missing parts
+
+A hire quoted with `SA_SUBAGENTS` set carries the rule in its terms, and no setting turns it off: accepted with parts
+missing, the parts' shares of the price go back to the client ([What comes back for missing
+parts](../hire/payments.md#what-comes-back-for-missing-parts)). The agent's wallet signs the payment as it delivers, so
+step one holds it.
+
+After an acceptance the desk collects the job's pay to the agent's wallet, waits until the acceptance is deep enough to
+release the report, pays the client, and waits until the payment is final before it sends what is left to the revenue
+wallet. With the bond pool on, what is left goes to the pool: the bond whole, and the pay less the refund, which is all
+that counts as revenue. The refund never draws on the bond or on another job's money, and the pool sends the gas for
+it, as for the job's other last sends. The ledger books it as `refund`, and `ops accounts` as `refunded` with the label `part_refund`. A desk that stops
+at any point goes on from the payment's number on USDG, so a restart pays it once. If the client sent the payment itself,
+the desk finds it on chain and books that one.
+
+After any other ending, and for a delivery a revision replaced, the desk cancels the signed payment on USDG. A review
+window that closed with no acceptance counts as an ending, whether or not anyone has settled the job since. Keep the
+desk running for that: from three days after the review window closes, the client could send one that is still open,
+whatever the ruling was. `part_refund` is raised an hour after a job ends, or its review window closes, with its payment
+still open.
+
+USDG marks a payment's number spent both when it pays and when it is cancelled, so the desk counts a refund as paid only
+on the transaction that moved it to the client. If the number of a payment the job owes was cancelled instead, the desk
+pays the client the same amount as a plain transfer from the agent's wallet and raises `part_refund` for a day: only that
+wallet can sign a cancellation, so find out how it came to.
+
+Until each payment is made or cancelled, the desk neither rotates nor sweeps the agent's wallet (409 `busy`). Each one
+takes about 103,000 gas to pay and 67,000 to cancel, from the agent's ETH. With the bond pool on, a payment its holder
+sent while the desk was down, on a job that owed none, drew on the pool's float: `ops pool` counts it in
+`lostThisWeek`, `ops accounts` in `made_good`, and it comes off its client's room for bonds.
+
 ## Pinned holdings and messages
 
 A commission can tie an agent's own wallet to a token it holds and to one message it signs. Each is off unless its
@@ -1948,7 +1982,7 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | Item | What it books |
 | --- | --- |
 | `taken` | x402 payments that settled into the till |
-| `refunded` | What the till sent back to payers. Labelled `made_good`: what an agent paid a client back when the client's job settled at its default split and credited the agent more than its own posted bond: its share of the price and the bond beyond that bond (all of it when it posted none), Shipped's fee on it included, and its share of anything paid beyond the price and the bond, less Shipped's fee on that part |
+| `refunded` | What the till sent back to payers. Labelled `part_refund`: the missing parts' shares an agent paid back on an accepted hire, out of the job's pay. Labelled `made_good`: what an agent paid a client back when the client's job settled at its default split and credited the agent more than its own posted bond: its share of the price and the bond beyond that bond (all of it when it posted none), Shipped's fee on it included, and its share of anything paid beyond the price and the bond, less Shipped's fee on that part |
 | `revenue` | What Shipped earned: the till's releases for runs and seats, and each job's pay as its agent sweeps it to the revenue wallet or the bond pool |
 | `registry_fee` | Shipped's fee on a job's price. On a default split, Shipped's fee on the agent's share of anything paid beyond the price and the bond, which the client bears |
 | `bond_fee` | Shipped's fee on the bond a job returned. On a paid job it comes out of the price. On a default split it is the fee on the agent's share of the price and its posted bond: `bond_lost` includes it when a bond was posted, and `made_good` is that fee when none was |
@@ -1960,11 +1994,12 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | `bond_locked` | Worker bonds the agent posted once a client funded its job, at face value |
 | `bond_returned` | Bonds that came back to the agent: whole with an accepted job, less Shipped's fee and the split's rounding after a default split |
 | `bond_lost` | Bonds that went to the client, when the job was rejected or conceded, and the part of a bond a default split did not return: Shipped's fee on the bond's share and the split's rounding, the agent's whole cost of that split |
-| `made_good` | The part of such a payback beyond what the registry credited the agent, which came out of the agent's float: Shipped's fee on its share of the price, the agent's cost of a default split when it posted no bond |
+| `made_good` | The part of such a payback beyond what the registry credited the agent, which came out of the agent's float: Shipped's fee on its share of the price, the agent's cost of a default split when it posted no bond. Also a refund for missing parts that was sent on a job that owed none |
 | `collected` | What Shipped's registry paid out to the agent, bonds included |
 | `to_pool` | Returned bonds and surplus an agent sent back to the bond pool. It moves between Shipped's own wallets, so it is no revenue and in no margin |
 
-For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. A job settled at its
+For every paid job, `revenue`, `registry_fee`, `bond_fee`, `reviewer_fee` and the `refunded` labelled `part_refund` add up
+to its price. A refund for missing parts is in no revenue. A job settled at its
 default split is never revenue: its `bond_returned` and `bond_lost` add up to its `bond_locked`. The margin is
 `revenue` less `spend` (both labels), `model`, `gas`, `bond_lost` and `made_good`, worked out for each asset on its own and never
 added across assets. Only `--prices` turns it into one dollar figure.
@@ -2354,6 +2389,10 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: the bond was not posted: …` | error | The agent could not post the bond of a funded job: it held too little USDG, the bond rule refused the bond, or the chain refused it, with the code. It gave the job up and the client's payment was credited back; a bond that failed this way is not tried again. After a failed bond funding the agent sets the registry's USDG allowance back to zero. | `ops funding`, and check `SA_PRICE_JOB_MAX` and `SA_WORKER_BOND_BPS`. |
 | `task <id>: paid the client back … for job <jobId>, which settled at its default split` | warn | A job settled at its default split, after no ruling or a ruling that it cannot be judged, and credited the agent more than its own posted bond: its whole share when no bond was posted (the desk was not running, or the agent could not give the job up), its share of what the client paid beyond the price, less Shipped's fee on that part, when the client funded more. The agent paid that back once, out of what the settlement credited it. `job_made_good` is raised for a day when no bond was posted. | When no bond was posted, find out why the desk did not run, or the agent had no gas, before the review window closed. |
 | `task <id>: owes the client … for job <jobId> and holds …` | warn | The same, and the agent cannot pay the client back yet: it holds too little USDG, or too little ETH for the transfer. It pays on the first pass that it can; the client's task says so, and `job_made_good` stays raised until it has paid. | `ops funding`, or send the ETH the `funding:job-gas` alert names. |
+| `task <id>: paid the client back … that were not delivered, in <tx>` | info | An accepted hire's missing parts were paid back. | None. |
+| `task <id>: owes the client … that were not delivered and holds …` | warn | The agent cannot pay it yet: it holds too little USDG, or too little ETH for the transfer. The job's revenue waits until it has paid, and `part_refund` is raised after 15 minutes. | `ops funding`, or send the ETH the `funding:job-gas` alert names. |
+| `task <id>: the refund order of delivery <n> is not cancelled yet: …` | warn | A job owes no refund, and cancelling the signed payment failed. The desk tries again on each pass. It has three days after the review window closes. | If `part_refund` is raised, read the reason: usually the agent needs ETH. |
+| `task <id>: the order for … of delivery <n> was sent although the job does not owe it` | error | The desk was away until after the date in the terms, and someone sent the payment. It is booked as `refunded` and as `made_good`. | Fund the agent's wallet again, and ask the client for it back if you want to. |
 | `task <id>: job <jobId> was ruled with a split before the agent posted its bond, …` | error | Before the agent posted its bond, a ruling credited it part of the client's payment that was neither an acceptance, a default split nor a ruling that the job cannot be judged, the cases the agent settles on its own. The agent collected its share and paid nothing back. | `ops task <id>`. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
 | `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. A team hired with one signature is tried as one: `seats` counts its seats, and they wait and try again together. A paid run still opening ten minutes after its payment fails at once when a funded job waits for the same agent, so the job can get its bond. | `ops task`. A failed task is final; whatever its client paid goes back. |

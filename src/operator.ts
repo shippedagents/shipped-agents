@@ -38,6 +38,7 @@ import type { Pause } from "./pause.ts";
 import type { BondPool } from "./pool/pool.ts";
 import type { HoldingView, PinnedHoldings } from "./pinned/holdings.ts";
 import { hasJournal, signedJournal } from "./pinned/signing.ts";
+import { refundsOpen } from "./refunds.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { LIVE, TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -331,6 +332,7 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
       if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state)) || store.quotes.openFor(agent.row.agent_id).length) {
         throw new DeskError(409, "busy", "The agent has work under way or open quotes. Try again once they end.");
       }
+      if (refundsOpen(store.db, agent.row.agent_id)) throw new DeskError(409, "busy", "The agent has a refund for a hire's failed parts to pay or cancel first. Try again once it has.");
       const wallet = agent.account.address;
       const reserve = boardReserve(config.env ?? process.env);
       if ((reserve || boardAuto) && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {

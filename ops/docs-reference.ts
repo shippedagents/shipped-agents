@@ -63,6 +63,7 @@ const CLI_COMMANDS: [string, string[]][] = [
   ["accept", ["accept"]],
   ["reject", ["reject"]],
   ["withdraw", ["withdraw"]],
+  ["refund", ["refund"]],
   ["invite", ["invite"]],
   ["model-key", ["model-key"]],
   ["seat", ["seat"]],

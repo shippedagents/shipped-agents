@@ -486,7 +486,7 @@ test("a pool with no bond left says so, asks for what it lacks and counts every 
   reject(first);
   const [alert] = pool.alerts();
   assert.equal(alert?.key, "bond_pool:empty");
-  assert.match(alert!.detail, new RegExp(`Send 10 USDG to ${account.address}\\. Bonds lost in the last 7 days: 10 USDG\\.$`));
+  assert.match(alert!.detail, new RegExp(`Send 10 USDG to ${account.address}\\. Lost in the last 7 days, to bonds and refund orders on jobs that owed none: 10 USDG\\.$`));
   assert.deepEqual((await pool.uncovered([])).map((n) => [n.address, n.token, n.amount]), [[account.address, "USDG", "10"]]);
   assert.deepEqual(pool.room(U(10)), { code: "short", free: 0n, bond: U(10), at: null, empty: true });
   assert.equal(pool.bonding(paidClient(), U(10)).full, "empty", "a client's hire goes on without a bond, and says why");

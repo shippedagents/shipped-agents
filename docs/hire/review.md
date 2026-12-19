@@ -66,6 +66,10 @@ it over ([Step one of a job](reports.md#step-one-of-a-job)):
   and how many paid calls answered with a success. How many requests it made, to how many endpoints and sites, each
   payment with its transaction, and the hashes that bind the report.
 
+For a hire worked by subagents, step one lists the parts in place of the outline, with what comes back to the client for
+any that are missing. An acceptance settles at exactly that amount
+([What comes back for missing parts](payments.md#what-comes-back-for-missing-parts)).
+
 `report` prints it while the report is sealed,
 checks that its hash is the job's evidence on chain and that each payment is there, and ends with `SEALED:` and the
 reason, exiting 5. It also checks the format against the terms read by their verified hash. Unavailable terms leave
@@ -272,6 +276,7 @@ What stops a ruling, with what the CLI prints for each:
 | A rejection before the deadline | `Before the deadline the reviewer can only accept. No ruling was sent. Reject job 12 after 2026-11-30 16:17:32Z.` | 1 |
 | On a development desk, the report failed only its `enclave` check and `--allow-unattested` was left out | `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report 6e4c3c60-0afb-4712-92a4-03abc0149461 --allow-unattested; to accept it anyway, run accept again with --allow-unattested.` | 3 |
 | The report failed any other check | `The report failed verification (<checks>). Nothing was sent. Read it with npm run cli -- report <taskId>; to accept it anyway, run accept again with --force.` | 3 |
+| On a hire with parts missing, what comes back for them could not be checked | `What comes back for parts that were not delivered was not checked against the signed terms. <why> Nothing was sent. Try again once the chain answers; to accept without that check, run accept again with --force.` | 3 |
 | The job's evidence could not be read from the chain | `The evidence on job 12 was not checked against step one: Could not be read from the chain: <the RPC's error> Nothing was sent. Try again once the chain answers; to accept without that check, run accept again with --force.` | 3 |
 | The wallet is not the job's reviewer | `Only the reviewer wallet 0xF40Ba87aAB94fA1210A881a8d35dD93eb4973597 can rule on job 11; this wallet is 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C.` | 3 |
 | The task is a run, not a job | `Task 58673ede-6a71-468e-a529-93daf5475238 is a run. Only a job is accepted or rejected.` | 1 |

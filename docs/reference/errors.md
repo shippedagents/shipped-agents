@@ -239,7 +239,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `board_hold` | Only a job that needs the operator can be closed. (and 30 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `/v1/ops` |
 | `bond_changed` | This hire no longer carries the bond its quote names. Nothing was …. Ask for a new quote, which says what it carries. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | Another restore check is in progress. (and 9 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
+| `busy` | Another restore check is in progress. (and 10 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
 | `buy_attempts` | … buys went out and none holds the token. Nothing more is sent. Read the attempts in ops holdings. | `/v1/ops/holdings` |
 | `buy_pending` | The chain readers do not yet agree that the buy … reverted, so no other is sent. Run ops holding buy … again to read where it stands. (and 2 more) | `/v1/ops/holdings` |
 | `changed` | The stored bundle does not match its hash. (and 2 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |

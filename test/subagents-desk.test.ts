@@ -11,7 +11,7 @@ import { USDG } from "../src/chain.ts";
 import { CheckFailed, createClient, describeState } from "../src/client.ts";
 import { ModelKeysOut } from "../src/deskkey.ts";
 import { loadConfig } from "../src/config.ts";
-import { checkDelivery, DELIVERY_V3, type DeliveryDocument } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V4, type DeliveryDocument } from "../src/delivery.ts";
 import type { Deliverable } from "../src/envelope.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { revisionMessage } from "../src/signing.ts";
@@ -21,6 +21,7 @@ import { openRuns } from "../src/runs.ts";
 import { transcript } from "../src/transcript.ts";
 import { createWorker } from "../src/worker.ts";
 import { leaks, routePaths } from "../ops/marker-scan.ts";
+import { readsOf, withDeeds } from "./deeds.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
@@ -96,8 +97,8 @@ async function hired(parts: number, { titles }: { titles?: string[] } = {}) {
 
 const agentWith = (account = h.agent) => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
 const workerWith = (driver: ReturnType<typeof model>["driver"], { config = h.config, account = h.agent }: { config?: typeof h.config; account?: typeof h.agent } = {}) =>
-  createWorker({ config, chains: h.chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
-const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet, fetch: h.fetcher(), maxWait: 1 });
+  createWorker({ config, chains: { ...h.chains, reads: readsOf(withDeeds(h)) }, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, transport: withDeeds(h), wallet, fetch: h.fetcher(), maxWait: 1 });
 const deliverableOf = (taskId: string) => JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable;
 
 test("a hire's parts are worked at the same time up to the desk's limit, and come back as one report whose manifest verifies", async () => {
@@ -134,14 +135,14 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
 
   // The reviewer reads step one without the report, and it verifies against the evidence on chain.
   const stepOne = JSON.parse(task.delivery!) as DeliveryDocument;
-  assert.equal(stepOne.format, DELIVERY_V3);
+  assert.equal(stepOne.format, DELIVERY_V4);
   assert.deepEqual(stepOne.parts!.map((p) => [p.part, p.title, p.state]), Array.from({ length: 12 }, (_, i) => [i + 1, `Seller ${i + 1}`, "delivered"]));
   assert.ok(!task.delivery!.includes("Found with its source"), "step one holds none of the report's text");
-  assert.deepEqual(checkDelivery(task.delivery!, task.report!, DELIVERY_V3), []);
+  assert.deepEqual(checkDelivery(task.delivery!, task.report!, DELIVERY_V4), []);
   const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
   assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
   assert.ok(seen.verdict.checks.some((c) => c.name === "parts" && c.ok), "its parts are the ones the client signed");
-  const withheld = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
+  const withheld = createClient({ desk: "http://desk.test", chainId: 31337, transport: withDeeds(h), wallet: reviewer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
   assert.ok(!(await withheld.delivery(taskId, { allowUnattested: true })).verdict.checks.some((c) => c.name === "parts"), "parts the desk does not let the reviewer compare are not passed");
   await assert.rejects(withheld.accept(taskId, "Good.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "parts" && /^The parts were not checked against the ones the client signed\. .*Nothing was sent\./.test(e.message));
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/transcripts`)).status, 403);
@@ -181,14 +182,14 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
     [() => '[[{"seq":0}]]', /the answer is not a work log for each part\.$/],
   ];
   for (const [shorten, why] of unread) {
-    const partial = await createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: cut(shorten), maxWait: 1 }).report(taskId, { allowUnattested: true });
+    const partial = await createClient({ desk: "http://desk.test", chainId: 31337, transport: withDeeds(h), wallet: buyer, fetch: cut(shorten), maxWait: 1 }).report(taskId, { allowUnattested: true });
     assert.deepEqual([partial.verdict.ok, partial.verdict.notChecked.map((c) => c.name)], [true, ["part_logs"]]);
     assert.match(partial.verdict.notChecked[0]!.detail, /^The parts' work logs were not read, so their requests and paid calls were not recounted: /);
     assert.match(partial.verdict.notChecked[0]!.detail, why);
   }
 
   // A desk that does not serve the terms the client signed leaves the parts not checked, never passed, and an acceptance waits for them.
-  const hidden = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
+  const hidden = createClient({ desk: "http://desk.test", chainId: 31337, transport: withDeeds(h), wallet: buyer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
   const unsigned = await hidden.report(taskId, { allowUnattested: true });
   assert.ok(!unsigned.verdict.checks.some((c) => c.name === "subagents"));
   assert.match(unsigned.verdict.notChecked.find((c) => c.name === "subagents")!.detail, /^The parts were not compared with the ones the client signed: .* Apart from that, each of the 12 parts is signed/);

@@ -152,7 +152,8 @@ wallet has a limited number of hires in progress at once, and first hires waitin
 the desk and per network. After that, only what the pool can bond limits them.
 
 A hire carries a bond while the bonds that went to you and those on your hires in progress, with this one, stay within
-what your hires paid in full and accepted earned their agents, after the registry's fee and anything paid back to you.
+what your hires paid in full and accepted earned their agents, after the registry's fee and anything paid back to you,
+less any refund payment you sent on a job that owed none.
 So your first hire carries no bond, and a hire past that limit goes on without one. The quote says which it is, and
 why, before you sign: its first notice, and a `workerBond` of 0 in its terms. If your reviewer rejects the work, your
 whole payment comes back to you either way. A hire without a bond that the council rejects, or rules cannot be judged,

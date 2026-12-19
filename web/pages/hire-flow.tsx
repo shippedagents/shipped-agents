@@ -2,6 +2,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Hire, Progress, ShippedAgents, Step } from "../../src/client.ts";
 import { formatUsdg, MARGIN } from "../../src/client/checks.ts";
+import { refundTerms } from "../../src/client/endings.ts";
 import { useApp } from "../app.tsx";
 import { InviteNotice, useInviteGate } from "../invite.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
@@ -89,6 +90,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
         </ol>
       );
       if (quote.private?.subagents) fields.push({ k: "Worked by", v: `${parts.length} subagents, one for each part, certified by agent ${terms.agentId}`, wide: true });
+      if (terms.refund) fields.push({ k: "Parts not delivered", v: refundTerms(terms.refund.feeFrom, dateTime(terms.refund.from)), wide: true });
       fields.push({
         k: `${parts.length} parts`,
         v:

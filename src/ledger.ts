@@ -369,7 +369,9 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
       if ("authorization" in sent) {
         const nonce = sent.authorization.nonce.toLowerCase();
         for (const [other, e] of sends) {
-          if (other !== ref && "authorization" in e && (e.authorization as { nonce: string }).nonce.toLowerCase() === nonce) throw new LedgerError(`Authorization nonce ${sent.authorization.nonce} is already recorded for payment ${other}.`);
+          // A refund for failed parts is signed again under its own number when the last one expired unused.
+          const again = entry.kind === "refund" && (entries[other] as Authorized).kind === "refund" && statusOf(other).status === "failed";
+          if (other !== ref && !again && "authorization" in e && (e.authorization as { nonce: string }).nonce.toLowerCase() === nonce) throw new LedgerError(`Authorization nonce ${sent.authorization.nonce} is already recorded for payment ${other}.`);
         }
         if (!Number.isInteger(sent.authorization.validBefore) || sent.authorization.validBefore > entry.at + MAX_AUTHORIZATION_SECONDS + CLOCK_SLACK) {
           throw new LedgerError(`The authorization for payment ${ref} stays valid past ${MAX_AUTHORIZATION_SECONDS} s from when it was recorded.`);

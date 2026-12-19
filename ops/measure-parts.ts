@@ -17,6 +17,7 @@ import type { Agent } from "../src/agents.ts";
 import { claudeDriver } from "../src/model.ts";
 import { progressOf } from "../src/subagents/table.ts";
 import { createWorker } from "../src/worker.ts";
+import { readsOf, withDeeds } from "../test/deeds.ts";
 import { hireWorld } from "../test/hire-world.ts";
 import { until } from "../test/desk-world.ts";
 
@@ -82,7 +83,7 @@ async function measure(parts: number) {
   h.store.tasks.update(task.id, { state: "working" });
   const agent = { id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account: h.agent, shipped: { jobs: h.jobs.get(h.agentId) } } as unknown as Agent;
   const driver = claudeDriver(h.config, new Anthropic({ apiKey: "stand-in", baseURL: `http://127.0.0.1:${port}` }));
-  const worker = createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent, all: () => [agent] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+  const worker = createWorker({ config: h.config, chains: { ...h.chains, reads: readsOf(withDeeds(h)) }, store: h.store, pool: { get: () => agent, all: () => [agent] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
 
   global.gc!();
   const before = process.memoryUsage();

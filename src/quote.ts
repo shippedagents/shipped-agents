@@ -4,7 +4,8 @@ import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToU
 import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
-import { DELIVERY_V2, DELIVERY_V3 } from "./delivery.ts";
+import { DELIVERY_V2, DELIVERY_V4, type DELIVERY_V3 } from "./delivery.ts";
+import { PART_REFUND, REFUND_AFTER, REFUND_FEE_FROM, type RefundRule } from "./refund.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
@@ -68,7 +69,12 @@ export interface Terms {
    * A job's step one: v2 shows the reviewer the capped outline and first ten cut stuck points, with addresses removed.
    * Absent from jobs quoted before it, whose step one stays v1.
    */
-  stepOne?: typeof DELIVERY_V2 | typeof DELIVERY_V3;
+  stepOne?: typeof DELIVERY_V2 | typeof DELIVERY_V3 | typeof DELIVERY_V4;
+  /**
+   * A hire worked by subagents: on an acceptance, the shares of the parts not delivered come back to the client. Absent
+   * from hires signed before it, whose acceptance pays the whole price.
+   */
+  refund?: RefundRule;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -529,7 +535,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V3 : DELIVERY_V2 } : {}),
+    ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V4 : DELIVERY_V2 } : {}),
+    ...(request.product === "job" && part.subagents ? { refund: { rule: PART_REFUND, from: request.deadline + config.reviewWindow + REFUND_AFTER, feeFrom: REFUND_FEE_FROM } } : {}),
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,

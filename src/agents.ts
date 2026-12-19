@@ -12,6 +12,7 @@ import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
+import { refundsOpen } from "./refunds.ts";
 import { OPEN_STATES } from "./revisions.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
@@ -282,6 +283,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     store.tx(() => {
       const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
       if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
+      if (refundsOpen(store.db, agentId)) throw Object.assign(new Error(`Agent ${agentId}'s wallet has a refund for a hire's failed parts out: it is paid or cancelled first. Rotate it once that is done.`), { code: "busy" });
       store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
       store.quotes.expireFor(agentId);
     });
