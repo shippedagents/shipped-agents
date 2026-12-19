@@ -40,6 +40,22 @@ test("the desk's MAC binds the status, the request's nonce and the body", () => 
   assert.throws(() => parseRunnerSecret("00"), /32 bytes/);
 });
 
+test("the MAC and the runner's signature cover a stream's offset and end", () => {
+  const secret = randomBytes(32);
+  const nonce = "e".repeat(32);
+  const body = Buffer.from("frames");
+  const header = mac({ secret, status: 200, nonce, body, stream: { offset: "10", end: "16" }, now: 100 });
+  checkMac(header, { secret, status: 200, nonce, body, stream: { offset: "10", end: "16" }, now: 100 });
+  assert.throws(() => checkMac(header, { secret, status: 200, nonce, body, stream: { offset: "10" }, now: 100 }), /not the desk's/);
+  assert.throws(() => checkMac(header, { secret, status: 200, nonce, body, stream: { offset: "0", end: "16" }, now: 100 }), /not the desk's/);
+  const me = runner();
+  const keys = parseRunnerKeys(me.pinned);
+  const path = "/v1/runner/rooms/" + "c".repeat(32) + "/up?offset=10";
+  const { header: auth } = authorize({ key: me.sign, id: me.id, method: "POST", path, body, end: "16", now: 100 });
+  authenticate(auth, { keys, method: "POST", path, body, end: "16", now: 100, seen: new NonceCache() });
+  assert.throws(() => authenticate(auth, { keys, method: "POST", path, body, now: 100, seen: new NonceCache() }), /does not verify/);
+});
+
 test("secrets sealed for one workroom open only with the runner's key and that workroom's id", () => {
   const me = runner();
   const [pinned] = parseRunnerKeys(me.pinned);
@@ -62,7 +78,7 @@ test("a hire's hosts are public names, and the code hosts always come with them"
 
 test("SA_RUNNER_KEYS refuses a malformed or repeated entry", () => {
   const me = runner();
-  assert.throws(() => parseRunnerKeys(""), /names no runner/);
+  assert.throws(() => parseRunnerKeys(""), /No runner is pinned/);
   assert.throws(() => parseRunnerKeys("abc"), /entries/);
   assert.throws(() => parseRunnerKeys(`${me.pinned},${me.pinned}`), /twice/);
 });

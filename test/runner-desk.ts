@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough, Writable } from "node:stream";
-import { authenticate, AUTH_HEADER, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, mac, MAC_HEADER, NonceCache, openedSchema, parseRunnerKeys, type Beat, type Closed, type Open, type Opened } from "../src/runner/wire.ts";
+import { authenticate, AUTH_HEADER, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, mac, MAC_HEADER, OFFSET_HEADER, NonceCache, openedSchema, parseRunnerKeys, type Beat, type Closed, type Open, type Opened } from "../src/runner/wire.ts";
 import type { Stream } from "../src/workroom/protocol.ts";
 
 /**
@@ -88,7 +88,7 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
     const path = req.url ?? "/";
     let nonce: string;
     try {
-      nonce = authenticate(req.headers[AUTH_HEADER] as string | undefined, { keys, method: req.method ?? "GET", path, body, seen }).nonce;
+      nonce = authenticate(req.headers[AUTH_HEADER] as string | undefined, { keys, method: req.method ?? "GET", path, body, end: (req.headers[END_HEADER] as string | undefined) ?? null, seen }).nonce;
     } catch (error) {
       authFailures.push((error as Error).message);
       return void res.writeHead(401).end();
@@ -105,7 +105,7 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
     const answer = (status: number, value: unknown = null, headers: Record<string, string> = {}) => {
       if (fault === "stored") return void req.socket.destroy();
       const bytes = value === null ? Buffer.alloc(0) : Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value));
-      const signed = mac({ secret: fault === "badmac" ? randomBytes(32) : secret, status, nonce, body: bytes });
+      const signed = mac({ secret: fault === "badmac" ? randomBytes(32) : secret, status, nonce, body: bytes, stream: { offset: headers[OFFSET_HEADER] ?? null, end: headers[END_HEADER] ?? null } });
       res.writeHead(status, { ...headers, [MAC_HEADER]: signed, "content-length": String(bytes.length) });
       if (fault !== "cut") return void res.end(bytes);
       res.write(bytes.subarray(0, bytes.length >> 1));
@@ -144,8 +144,8 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
       const bytes = r.down.subarray(offset, offset + CHUNK_MAX);
       fault = take(route, { offset, size: bytes.length });
       if (fault === "drop") return void req.socket.destroy();
-      const end: Record<string, string> = r.downEnded && offset + bytes.length === r.down.length ? { [END_HEADER]: "1" } : {};
-      return bytes.length ? answer(200, Buffer.from(bytes), end) : answer(204, null, end);
+      const end: Record<string, string> = r.downEnded && offset + bytes.length === r.down.length ? { [END_HEADER]: String(r.down.length) } : {};
+      return bytes.length ? answer(200, Buffer.from(bytes), { [OFFSET_HEADER]: String(offset), ...end }) : answer(204, null, { [OFFSET_HEADER]: String(offset), ...end });
     }
     if (offset > r.up.length) return answer(409, { received: r.up.length });
     const fresh = body.subarray(r.up.length - offset);
@@ -158,7 +158,7 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
       r.fed = Buffer.concat([r.fed, next]);
       r.output.write(next);
     }
-    if (req.headers[END_HEADER] !== undefined && offset + body.length === r.up.length && !r.upEnded) {
+    if (req.headers[END_HEADER] === String(r.up.length) && offset + body.length === r.up.length && !r.upEnded) {
       r.upEnded = true;
       r.output.end();
     }

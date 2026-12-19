@@ -31,7 +31,8 @@ const MIB = 1 << 20;
 interface Answer {
   status: number;
   body: Buffer;
-  end: boolean;
+  /** The sender's length in bytes from `x-end`, once its side of the stream has ended. */
+  end: number | null;
   offset: number | null;
 }
 
@@ -61,7 +62,7 @@ export function deskClient({ url, key, id, secret, fetch: send = fetch }: DeskOp
   const origin = new URL(url).origin;
 
   async function call(method: "GET" | "POST", path: string, { body, headers = {}, ms = REQUEST_MS, signal }: { body?: Uint8Array; headers?: Record<string, string>; ms?: number; signal?: AbortSignal | undefined }): Promise<Answer> {
-    const { header, nonce } = authorize({ key, id, method, path, body: body ?? new Uint8Array() });
+    const { header, nonce } = authorize({ key, id, method, path, body: body ?? new Uint8Array(), end: headers[END_HEADER] ?? null });
     const timeout = AbortSignal.timeout(ms);
     let response: Response;
     let bytes: Buffer;
@@ -73,12 +74,13 @@ export function deskClient({ url, key, id, secret, fetch: send = fetch }: DeskOp
       throw new DeskError("network", null, `The desk could not be reached: ${(error as Error).message.slice(0, 120)}`);
     }
     try {
-      checkMac(response.headers.get(MAC_HEADER), { secret, status: response.status, nonce, body: bytes });
+      checkMac(response.headers.get(MAC_HEADER), { secret, status: response.status, nonce, body: bytes, stream: { offset: response.headers.get(OFFSET_HEADER), end: response.headers.get(END_HEADER) } });
     } catch (error) {
       throw new DeskError("mac", response.status, `The runner refused a ${response.status} answer to ${method} ${path.split("?")[0]}: ${(error as Error).message}.`);
     }
     const offset = response.headers.get(OFFSET_HEADER);
-    return { status: response.status, body: bytes, end: response.headers.has(END_HEADER), offset: offset === null ? null : Number(offset) };
+    const end = response.headers.get(END_HEADER);
+    return { status: response.status, body: bytes, end: end === null ? null : Number(end), offset: offset === null ? null : Number(offset) };
   }
 
   const json = (value: unknown) => ({ body: Buffer.from(JSON.stringify(value), "utf8"), headers: { "content-type": "application/json" } });
@@ -123,14 +125,15 @@ export function deskClient({ url, key, id, secret, fetch: send = fetch }: DeskOp
     async down(instance: string, offset: number, wait: number, signal?: AbortSignal): Promise<{ bytes: Buffer; end: boolean }> {
       const answer = await call("GET", `${room(instance)}/down?offset=${offset}&wait=${wait}`, { ms: wait * 1000 + HELD_EXTRA_MS, signal });
       gone(answer, instance);
-      if (answer.status === 204) return { bytes: Buffer.alloc(0), end: answer.end };
+      // The desk's side has ended once its length is where these bytes stop.
+      if (answer.status === 204) return { bytes: Buffer.alloc(0), end: answer.end === offset };
       expect(answer, [200], "a down request");
       if (answer.offset !== null && answer.offset !== offset) throw new DeskError("shape", 200, `The desk sent bytes from offset ${answer.offset} to a request for ${offset}.`);
-      return { bytes: answer.body, end: answer.end };
+      return { bytes: answer.body, end: answer.end === offset + answer.body.length };
     },
     /** Sends the workroom's bytes from `offset`; answers how many the desk holds, and 409 when `offset` is past them. */
     async up(instance: string, offset: number, bytes: Buffer, end: boolean, signal?: AbortSignal): Promise<{ status: 200 | 409; received: number }> {
-      const headers: Record<string, string> = { "content-type": "application/octet-stream", ...(end ? { [END_HEADER]: "1" } : {}) };
+      const headers: Record<string, string> = { "content-type": "application/octet-stream", ...(end ? { [END_HEADER]: String(offset + bytes.length) } : {}) };
       const answer = await call("POST", `${room(instance)}/up?offset=${offset}`, { body: bytes, headers, ms: REQUEST_MS + Math.ceil(bytes.length / MIB) * 1_000, signal });
       gone(answer, instance);
       expect(answer, [200, 409], "an up request");

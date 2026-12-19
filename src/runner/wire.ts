@@ -23,7 +23,10 @@ export const RUNNER_PROTOCOL = 2;
 export const AUTH_HEADER = "x-runner-auth";
 export const MAC_HEADER = "x-desk-mac";
 export const OFFSET_HEADER = "x-offset";
-/** On a stream request or answer: the sender's side of the stream ended after these bytes. */
+/**
+ * On a stream request or answer: the sender's side of the stream has ended, and this is its length in bytes. Sent on the
+ * request or answer whose bytes reach that length, or with none once they have. The signature and the MAC cover it.
+ */
 export const END_HEADER = "x-end";
 /** How far a request's time may be from the desk's clock, in seconds. */
 export const CLOCK_SKEW_SECONDS = 60;
@@ -204,7 +207,7 @@ export interface RunnerKey {
 /** The id a runner's requests carry: the first 16 hex characters of its signing key's SHA-256. */
 export const keyId = (signRaw: Buffer) => createHash("sha256").update(signRaw).digest("hex").slice(0, 16);
 
-/** `SA_RUNNER_KEYS`: comma-separated `<ed25519 public hex>.<x25519 public hex>`, as `shipped-runner keys` prints them. */
+/** The runners a desk pins: comma-separated `<ed25519 public hex>.<x25519 public hex>`, as `shipped-runner keys` prints them. */
 export function parseRunnerKeys(value: string): RunnerKey[] {
   const keys = value
     .split(",")
@@ -212,12 +215,12 @@ export function parseRunnerKeys(value: string): RunnerKey[] {
     .filter(Boolean)
     .map((entry) => {
       const m = /^([0-9a-f]{64})\.([0-9a-f]{64})$/.exec(entry);
-      if (!m) throw new Error("SA_RUNNER_KEYS holds <ed25519 public hex>.<x25519 public hex> entries, separated by commas.");
+      if (!m) throw new Error("The pinned runners are <ed25519 public hex>.<x25519 public hex> entries, separated by commas.");
       const signRaw = Buffer.from(m[1]!, "hex");
       return { id: keyId(signRaw), sign: publicOf("ed25519", signRaw), seal: Buffer.from(m[2]!, "hex") };
     });
-  if (!keys.length) throw new Error("SA_RUNNER_KEYS names no runner.");
-  if (new Set(keys.map((k) => k.id)).size !== keys.length) throw new Error("SA_RUNNER_KEYS names a runner twice.");
+  if (!keys.length) throw new Error("No runner is pinned.");
+  if (new Set(keys.map((k) => k.id)).size !== keys.length) throw new Error("A runner is pinned twice.");
   return keys;
 }
 
@@ -244,11 +247,13 @@ export function loadRunnerKeys(signPem: string, sealPem: string): RunnerSecrets 
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const b64u = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-const signed = (method: string, path: string, time: number, nonce: string, body: Uint8Array) => Buffer.from(`shipped-runner/v1\n${method.toUpperCase()}\n${path}\n${time}\n${nonce}\n${sha256(body)}`, "utf8");
+/** An absent stream header, as the signed and MAC'd strings write it. */
+const none = (value: string | null | undefined) => value ?? "-";
+const signed = (method: string, path: string, time: number, nonce: string, body: Uint8Array, end: string | null | undefined) => Buffer.from(`shipped-runner/v1\n${method.toUpperCase()}\n${path}\n${time}\n${nonce}\n${sha256(body)}\n${none(end)}`, "utf8");
 
-/** The `x-runner-auth` value for one request. `path` is the path and query exactly as sent. */
-export function authorize({ key, id, method, path, body = new Uint8Array(), now = Math.floor(Date.now() / 1000), nonce = randomBytes(16).toString("hex") }: { key: KeyObject; id: string; method: string; path: string; body?: Uint8Array; now?: number; nonce?: string }): { header: string; nonce: string } {
-  return { header: `v1 ${id} ${now} ${nonce} ${b64u(sign(null, signed(method, path, now, nonce, body), key))}`, nonce };
+/** The `x-runner-auth` value for one request. `path` is the path and query exactly as sent; `end` its `x-end`, if any. */
+export function authorize({ key, id, method, path, body = new Uint8Array(), end, now = Math.floor(Date.now() / 1000), nonce = randomBytes(16).toString("hex") }: { key: KeyObject; id: string; method: string; path: string; body?: Uint8Array; end?: string | null; now?: number; nonce?: string }): { header: string; nonce: string } {
+  return { header: `v1 ${id} ${now} ${nonce} ${b64u(sign(null, signed(method, path, now, nonce, body, end), key))}`, nonce };
 }
 
 export class AuthError extends Error {}
@@ -257,14 +262,14 @@ export class AuthError extends Error {}
  * Checks a request's `x-runner-auth`: a pinned key, a time within `CLOCK_SKEW_SECONDS`, a nonce not seen in that window
  * (`seen` keeps them), and the signature. Answers the runner and the nonce the desk's MAC binds its answer to.
  */
-export function authenticate(header: string | undefined, { keys, method, path, body = new Uint8Array(), now = Math.floor(Date.now() / 1000), seen }: { keys: readonly RunnerKey[]; method: string; path: string; body?: Uint8Array; now?: number; seen: NonceCache }): { runner: RunnerKey; nonce: string } {
+export function authenticate(header: string | undefined, { keys, method, path, body = new Uint8Array(), end, now = Math.floor(Date.now() / 1000), seen }: { keys: readonly RunnerKey[]; method: string; path: string; body?: Uint8Array; end?: string | null; now?: number; seen: NonceCache }): { runner: RunnerKey; nonce: string } {
   const m = /^v1 ([0-9a-f]{16}) (\d{1,12}) ([0-9a-f]{32}) ([A-Za-z0-9_-]{86})$/.exec(header ?? "");
   if (!m) throw new AuthError("no runner signature");
   const runner = keys.find((k) => k.id === m[1]);
   if (!runner) throw new AuthError("a runner this desk does not pin");
   const time = Number(m[2]);
   if (Math.abs(time - now) > CLOCK_SKEW_SECONDS) throw new AuthError("a request time too far from the desk's clock");
-  if (!verify(null, signed(method, path, time, m[3]!, body), runner.sign, Buffer.from(m[4]!, "base64url"))) throw new AuthError("a signature that does not verify");
+  if (!verify(null, signed(method, path, time, m[3]!, body, end), runner.sign, Buffer.from(m[4]!, "base64url"))) throw new AuthError("a signature that does not verify");
   if (!seen.add(`${runner.id}:${m[3]}`, now)) throw new AuthError("a nonce already used");
   return { runner, nonce: m[3]! };
 }
@@ -290,26 +295,31 @@ export class NonceCache {
 
 // The desk's MAC on each answer.
 
-const macked = (status: number, nonce: string, time: number, body: Uint8Array) => Buffer.from(`shipped-desk/v1\n${status}\n${nonce}\n${time}\n${sha256(body)}`, "utf8");
+/** An answer's stream headers, as the MAC covers them. */
+export interface StreamHeaders {
+  offset?: string | null;
+  end?: string | null;
+}
+const macked = (status: number, nonce: string, time: number, body: Uint8Array, { offset, end }: StreamHeaders) => Buffer.from(`shipped-desk/v1\n${status}\n${nonce}\n${time}\n${sha256(body)}\n${none(offset)}\n${none(end)}`, "utf8");
 
-/** `SA_RUNNER_SECRET`: 32 random bytes in hex, held by the desk as an encrypted variable and by the runner. */
+/** The secret the desk MACs its answers with: 32 random bytes in hex, held by the desk as an encrypted variable and by the runner. */
 export function parseRunnerSecret(value: string): Buffer {
-  if (!/^[0-9a-f]{64}$/.test(value)) throw new Error("SA_RUNNER_SECRET is 32 bytes in lowercase hex.");
+  if (!/^[0-9a-f]{64}$/.test(value)) throw new Error("The runner secret is 32 bytes in lowercase hex.");
   return Buffer.from(value, "hex");
 }
 
-/** The `x-desk-mac` value for an answer to the request that carried `nonce`. */
-export function mac({ secret, status, nonce, body = new Uint8Array(), now = Math.floor(Date.now() / 1000) }: { secret: Buffer; status: number; nonce: string; body?: Uint8Array; now?: number }): string {
-  return `v1 ${now} ${b64u(createHmac("sha256", secret).update(macked(status, nonce, now, body)).digest())}`;
+/** The `x-desk-mac` value for an answer to the request that carried `nonce`, with its `x-offset` and `x-end`, if any. */
+export function mac({ secret, status, nonce, body = new Uint8Array(), stream = {}, now = Math.floor(Date.now() / 1000) }: { secret: Buffer; status: number; nonce: string; body?: Uint8Array; stream?: StreamHeaders; now?: number }): string {
+  return `v1 ${now} ${b64u(createHmac("sha256", secret).update(macked(status, nonce, now, body, stream)).digest())}`;
 }
 
 /** Checks an answer's `x-desk-mac` for the request the runner sent with `nonce`; throws when it is not the desk's. */
-export function checkMac(header: string | null | undefined, { secret, status, nonce, body = new Uint8Array(), now = Math.floor(Date.now() / 1000) }: { secret: Buffer; status: number; nonce: string; body?: Uint8Array; now?: number }) {
+export function checkMac(header: string | null | undefined, { secret, status, nonce, body = new Uint8Array(), stream = {}, now = Math.floor(Date.now() / 1000) }: { secret: Buffer; status: number; nonce: string; body?: Uint8Array; stream?: StreamHeaders; now?: number }) {
   const m = /^v1 (\d{1,12}) ([A-Za-z0-9_-]{43})$/.exec(header ?? "");
   if (!m) throw new AuthError("an answer without the desk's MAC");
   const time = Number(m[1]);
   if (Math.abs(time - now) > CLOCK_SKEW_SECONDS) throw new AuthError("an answer whose time is too far from this clock");
-  const want = createHmac("sha256", secret).update(macked(status, nonce, time, body)).digest();
+  const want = createHmac("sha256", secret).update(macked(status, nonce, time, body, stream)).digest();
   if (!timingSafeEqual(want, Buffer.from(m[2]!, "base64url"))) throw new AuthError("an answer whose MAC is not the desk's");
 }
 
