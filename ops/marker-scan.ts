@@ -68,6 +68,8 @@ function valuesFor(route: string, name: string, ids: Ids): string[] {
   if (name === "name" || name === "topupId") return ["notes"];
   // A job on the outside board, by its number there: its text comes from the board's poster, never from a hire.
   if (name === "job" && route.startsWith("/v1/ops/board-auto/")) return ["1"];
+  // A link in a client's email update: its page says what the link does, and holds nothing of any hire.
+  if (name === "token" && route.startsWith("/notices/")) return ["none"];
   if (name === "id") {
     if (under("/v1/tasks/", "/tasks/", "/v1/ops/tasks/")) return ids.tasks;
     if (under("/v1/quotes/", "/quotes/")) return ids.quotes;

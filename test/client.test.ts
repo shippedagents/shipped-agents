@@ -5,7 +5,7 @@ import { custom, decodeFunctionData, encodeFunctionResult, keccak256, stringToBy
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
-import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, Declined, describeState, DeskRefusal, keptRequest, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -637,6 +637,22 @@ test("with `reads`, read proofs are signed by the reading wallet at its time, so
   await client.seat.status("12");
   assert.deepEqual([signer.signed.length, reader.signed.length], [0, 1], "the hiring wallet signed no read, and the reader one");
   assert.deepEqual(headers, [`${account.address}@${moment}`, `${account.address}@${moment}`]);
+});
+
+test("a hire saved to resume keeps neither the model key nor the address for email updates, which go to the desk once", async () => {
+  const request = { product: "run" as const, client: "0x00000000000000000000000000000000000000C1", docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call.", notifyEmail: "ana@example.com", modelKey: "sk-ant-api03-x" };
+  const kept = keptRequest(request);
+  assert.equal(JSON.stringify(kept).includes("ana@example.com"), false);
+  assert.equal(JSON.stringify(kept).includes("sk-ant"), false);
+  assert.deepEqual(keptRequest({ ...request, modelKey: undefined }).request, { product: "run", client: request.client, docsUrl: request.docsUrl, brief: request.brief });
+
+  const { client, signer, desk } = setup();
+  const saved: unknown[] = [];
+  await client.commissionRun({ ...runOf(signer.address), notifyEmail: "ana@example.com" }, { maxPrice: "2", onProgress: (p) => void (p.hire && saved.push(p.hire)) });
+  const asked = desk.requests.find((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/quotes")!;
+  assert.equal(((await asked.clone().json()) as { notifyEmail?: string }).notifyEmail, "ana@example.com", "the address went with the quote");
+  assert.ok(saved.length > 0);
+  assert.equal(JSON.stringify(saved).includes("ana@example.com"), false, "and no saved hire holds it");
 });
 
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {

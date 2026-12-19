@@ -8,6 +8,20 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Email updates on a job or a run, on a desk that sets `SA_CLIENT_NOTICES=1` and publishes `notices: true` at
+  `/v1/config`; off, none of it exists. A client leaves `notifyEmail` on the quote (the web app's hire page,
+  `--notify-email` on the CLI, the library, MCP or HTTP); once a job is funded or a run's payment settles, a link to
+  confirm the address goes there, and after it is used the address gets one email when the work is done, or when the
+  hire stops before delivering and the payment is coming back, and nothing else. The address is sealed apart from the
+  quote, never in the terms, the report, the evidence or any answer, and deleted once its email is sent or three days
+  after the hire ends, or up to 14 days when its email is due and waiting for room; a restore forgets every request
+  and keeps the stops made before the backup. Asking answers the same for every address.
+  Mail goes through the seat mail provider and domain, from a no-reply address, with a one-click stop link, on a daily
+  allowance of its own (`SA_CLIENT_NOTICES_PER_DAY`, 50), a quarter of it kept for the emails that say a hire is done,
+  and the domain's list of people never to mail. A wallet pays
+  for 10 hires with updates a day; an address gets 3 links to confirm and 20 updates a day. A provider's refusal is
+  never tried again, a 429 holds every send for as long as the provider asks, sends in one pass are spaced, and a
+  send that may have gone is tried again only where the provider drops repeats.
 - A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
   many parts it works at once, with `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
   quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one

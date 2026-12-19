@@ -18,6 +18,7 @@ import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
 import { pendingSettlement, type Consent, type Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
+import { noticePage, type Notices } from "./notices.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
@@ -129,6 +130,8 @@ export interface ApiDeps {
   staged: StagedSkills;
   /** Seat mail: the inbound webhook and one-click unsubscribes. Null when no provider is configured. */
   mail: Pick<Mail, "receive" | "unsubscribe"> | null;
+  /** Clients' email updates: the links to confirm and to stop them (src/notices.ts). */
+  notices?: Pick<Notices, "confirm" | "stop"> | null;
   facilitator: FacilitatorClient | null;
   /** The desk's advice on a draft brief, before any quote: the brief screen's `advise`. */
   advise: Advise;
@@ -160,7 +163,7 @@ export interface ApiDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -918,6 +921,18 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");
     return c.json({ unsubscribed: true as const });
   });
+  // The links in a client's email updates. Opening one shows what it does; only its form, posted back, does it. A
+  // provider's one-click unsubscribe (RFC 8058) posts to the same address, so the link in the header stops them too.
+  const noticeLink = (c: Context, kind: Parameters<typeof noticePage>[0]) => {
+    const page = noticePage(kind);
+    return c.html(page.html, page.status, page.headers);
+  };
+  if (notices) {
+    app.get("/notices/confirm/:token", (c) => noticeLink(c, "confirm"));
+    app.post("/notices/confirm/:token", (c) => noticeLink(c, notices.confirm(c.req.param("token")) ? "confirmed" : "gone"));
+    app.get("/notices/stop/:token", (c) => noticeLink(c, "stop"));
+    app.post("/notices/stop/:token", (c) => noticeLink(c, notices.stop(c.req.param("token")) ? "stopped" : "gone"));
+  }
   app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(await seats.statementWithTrading(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);

@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { restoreBackup } from "../src/backup.ts";
+import { createMail, emailSettings } from "../src/email.ts";
+import { createNotices } from "../src/notices.ts";
 import { openInvites } from "../src/invites.ts";
 import { keystore } from "../src/keystore.ts";
 import { logger } from "../src/log.ts";
@@ -194,6 +196,30 @@ test("a restore leaves out the clients' model keys the backup held, since a key 
   assert.equal(readFileSync(join(data, "kept.txt"), "utf8"), "kept", "everything else is restored");
   assert.equal(modelKeys(data, key).reveal({ kind: "seat", id: "26705" }), null);
   assert.deepEqual(lines.filter((l) => l.msg.includes("model keys")).map((l) => l.keys), [2]);
+});
+
+test("a restore forgets every email update request the backup held, and keeps every stop", async () => {
+  const key = sealer(root(1));
+  const enclave = { sealer: key, sealerAt: async () => key };
+  const source = temp();
+  const db = new DatabaseSync(join(source, "desk.sqlite"));
+  const mail = createMail({ db, sealer: key, provider: null, settings: { ...emailSettings({}), domain: "mail.agents.test" }, holder: () => null });
+  const notices = createNotices({ db, sealer: key, provider: null, mail: mail.senders, perDay: 50, publicUrl: "https://desk.test", tasks: { get: () => undefined, forQuote: () => undefined, events: () => [] }, payments: () => [] });
+  const quoteId = randomUUID();
+  notices.ask(quoteId, "0x00000000000000000000000000000000000000c1", "ana@example.com", Math.floor(Date.now() / 1000) + 3_600);
+  mail.senders.block(mail.senders.hash("bo@example.com"), "notices", "asked to stop");
+  db.close();
+  const lines: { msg: string; requests?: number }[] = [];
+  const data = join(temp(), "data");
+  await restoreBackup(await archiveOf(filesOf(source), key, 1_700_000_000), data, enclave, logger({ write: (line) => void lines.push(JSON.parse(line)) }));
+  const restored = new DatabaseSync(join(data, "desk.sqlite"));
+  try {
+    assert.equal((restored.prepare("select count(*) as n from notice_requests").get() as { n: number }).n, 0);
+    assert.deepEqual(restored.prepare("select scope, reason from mail_suppressed").all().map((r) => ({ ...r })), [{ scope: "notices", reason: "asked to stop" }]);
+  } finally {
+    restored.close();
+  }
+  assert.deepEqual(lines.filter((l) => l.msg.includes("email update")).map((l) => l.requests), [1]);
 });
 
 test("a backup restores into another data directory of the same app, also after a key rotation", async () => {
