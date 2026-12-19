@@ -5,7 +5,7 @@ import { z } from "zod";
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import pkg from "../package.json" with { type: "json" };
 import { BUNDLE_MAX } from "./bundles.ts";
-import { createClient, describeState, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
+import { createClient, describeState, DeskRefusal, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
@@ -385,8 +385,13 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     const prior = resume(a.resumeQuoteId);
     const own = a.agent ? { agent: a.agent } : {};
     const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.notifyEmail ? { notifyEmail: a.notifyEmail } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.caps ? { caps: a.caps } : {}), ...(a.trading ? { trading: a.trading } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
-    const options = { resume: prior, onProgress: keep, maxPrice: a.maxPrice };
-    const { hire, task } = product === "run" ? await client.commissionRun(request as never, options) : await client.takeSeat(request as never, options);
+    let quoteId = prior?.quote.quoteId;
+    const options = { resume: prior, onProgress: (p: { hire?: Hire }) => (keep(p), p.hire && (quoteId = p.hire.quote.quoteId)), maxPrice: a.maxPrice };
+    const { hire, task } = await (product === "run" ? client.commissionRun(request as never, options) : client.takeSeat(request as never, options)).catch((error: unknown) => {
+      // Nothing was paid and the session keeps the signed hire, so the same call pays once the chain answers.
+      if (error instanceof DeskRefusal && error.code === "chain_unavailable" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To pay again, call ${product === "run" ? "commission_run" : "take_seat"} with resumeQuoteId ${quoteId}.`, error.retryAfter, error.facts);
+      throw error;
+    });
     const mandate = (hire.quote as { private?: { trading?: Mandate } | null }).private?.trading;
     return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task), ...(mandate ? { mandate: mandateLines(mandate), next: `Once the seat opens, seat_trading with agentId ${task.agentId} shows the key the desk made for it. The user approves that key on Hyperliquid's API page before the agent's first order.` } : {}) };
   };

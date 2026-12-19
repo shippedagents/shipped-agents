@@ -7,6 +7,7 @@ import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreacha
 import { headerHtml, footerHtml } from "../web/chrome.ts";
 import { loadDesk, session } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
+import { retryable } from "../web/uploads.ts";
 import { date, dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, councilShort, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
 import { foreign, inline, parse, safeHref, type Block } from "../src/markdown.ts";
@@ -139,6 +140,11 @@ test("run and seat forms: an https docs address, payees that are addresses, and 
   const settling = problemOf(new DeskRefusal(402, "settlement_pending", "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow https://desk.example/v1/quotes/q until it shows the outcome."));
   assert.deepEqual([settling.title, /\/v1\/|https?:/.test(settling.detail), /do not pay again/.test(settling.detail)], ["Your payment is still settling", false, true]);
   assert.doesNotMatch(problemOf(new DeskRefusal(402, "payment_not_settled", "x")).detail, /nothing was charged/i, "a payment already sent may still land, and then goes back");
+  // A payment the desk could not check because the chain did not answer is one to try again, never a bad signature.
+  const words = "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a minute.";
+  const unchecked = problemOf(new DeskRefusal(503, "chain_unavailable", words, 60));
+  assert.deepEqual([unchecked.kind, unchecked.title, unchecked.detail, unchecked.wait], ["busy", "The desk could not reach the chain", words, 60]);
+  assert.ok(retryable(unchecked.kind));
   // The desk's words for these name request headers and fields, which the page never shows.
   const apiWords = /X-Wallet|X-Team-Terms|modelKey|visibility|caps\.|headers?\b/i;
   for (const [status, code, words] of [

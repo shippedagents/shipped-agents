@@ -5,7 +5,7 @@ import { cors } from "hono/cors";
 import { routePath } from "hono/route";
 import { formatUnits, getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
 import { COUNCIL, usdgToUnits, hashJson } from "@shippedcalls/sdk";
-import { decodePaymentSignatureHeader } from "@x402/core/http";
+import { decodePaymentRequiredHeader, decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
@@ -54,7 +54,7 @@ import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts
 import { roster } from "./roster.ts";
 import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
-import { networkOf, resourceServer } from "./x402.ts";
+import { networkOf, PAYER_UNREAD, resourceServer } from "./x402.ts";
 import type { Trading } from "./trading/seat.ts";
 
 /** The public pages and machine-readable files, built in their own modules. */
@@ -381,6 +381,25 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
         return { recovered: true as const, result: { success: true, transaction, network: requirements.network, ...(payer ? { payer } : {}) } };
       })
       .onVerifiedPaymentCanceled(async ({ paymentPayload, reason }) => desk.canceled(paymentPayload.payload, reason));
+    // x402 answers a payment it could not check because the chain did not answer as if the signature were bad. Nothing
+    // was charged and the same payment goes through once the chain answers, so the client is told to try again.
+    const refusedFor = (res: Response) => {
+      const header = res.headers.get("payment-required");
+      try {
+        return header ? decodePaymentRequiredHeader(header).error : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const unchecked = async (c: Context, next: () => Promise<void>) => {
+      await next();
+      if (c.res.status !== 402 || refusedFor(c.res) !== PAYER_UNREAD) return;
+      log.warn("desk: payment not checked, the chain did not answer", { path: c.req.path });
+      // x402 set what to pay on the context: a 503 asks for no payment.
+      c.header("payment-required", undefined);
+      throw new DeskError(503, "chain_unavailable", "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a minute.", 60);
+    };
+    for (const path of ["/v1/quotes/:id/pay", "/v1/bundles/:id/pay", "/v1/seats/:agentId/topups/:id/pay"]) app.post(path, unchecked);
     app.use(
       paymentMiddleware(
         {

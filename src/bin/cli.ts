@@ -535,9 +535,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
           if (error instanceof DeskRefusal && error.code === "insufficient_usdg" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To accept again: ${CLI} hire job --resume ${quoteId} --yes`, error.retryAfter, error.facts);
           throw error;
         })
-      : request.product === "run"
-        ? await client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes })
-        : await client.takeSeat(request, { resume: start, onProgress, maxPrice });
+      : await (request.product === "run" ? client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes }) : client.takeSeat(request, { resume: start, onProgress, maxPrice })).catch((error: unknown) => {
+          // Nothing was paid and the signature is saved with the quote, so the same command pays once the chain answers.
+          if (error instanceof DeskRefusal && error.code === "chain_unavailable" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To pay again: ${CLI} hire ${request.product} --resume ${quoteId} --yes --max ${maxPrice}`, error.retryAfter, error.facts);
+          throw error;
+        });
   let task = result.task;
   if (values.wait) task = await follow(task);
   if (values.json) json(io, { hire: result.hire, task });

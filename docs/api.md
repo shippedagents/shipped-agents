@@ -370,7 +370,7 @@ Answers:
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The x402 payment service failed; error says how.
-- `503` Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.
+- `503` Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read, the payment's check included (chain_unavailable: the payment was not taken, so send it again after Retry-After).
 
 ### `POST /v1/bundles`
 
@@ -475,7 +475,7 @@ Answers:
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The x402 payment service failed; error says how.
-- `503` Payments are off, or the desk is paused and takes no new work.
+- `503` Payments are off, the desk is paused and takes no new work, or the chain could not be read to check the payment (chain_unavailable: the payment was not taken, so send it again after Retry-After).
 
 ### `PUT /v1/quotes/{id}/inputs/{name}`
 
@@ -1359,7 +1359,7 @@ Answers:
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The x402 payment service failed; error says how.
-- `503` This desk does not take x402 payments right now.
+- `503` This desk does not take x402 payments right now, or the chain could not be read to check the payment (chain_unavailable: the payment was not taken, so send it again after Retry-After).
 
 ### `POST /v1/seats/{agentId}/caps`
 
