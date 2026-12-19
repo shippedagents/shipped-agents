@@ -72,6 +72,8 @@ test("the CI steps that start a fork run once more on fork trouble only", () => 
   assert.match(retryReason(1, "TimeoutError: The request took too long to respond.\n\nURL: http://127.0.0.1:8611\nRequest body: {}")!, /^A request to the fork did not answer in time/);
   // As a desk read met it on #219: anvil gave the failed fetch as the revert reason.
   assert.match(retryReason(1, 'Error: USDG on Robinhood Chain: its domain could not be read (The contract function "DOMAIN_SEPARATOR" reverted with the following reason:\nfailed to get account for 0x68184C449E1a8f3).')!, /^The fork could not fetch state it had not read yet/);
+  // As job-accepted met it on #219: Shipped's SDK, pointed at the fork alone, found no endpoint answering.
+  assert.match(retryReason(1, "FAIL job-accepted (54 s): CallsError: Robinhood Chain did not answer on any RPC endpoint. Try again, or set CALLS_RPC_URL.\n    at describe (file:///node_modules/@shippedcalls/sdk/dist/errors.js:90:12)")!, /^The fork did not answer a read by Shipped's SDK/);
   assert.equal(retryReason(1, "AssertionError [ERR_ASSERTION]: the rotation moved every unit"), null, "an assertion failure is never run again");
 });
 
