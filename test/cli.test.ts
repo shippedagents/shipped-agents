@@ -338,6 +338,25 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
 });
 
+test("hire job and hire run send --notify-email with the quote, and a seat takes none", async () => {
+  const key = generatePrivateKey();
+  const bodies: Record<string, unknown>[] = [];
+  const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.method === "POST" && new URL(request.url).pathname === "/v1/quotes") bodies.push((await request.clone().json()) as Record<string, unknown>);
+    return h.fetcher()(request);
+  }) as typeof globalThis.fetch;
+  const t = terminal(key, { fetch });
+  // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
+  assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", "--notify-email", "ana@example.com"]), EXIT.refused, t.text());
+  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]]);
+  assert.match(t.text(), /This desk sends no email updates\./);
+  const seat = terminal(key, { fetch });
+  assert.equal(await seat.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--yes", "--max", "5", "--notify-email", "ana@example.com"]), EXIT.usage);
+  assert.match(seat.text(), /--notify-email goes with hire job or hire run/);
+  assert.equal(bodies.length, 1, "the seat asked the desk nothing");
+});
+
 test("hire takes a model key from an environment variable or a file, never as a flag's value, and model-key replaces and removes it without printing it", async () => {
   const key = generatePrivateKey();
   await h.mint(privateKeyToAccount(key).address, 10_000_000n);

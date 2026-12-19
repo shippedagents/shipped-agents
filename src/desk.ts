@@ -20,6 +20,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
+import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
 import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
@@ -172,12 +173,14 @@ export interface DeskDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck };
   /** Whether a wallet is on the invite list (src/invites.ts), whether or not the desk is invite only. */
   listed?: (wallet: string) => boolean;
+  /** Email updates a client asks for on a job or a run (src/notices.ts). Without it, a quote that asks is refused. */
+  notices?: Pick<Notices, "check" | "ask"> | null;
 }
 
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, notices = null }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -342,7 +345,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
-    return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
+    const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
+    const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
+    if (email === null) return q;
+    // Kept apart from the quote, never in its terms: the quote stands only once the address is kept.
+    try {
+      notices!.ask(q.terms.quoteId, request.client, email, q.terms.validUntil);
+    } catch (error) {
+      store.quotes.drop(q.terms.quoteId);
+      throw error;
+    }
+    return { ...q, notices: [...(q.notices ?? []), NOTICE_ASKED] };
+  }
+
+  function noticeAddress(address: string, wallet: string): string {
+    if (!notices) throw new DeskError(400, "bad_request", NOTICES_OFF);
+    return notices.check(address, wallet);
   }
 
   function parseQuote(input: unknown): QuoteRequest {

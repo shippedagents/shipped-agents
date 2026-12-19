@@ -19,6 +19,7 @@ import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
+import { createNotices, forgetNotices, type Notices } from "./notices.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
 import { fundingNeeds } from "./funding.ts";
@@ -298,7 +299,33 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet) });
+  // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
+  // reaches the seats through this variable once they exist.
+  let seats: Seats | null = null;
+  const mailSettings = emailSettings(env);
+  const mailProvider = providerFrom(mailSettings);
+  const mail = createMail({
+    db: store.db,
+    sealer: enclave.sealer,
+    provider: mailProvider,
+    settings: mailSettings,
+    holder: (agentId) => {
+      const h = store.seats.live(agentId);
+      return h && (h.state === "active" || h.state === "grace") ? h.client : null;
+    },
+    onMail: (holding, wake) => {
+      seats?.wake(holding, wake);
+    },
+    log: (message, level = "info") => log[level](message),
+  });
+  // A client's email updates on a job or a run go through seat mail's provider and domain, on an allowance of their own.
+  // Off, nothing of them exists, and whatever a desk that had them on kept is forgotten.
+  const notices = config.notices ? createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), log: (message, level = "info") => log[level](message) }) : null;
+  if (!notices) {
+    const forgotten = forgetNotices(store.db);
+    if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
+  }
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -313,24 +340,6 @@ export async function boot(config: Config, options: BootOptions) {
       await extra?.failed?.(task, reason);
     },
   };
-  // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
-  // reaches the seats through this variable once they exist.
-  let seats: Seats | null = null;
-  const mailSettings = emailSettings(env);
-  const mail = createMail({
-    db: store.db,
-    sealer: enclave.sealer,
-    provider: providerFrom(mailSettings),
-    settings: mailSettings,
-    holder: (agentId) => {
-      const h = store.seats.live(agentId);
-      return h && (h.state === "active" || h.state === "grace") ? h.client : null;
-    },
-    onMail: (holding, wake) => {
-      seats?.wake(holding, wake);
-    },
-    log: (message, level = "info") => log[level](message),
-  });
   /** A seat message's run as it starts, through its one gate (src/seats.ts). */
   const seatGate: SeatGate = (task, started) => forWorker(seats ? seats.gate(task, started) : { spend: () => 0n, stop: () => null, release: () => {} });
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
@@ -416,7 +425,7 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys, notices };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
@@ -442,6 +451,7 @@ export async function boot(config: Config, options: BootOptions) {
     seatSkills,
     staged,
     mail,
+    notices,
     facilitator,
     advise: screening.advise,
     limits,
@@ -470,7 +480,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; notices?: Pick<Notices, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -514,6 +524,7 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
     ...(booted.modelKeys && booted.work !== "scripted" ? [loop([["model-keys", () => booted.modelKeys!.tick()]])] : []),
+    ...(booted.notices ? [loop([["notices", () => booted.notices!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});

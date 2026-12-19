@@ -36,6 +36,7 @@ const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
   signature_required: { title: "Connect the wallet this belongs to", detail: "This needs a signature from the wallet that holds the hire or the seat. Connect that wallet and try again. Nothing was signed or charged." },
   client_outdated: { title: "Reload this page", detail: "This page is older than the desk. Reload it and try again. Nothing was signed or charged." },
   model_key_public: { title: "A public hire runs on the desk's model", detail: "To use your own Anthropic API key, keep the hire private to its parties and ask again. Nothing was quoted." },
+  notice_limit: { title: "Too many email updates today", detail: "This wallet has asked for email updates on as many hires as a day allows. Ask again without an email address, or tomorrow. Nothing was quoted." },
   settlement_pending: { title: "Your payment is still settling", detail: "The payment was sent and is not confirmed yet. It may still land, so do not pay again. Reload this page in a few minutes to see where the hire stands." },
   payment_not_settled: { title: "The payment did not go through", detail: "The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new quote to pay again." },
 };
@@ -70,6 +71,8 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof CheckFailed && (error.check === "evidence" || error.check === "parts")) return { kind: "check", title: "A check could not be made, so nothing was sent", detail: error.message.replace(/; to accept without that check, [^.]*\./, "."), wait: null, code: error.check };
   if (error instanceof CheckFailed) return { kind: "check", title: "A check failed, so nothing was signed", detail: error.message, wait: null, code: error.check };
   if (error instanceof OverLimit) return { kind: "check", title: "Over your limit", detail: error.message, wait: null, code: error.code };
+  // A wallet's daily allowance of email updates is a limit of its own, not a busy desk: it is said in its own words.
+  if (error instanceof DeskRefusal && error.code === "notice_limit") return { kind: "desk", ...DESK.notice_limit!, wait: null, code: error.code };
   if (error instanceof RateLimited) return { kind: "busy", title: "Too many requests", detail: `The desk asked to wait${error.retryAfter ? ` ${error.retryAfter} seconds` : ""} before trying again. Nothing was charged.`, wait: error.retryAfter, code: error.code };
   if (error instanceof DeskRefusal) {
     const wait = error.retryAfter;

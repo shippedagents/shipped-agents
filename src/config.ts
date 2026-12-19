@@ -91,6 +91,12 @@ export interface Config {
    * key is refused. Hires already quoted on their client's key keep running on it either way.
    */
   clientKeys: boolean;
+  /**
+   * Email updates a client may ask for on a job or a run (SA_CLIENT_NOTICES): one email when the hire is done, after the
+   * address is confirmed, through seat mail's provider and domain (src/notices.ts). `perDay` is their own daily
+   * allowance (SA_CLIENT_NOTICES_PER_DAY), apart from seat mail's, so they never stop it. Null when off.
+   */
+  notices: { perDay: number } | null;
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
@@ -613,6 +619,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookSecret = env.SA_ALERT_WEBHOOK_SECRET || null;
   if (webhook !== null && !(URL.canParse(webhook) && (webhook.startsWith("https://") || (dev && webhook.startsWith("http://"))))) throw new Error("SA_ALERT_WEBHOOK_URL is an https URL.");
   if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
+  const notices = env.SA_CLIENT_NOTICES ?? "0";
+  if (notices !== "0" && notices !== "1") throw new Error("SA_CLIENT_NOTICES is 1 (a client may ask for email updates on a hire) or 0.");
+  if (notices === "1" && !(env.SA_EMAIL_PROVIDER && env.SA_EMAIL_API_KEY && env.SA_EMAIL_WEBHOOK_SECRET && env.SA_EMAIL_DOMAIN)) throw new Error("SA_CLIENT_NOTICES needs mail set up: SA_EMAIL_PROVIDER, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET and SA_EMAIL_DOMAIN.");
+  const noticesPerDay = Number(env.SA_CLIENT_NOTICES_PER_DAY ?? 50);
+  if (!Number.isInteger(noticesPerDay) || noticesPerDay < 1) throw new Error("SA_CLIENT_NOTICES_PER_DAY is a whole number of at least 1: the email updates the desk sends in a day.");
   const clientKeys = env.SA_CLIENT_MODEL_KEYS ?? "0";
   if (clientKeys !== "0" && clientKeys !== "1") throw new Error("SA_CLIENT_MODEL_KEYS is 1 (a client may run its hire on its own Anthropic API key) or 0.");
   const restore = env.SA_RESTORE ?? "0";
@@ -670,6 +681,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     clientKeys: clientKeys === "1",
+    notices: notices === "1" ? { perDay: noticesPerDay } : null,
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
@@ -856,6 +868,7 @@ export function publicView(config: Config) {
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
     modelKeys: config.clientKeys,
+    ...(config.notices ? { notices: true } : {}),
     takesWork: config.model.apiKey !== null,
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
