@@ -294,7 +294,7 @@ export async function boot(config: Config, options: BootOptions) {
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
-  const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
+  const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue, store.db), log });
   wipers.push(trading.wiper);
   // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
   // reaches the seats through this variable once they exist.
@@ -369,7 +369,7 @@ export async function boot(config: Config, options: BootOptions) {
   spent = (wallet) => {
     if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
   };
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {

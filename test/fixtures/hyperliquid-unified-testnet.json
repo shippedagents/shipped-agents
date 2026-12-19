@@ -1,0 +1,1210 @@
+{
+  "source": "Hyperliquid testnet /info, two public unified accounts read on 18 Dec 2026 within a second of their portfolio value; addresses left out.",
+  "accounts": [
+    {
+      "readAt": "2026-12-18T10:06:31.808Z",
+      "mode": "unifiedAccount",
+      "markets": [
+        "BTC",
+        "LDO",
+        "PUMP",
+        "xyz:GOLD",
+        "xyz:CRCL",
+        "xyz:CL"
+      ],
+      "positions": [
+        {
+          "coin": "BTC",
+          "margin": "isolated",
+          "unrealizedPnl": "0.26522"
+        },
+        {
+          "coin": "LDO",
+          "margin": "isolated",
+          "unrealizedPnl": "-0.000378"
+        },
+        {
+          "coin": "PUMP",
+          "margin": "isolated",
+          "unrealizedPnl": "0.057212"
+        },
+        {
+          "coin": "xyz:GOLD",
+          "margin": "isolated",
+          "unrealizedPnl": "0.0"
+        },
+        {
+          "coin": "xyz:CRCL",
+          "margin": "isolated",
+          "unrealizedPnl": "-12.86293"
+        },
+        {
+          "coin": "xyz:CL",
+          "margin": "isolated",
+          "unrealizedPnl": "-0.522096"
+        }
+      ],
+      "hyperliquidValue": "52.479895",
+      "responses": {
+        "spotClearinghouseState": {
+          "balances": [
+            {
+              "coin": "USDC",
+              "token": 0,
+              "total": "52.479895",
+              "hold": "52.444865",
+              "entryNtl": "0.0"
+            }
+          ],
+          "tokenToAvailableAfterMaintenance": [
+            [
+              0,
+              "0.03503"
+            ]
+          ]
+        },
+        "clearinghouseState": {
+          "": {
+            "marginSummary": {
+              "accountValue": "15.663011",
+              "totalNtlPos": "153.24271",
+              "totalRawUsd": "19.238301",
+              "totalMarginUsed": "15.663011"
+            },
+            "crossMarginSummary": {
+              "accountValue": "0.0",
+              "totalNtlPos": "0.0",
+              "totalRawUsd": "0.0",
+              "totalMarginUsed": "0.0"
+            },
+            "crossMaintenanceMarginUsed": "0.0",
+            "withdrawable": "0.0",
+            "assetPositions": [
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "BTC",
+                  "szi": "-0.00178",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "86.559105"
+                  },
+                  "entryPx": "44199.0",
+                  "positionValue": "78.409",
+                  "unrealizedPnl": "0.26522",
+                  "returnOnEquity": "0.0337111699",
+                  "liquidationPx": "48028.3562213899",
+                  "marginUsed": "8.150105",
+                  "maxLeverage": 40,
+                  "cumFunding": {
+                    "allTime": "2.304871",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "LDO",
+                  "szi": "0.7",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 5,
+                    "rawUsd": "-0.114681"
+                  },
+                  "entryPx": "0.20546",
+                  "positionValue": "0.143444",
+                  "unrealizedPnl": "-0.000378",
+                  "returnOnEquity": "-0.013141244",
+                  "liquidationPx": "0.1820333333",
+                  "marginUsed": "0.028763",
+                  "maxLeverage": 5,
+                  "cumFunding": {
+                    "allTime": "0.006011",
+                    "sinceOpen": "0.000001",
+                    "sinceChange": "0.000001"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "PUMP",
+                  "szi": "28606.0",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "-67.206123"
+                  },
+                  "entryPx": "0.002609",
+                  "positionValue": "74.690266",
+                  "unrealizedPnl": "0.057212",
+                  "returnOnEquity": "0.0076657723",
+                  "liquidationPx": "0.0024730227",
+                  "marginUsed": "7.484143",
+                  "maxLeverage": 10,
+                  "cumFunding": {
+                    "allTime": "-3.28404",
+                    "sinceOpen": "0.00279",
+                    "sinceChange": "0.00279"
+                  }
+                }
+              }
+            ],
+            "time": 1797588391694
+          },
+          "xyz": {
+            "marginSummary": {
+              "accountValue": "36.781854",
+              "totalNtlPos": "511.134022",
+              "totalRawUsd": "287.997892",
+              "totalMarginUsed": "36.781854"
+            },
+            "crossMarginSummary": {
+              "accountValue": "0.0",
+              "totalNtlPos": "0.0",
+              "totalRawUsd": "0.0",
+              "totalMarginUsed": "0.0"
+            },
+            "crossMaintenanceMarginUsed": "0.0",
+            "withdrawable": "0.0",
+            "assetPositions": [
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:GOLD",
+                  "szi": "-0.0372",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "186.487507"
+                  },
+                  "entryPx": "4561.1",
+                  "positionValue": "169.67292",
+                  "unrealizedPnl": "0.0",
+                  "returnOnEquity": "0.0",
+                  "liquidationPx": "4914.808849884",
+                  "marginUsed": "16.814587",
+                  "maxLeverage": 25,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:CRCL",
+                  "szi": "-2.29",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "218.485221"
+                  },
+                  "entryPx": "86.742",
+                  "positionValue": "211.50211",
+                  "unrealizedPnl": "-12.86293",
+                  "returnOnEquity": "-0.647552512",
+                  "liquidationPx": "90.8651366188",
+                  "marginUsed": "6.983111",
+                  "maxLeverage": 10,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:CL",
+                  "szi": "1.788",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "-116.974836"
+                  },
+                  "entryPx": "72.976",
+                  "positionValue": "129.958992",
+                  "unrealizedPnl": "-0.522096",
+                  "returnOnEquity": "-0.040013155",
+                  "liquidationPx": "67.0996592669",
+                  "marginUsed": "12.984156",
+                  "maxLeverage": 20,
+                  "cumFunding": {
+                    "allTime": "-0.089164",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              }
+            ],
+            "time": 1797588391998
+          }
+        },
+        "frontendOpenOrders": {
+          "": [
+            {
+              "coin": "BTC",
+              "side": "B",
+              "limitPx": "48014.0",
+              "sz": "0.00178",
+              "oid": 67375814752,
+              "timestamp": 1797588018204,
+              "triggerCondition": "Price below 43649",
+              "isTrigger": true,
+              "triggerPx": "43649.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "0.00178",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "BTC",
+              "side": "B",
+              "limitPx": "49023.0",
+              "sz": "0.00178",
+              "oid": 67375814077,
+              "timestamp": 1797588016973,
+              "triggerCondition": "Price above 44566",
+              "isTrigger": true,
+              "triggerPx": "44566.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.00178",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "LDO",
+              "side": "A",
+              "limitPx": "0.18832",
+              "sz": "0.7",
+              "oid": 67374693009,
+              "timestamp": 1797586307711,
+              "triggerCondition": "Price above 0.20924",
+              "isTrigger": true,
+              "triggerPx": "0.20924",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "0.7",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "LDO",
+              "side": "A",
+              "limitPx": "0.18265",
+              "sz": "0.7",
+              "oid": 67374691872,
+              "timestamp": 1797586306611,
+              "triggerCondition": "Price below 0.20294",
+              "isTrigger": true,
+              "triggerPx": "0.20294",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.7",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "PUMP",
+              "side": "A",
+              "limitPx": "0.002391",
+              "sz": "28606.0",
+              "oid": 67369361224,
+              "timestamp": 1797578150027,
+              "triggerCondition": "Price above 0.002657",
+              "isTrigger": true,
+              "triggerPx": "0.002657",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "28606.0",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "PUMP",
+              "side": "A",
+              "limitPx": "0.002319",
+              "sz": "28606.0",
+              "oid": 67369360781,
+              "timestamp": 1797578149054,
+              "triggerCondition": "Price below 0.002577",
+              "isTrigger": true,
+              "triggerPx": "0.002577",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "28606.0",
+              "tif": null,
+              "cloid": null
+            }
+          ],
+          "xyz": [
+            {
+              "coin": "xyz:GOLD",
+              "side": "B",
+              "limitPx": "4999.9",
+              "sz": "0.0372",
+              "oid": 67374058249,
+              "timestamp": 1797585349413,
+              "triggerCondition": "Price below 4545.4",
+              "isTrigger": true,
+              "triggerPx": "4545.4",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "0.0372",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:GOLD",
+              "side": "B",
+              "limitPx": "5028.8",
+              "sz": "0.0372",
+              "oid": 67374057869,
+              "timestamp": 1797585348287,
+              "triggerCondition": "Price above 4571.6",
+              "isTrigger": true,
+              "triggerPx": "4571.6",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.0372",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:CL",
+              "side": "A",
+              "limitPx": "66.268",
+              "sz": "1.788",
+              "oid": 67318920013,
+              "timestamp": 1797507021660,
+              "triggerCondition": "Price above 73.631",
+              "isTrigger": true,
+              "triggerPx": "73.631",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "1.788",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:CL",
+              "side": "A",
+              "limitPx": "65.285",
+              "sz": "1.788",
+              "oid": 67318919002,
+              "timestamp": 1797507020588,
+              "triggerCondition": "Price below 72.539",
+              "isTrigger": true,
+              "triggerPx": "72.539",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "1.788",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:CRCL",
+              "side": "B",
+              "limitPx": "94.194",
+              "sz": "2.29",
+              "oid": 63516625517,
+              "timestamp": 1792796494864,
+              "triggerCondition": "Price below 85.631",
+              "isTrigger": true,
+              "triggerPx": "85.631",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Take Profit Market",
+              "origSz": "2.29",
+              "tif": null,
+              "cloid": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "readAt": "2026-12-18T10:06:32.594Z",
+      "mode": "unifiedAccount",
+      "markets": [
+        "TRB",
+        "XMR",
+        "xyz:XYZ100",
+        "xyz:MSFT",
+        "xyz:AMZN",
+        "xyz:SNDK"
+      ],
+      "positions": [
+        {
+          "coin": "TRB",
+          "margin": "cross",
+          "unrealizedPnl": "-10.32724"
+        },
+        {
+          "coin": "XMR",
+          "margin": "cross",
+          "unrealizedPnl": "-8.2512"
+        },
+        {
+          "coin": "xyz:XYZ100",
+          "margin": "cross",
+          "unrealizedPnl": "0.0"
+        },
+        {
+          "coin": "xyz:MSFT",
+          "margin": "cross",
+          "unrealizedPnl": "6.434208"
+        },
+        {
+          "coin": "xyz:AMZN",
+          "margin": "cross",
+          "unrealizedPnl": "0.0"
+        },
+        {
+          "coin": "xyz:SNDK",
+          "margin": "isolated",
+          "unrealizedPnl": "0.0"
+        }
+      ],
+      "hyperliquidValue": "905.40262",
+      "responses": {
+        "spotClearinghouseState": {
+          "balances": [
+            {
+              "coin": "USDC",
+              "token": 0,
+              "total": "905.40262",
+              "hold": "541.629383",
+              "entryNtl": "0.0"
+            }
+          ],
+          "tokenToAvailableAfterMaintenance": [
+            [
+              0,
+              "773.16775"
+            ]
+          ]
+        },
+        "clearinghouseState": {
+          "": {
+            "marginSummary": {
+              "accountValue": "252.502143",
+              "totalNtlPos": "899.73212",
+              "totalRawUsd": "-647.229977",
+              "totalMarginUsed": "179.946424"
+            },
+            "crossMarginSummary": {
+              "accountValue": "252.502143",
+              "totalNtlPos": "899.73212",
+              "totalRawUsd": "-647.229977",
+              "totalMarginUsed": "179.946424"
+            },
+            "crossMaintenanceMarginUsed": "89.973212",
+            "withdrawable": "0.0",
+            "assetPositions": [
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "TRB",
+                  "szi": "9.58",
+                  "leverage": {
+                    "type": "cross",
+                    "value": 5
+                  },
+                  "entryPx": "12.792",
+                  "positionValue": "112.22012",
+                  "unrealizedPnl": "-10.32724",
+                  "returnOnEquity": "-0.4213570982",
+                  "liquidationPx": null,
+                  "marginUsed": "22.444024",
+                  "maxLeverage": 5,
+                  "cumFunding": {
+                    "allTime": "0.746838",
+                    "sinceOpen": "0.746838",
+                    "sinceChange": "0.746838"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "XMR",
+                  "szi": "2.2",
+                  "leverage": {
+                    "type": "cross",
+                    "value": 5
+                  },
+                  "entryPx": "361.7105",
+                  "positionValue": "787.512",
+                  "unrealizedPnl": "-8.2512",
+                  "returnOnEquity": "-0.0518445688",
+                  "liquidationPx": null,
+                  "marginUsed": "157.5024",
+                  "maxLeverage": 5,
+                  "cumFunding": {
+                    "allTime": "0.1231",
+                    "sinceOpen": "0.1231",
+                    "sinceChange": "0.078775"
+                  }
+                }
+              }
+            ],
+            "time": 1797588392508
+          },
+          "xyz": {
+            "marginSummary": {
+              "accountValue": "286.364995",
+              "totalNtlPos": "966.97522",
+              "totalRawUsd": "374.184015",
+              "totalMarginUsed": "79.856684"
+            },
+            "crossMarginSummary": {
+              "accountValue": "276.085778",
+              "totalNtlPos": "864.15222",
+              "totalRawUsd": "466.727798",
+              "totalMarginUsed": "69.577467"
+            },
+            "crossMaintenanceMarginUsed": "31.982441",
+            "withdrawable": "2.044636",
+            "assetPositions": [
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:XYZ100",
+                  "szi": "0.0121",
+                  "leverage": {
+                    "type": "cross",
+                    "value": 20
+                  },
+                  "entryPx": "27831.0",
+                  "positionValue": "336.7551",
+                  "unrealizedPnl": "0.0",
+                  "returnOnEquity": "0.0",
+                  "liquidationPx": null,
+                  "marginUsed": "16.837755",
+                  "maxLeverage": 30,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:MSFT",
+                  "szi": "-0.803",
+                  "leverage": {
+                    "type": "cross",
+                    "value": 10
+                  },
+                  "entryPx": "535.052",
+                  "positionValue": "423.21312",
+                  "unrealizedPnl": "6.434208",
+                  "returnOnEquity": "0.1497555688",
+                  "liquidationPx": "1444.0390511771",
+                  "marginUsed": "42.321312",
+                  "maxLeverage": 10,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:AMZN",
+                  "szi": "-0.4",
+                  "leverage": {
+                    "type": "cross",
+                    "value": 10
+                  },
+                  "entryPx": "260.46",
+                  "positionValue": "104.184",
+                  "unrealizedPnl": "0.0",
+                  "returnOnEquity": "0.0",
+                  "liquidationPx": "2101.3355952381",
+                  "marginUsed": "10.4184",
+                  "maxLeverage": 10,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              },
+              {
+                "type": "oneWay",
+                "position": {
+                  "coin": "xyz:SNDK",
+                  "szi": "0.074",
+                  "leverage": {
+                    "type": "isolated",
+                    "value": 10,
+                    "rawUsd": "-92.543783"
+                  },
+                  "entryPx": "1389.5",
+                  "positionValue": "102.823",
+                  "unrealizedPnl": "0.0",
+                  "returnOnEquity": "0.0",
+                  "liquidationPx": "1316.4122759602",
+                  "marginUsed": "10.279217",
+                  "maxLeverage": 10,
+                  "cumFunding": {
+                    "allTime": "0.0",
+                    "sinceOpen": "0.0",
+                    "sinceChange": "0.0"
+                  }
+                }
+              }
+            ],
+            "time": 1797588392433
+          }
+        },
+        "frontendOpenOrders": {
+          "": [
+            {
+              "coin": "XMR",
+              "side": "A",
+              "limitPx": "410.27",
+              "sz": "0.11",
+              "oid": 67357746742,
+              "timestamp": 1797561097091,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.11",
+              "tif": "Gtc",
+              "cloid": "0x6767926d939f748d25b83bb8874cb9f9"
+            },
+            {
+              "coin": "XMR",
+              "side": "A",
+              "limitPx": "388.84",
+              "sz": "0.33",
+              "oid": 67357745812,
+              "timestamp": 1797561096013,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.33",
+              "tif": "Gtc",
+              "cloid": "0x6767d17a7260881780007c7b275dafe3"
+            },
+            {
+              "coin": "XMR",
+              "side": "A",
+              "limitPx": "381.69",
+              "sz": "0.77",
+              "oid": 67357745282,
+              "timestamp": 1797561095089,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.77",
+              "tif": "Gtc",
+              "cloid": "0x6767a89918432feb6347b4652020a045"
+            },
+            {
+              "coin": "XMR",
+              "side": "A",
+              "limitPx": "374.55",
+              "sz": "0.99",
+              "oid": 67357744709,
+              "timestamp": 1797561094170,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.99",
+              "tif": "Gtc",
+              "cloid": "0x6767c56069ce3de85b2b4fca98d2dec6"
+            },
+            {
+              "coin": "XMR",
+              "side": "A",
+              "limitPx": "341.44",
+              "sz": "0.59",
+              "oid": 67337518010,
+              "timestamp": 1797531914186,
+              "triggerCondition": "Price below 341.44",
+              "isTrigger": true,
+              "triggerPx": "341.44",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.59",
+              "tif": null,
+              "cloid": "0x676724678bfc2f10a2b5554ef0f19adc"
+            },
+            {
+              "coin": "XMR",
+              "side": "B",
+              "limitPx": "347.93",
+              "sz": "0.57",
+              "oid": 67337517352,
+              "timestamp": 1797531913214,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.57",
+              "tif": "Gtc",
+              "cloid": "0x6767801838d36f5476dafc1aa64ed6f3"
+            },
+            {
+              "coin": "HYPE",
+              "side": "A",
+              "limitPx": "97.509",
+              "sz": "3.58",
+              "oid": 66518326727,
+              "timestamp": 1796425221992,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "3.58",
+              "tif": "Gtc",
+              "cloid": "0x67679ab5a05af71214a25d562d8812f9"
+            }
+          ],
+          "xyz": [
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67375651715,
+              "timestamp": 1797587764641,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67375595699,
+              "timestamp": 1797587680539,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67374769375,
+              "timestamp": 1797586421324,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67374350536,
+              "timestamp": 1797585799225,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67373706405,
+              "timestamp": 1797584811115,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67373542383,
+              "timestamp": 1797584562693,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67373501782,
+              "timestamp": 1797584505694,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.803",
+              "oid": 67373236330,
+              "timestamp": 1797584113782,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.803",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.824",
+              "oid": 67373062130,
+              "timestamp": 1797583847150,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.824",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "534.45",
+              "sz": "0.824",
+              "oid": 67372892705,
+              "timestamp": 1797583582058,
+              "triggerCondition": "Price above 534.45",
+              "isTrigger": true,
+              "triggerPx": "534.45",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Stop Market",
+              "origSz": "0.824",
+              "tif": null,
+              "cloid": null
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "514.92",
+              "sz": "0.077",
+              "oid": 67372886813,
+              "timestamp": 1797583574152,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.077",
+              "tif": "Gtc",
+              "cloid": "0x6767a6bece4526668803eed76a940e79"
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "524.01",
+              "sz": "0.227",
+              "oid": 67372886413,
+              "timestamp": 1797583573208,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.227",
+              "tif": "Gtc",
+              "cloid": "0x6767118fb777f4e89de55700cf03e27e"
+            },
+            {
+              "coin": "xyz:MSFT",
+              "side": "B",
+              "limitPx": "527.04",
+              "sz": "0.499",
+              "oid": 67372886151,
+              "timestamp": 1797583572240,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": true,
+              "orderType": "Limit",
+              "origSz": "0.532",
+              "tif": "Gtc",
+              "cloid": "0x676706c3e71a81b52d1ab903de011667"
+            },
+            {
+              "coin": "xyz:XYZ100",
+              "side": "B",
+              "limitPx": "27421.0",
+              "sz": "0.0072",
+              "oid": 67104937517,
+              "timestamp": 1797211586430,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.0072",
+              "tif": "Gtc",
+              "cloid": "0x6767bb4b3847f82d0b13ef578615970c"
+            },
+            {
+              "coin": "xyz:XYZ100",
+              "side": "B",
+              "limitPx": "27534.0",
+              "sz": "0.0127",
+              "oid": 67104936947,
+              "timestamp": 1797211585510,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.0127",
+              "tif": "Gtc",
+              "cloid": "0x6767db95a87d645329c66c0400e150c7"
+            },
+            {
+              "coin": "xyz:XYZ100",
+              "side": "B",
+              "limitPx": "27831.0",
+              "sz": "0.0041",
+              "oid": 67104936656,
+              "timestamp": 1797211584539,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.0162",
+              "tif": "Gtc",
+              "cloid": "0x67671df2383c987bfc81d125a503e45e"
+            },
+            {
+              "coin": "xyz:SNDK",
+              "side": "B",
+              "limitPx": "1381.1",
+              "sz": "0.144",
+              "oid": 67104479266,
+              "timestamp": 1797210912525,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.144",
+              "tif": "Gtc",
+              "cloid": "0x676746ef2636966a297751500ba99274"
+            },
+            {
+              "coin": "xyz:SNDK",
+              "side": "B",
+              "limitPx": "1389.5",
+              "sz": "0.146",
+              "oid": 67104478157,
+              "timestamp": 1797210911547,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.251",
+              "tif": "Gtc",
+              "cloid": "0x6767fd809b76cb52d8eb08efdb24e53c"
+            },
+            {
+              "coin": "xyz:AMZN",
+              "side": "A",
+              "limitPx": "267.61",
+              "sz": "0.747",
+              "oid": 66909044503,
+              "timestamp": 1796923739170,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "0.747",
+              "tif": "Gtc",
+              "cloid": "0x676716b06eaed81b13a211340ba0eda4"
+            },
+            {
+              "coin": "xyz:AMZN",
+              "side": "A",
+              "limitPx": "265.44",
+              "sz": "1.318",
+              "oid": 66909043494,
+              "timestamp": 1796923738200,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "1.318",
+              "tif": "Gtc",
+              "cloid": "0x6767fb58e0a409478f8f2c918544a584"
+            },
+            {
+              "coin": "xyz:AMZN",
+              "side": "A",
+              "limitPx": "260.46",
+              "sz": "1.321",
+              "oid": 66909041992,
+              "timestamp": 1796923737176,
+              "triggerCondition": "N/A",
+              "isTrigger": false,
+              "triggerPx": "0.0",
+              "children": [],
+              "isPositionTpsl": false,
+              "reduceOnly": false,
+              "orderType": "Limit",
+              "origSz": "1.721",
+              "tif": "Gtc",
+              "cloid": "0x6767a096c0dd7ff853d1fed0521663a3"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import { seatMessage } from "../src/seats.ts";
 import { RESUME_TRADING, STOP_TRADING, type Mandate } from "../src/trading/mandate.ts";
 import { requestBudget } from "../src/trading/budget.ts";
 import { createHyperliquid } from "../src/trading/hyperliquid/venue.ts";
+import { tradeKeyName } from "../src/trading/guard.ts";
 import type { ToolSpec } from "../src/tools.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { hyperliquidStandIn } from "./hyperliquid-standin.ts";
@@ -24,7 +25,7 @@ const venueFetch: typeof hl.fetch = async (url, init) => {
 let d: DeskWorld;
 before(async () => {
   // These tests run a seat's whole life within seconds of the wall clock: the request budget is tested on its own.
-  d = await deskWorld({ env: { SA_TRADING: "1", SA_TRADING_NETWORK: "testnet" }, venue: (network) => createHyperliquid({ network, fetch: venueFetch, url: hl.url, budget: requestBudget({ perMinute: 100_000, reserve: 300, seatShare: 100_000 }) }) });
+  d = await deskWorld({ env: { SA_TRADING: "1", SA_TRADING_NETWORK: "testnet" }, venue: (network) => createHyperliquid({ network, fetch: venueFetch, url: hl.url, budget: requestBudget({ perMinute: 100_000, seatShare: 100_000, holderShare: 100_000 }) }) });
 });
 after(() => d.stop());
 
@@ -116,7 +117,7 @@ test("a seat quoted with a mandate trades the client's account through the desk'
   await assert.rejects(order({ market: "BTC", side: "buy", size: "0.002", price: "95000" }), (e: { code: string }) => e.code === "stopped");
 });
 
-test("Stop outlasts a delete of the seat's data and is lifted only by the holder's resume; when the month ends the agent's orders are cancelled, Stop still works in grace, and the release retires the key", async () => {
+test("Stop outlasts a delete of the seat's data and is lifted only by the holder's resume; when the month ends the agent's orders are cancelled, Stop still works in grace, and the release deletes the key", async () => {
   const seat = await tradingSeat();
   const { client, agentId } = seat;
   const key = (await seat.read()).key!;
@@ -158,7 +159,8 @@ test("Stop outlasts a delete of the seat's data and is lifted only by the holder
 
   d.store.seats.set(h.id, { state: "releasing" });
   await d.holdings.retryRelease(agentId).catch(() => null);
-  assert.equal(d.trading!.guard.keyIfMade(last), null, "the key is retired");
+  assert.equal(d.trading!.guard.keyIfMade(last), null, "the key is deleted");
+  assert.equal(d.keys.list().includes(tradeKeyName(last)) || d.keys.retired().includes(tradeKeyName(last)), false, "and kept nowhere, retired keys included");
   assert.deepEqual(d.trading!.trades.left(h.id), []);
 });
 
@@ -261,4 +263,70 @@ test("an order whose answer was lost is cancelled by Stop and at the month's end
   await d.trading!.tick();
   assert.deepEqual(hl.resting(client.address), [], "the month is over: it is cancelled though its answer never came");
   assert.deepEqual((await seat.read()).resting, []);
+});
+
+test("a Stop that leaves a position open is run again until flat, waiting longer while nothing changes, the operator is alerted after its second run, and the record says how it went", async () => {
+  const seat = await tradingSeat({ approve: true });
+  const { client, agentId } = seat;
+  hl.setPosition(client.address, "BTC", "0.004", "97000");
+  hl.setDepth("BTC", "0");
+  try {
+    const stop = await d.post(`/v1/seats/${agentId}/trading/stop`, await signed(client, agentId, STOP_TRADING));
+    assert.equal(((await stop.json()) as { flat: boolean }).flat, false);
+    const alerts = () => d.trading!.alerts().filter((a) => a.key === `stop:${agentId}`);
+    assert.deepEqual(alerts(), [], "one round is no alert yet");
+    await d.travel(61);
+    await d.trading!.tick();
+    assert.match(alerts()[0]?.detail ?? "", /has not closed everything after 2 runs/);
+    assert.equal(alerts()[0]!.kind, "stop_failing");
+    const record = (await (await d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) })).json()) as { stopped: { flatAt: number | null; runs: number; error: string | null } };
+    assert.deepEqual([record.stopped.flatAt, record.stopped.runs], [null, 2]);
+    assert.match(record.stopped.error!, /BTC/);
+
+    hl.setDepth("BTC", "1000");
+    await d.travel(61);
+    await d.trading!.tick();
+    assert.notEqual(hl.position(client.address, "BTC"), 0n, "nothing changed, so the third run waits two minutes");
+    await d.travel(61);
+    await d.trading!.tick();
+    assert.equal(hl.position(client.address, "BTC"), 0n, "the desk's third run closed it");
+    assert.deepEqual(alerts(), []);
+    const after = (await (await d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(client, agentId, d.config.publicUrl) })).json()) as { stopped: { flatAt: number | null; runs: number } };
+    assert.equal(after.stopped.runs, 3);
+    assert.ok(after.stopped.flatAt !== null);
+  } finally {
+    hl.setDepth("BTC", "1000000");
+  }
+});
+
+test("a stopped seat keeps none of the agent's orders: the minute's tidy cancels one that rests, reduce-only included", async () => {
+  const seat = await tradingSeat({ approve: true });
+  const { client } = seat;
+  hl.setPosition(client.address, "BTC", "0.004", "97000");
+  const out = await seat.order({ market: "BTC", side: "sell", size: "0.002", price: "120000", reduceOnly: true });
+  assert.equal(out.state, "resting");
+  // A stop recorded as flat while this order rests, as when it landed after the stop's last read.
+  const h = seat.holding();
+  d.trading!.trades.stop(h.id, now(), "client");
+  d.trading!.trades.tried(h.id, now(), true, null);
+  await d.travel(61);
+  await d.trading!.tick();
+  assert.deepEqual(hl.resting(client.address), []);
+  assert.equal(d.trading!.trades.actions(h.id).at(-1)!.source, "desk");
+});
+
+test("a Stop on a key the client revoked alerts the operator at once and is not run again", async () => {
+  const seat = await tradingSeat({ approve: true });
+  const { client, agentId } = seat;
+  hl.setPosition(client.address, "BTC", "0.004", "97000");
+  hl.revoke((await seat.read()).key!);
+  await d.travel(61);
+  const stop = await d.post(`/v1/seats/${agentId}/trading/stop`, await signed(client, agentId, STOP_TRADING));
+  assert.match(((await stop.json()) as { error: string }).error, /no longer approved/);
+  const alert = d.trading!.alerts().find((a) => a.key === `stop:${agentId}`);
+  assert.match(alert?.detail ?? "", /does not try again/);
+  const sent = hl.exchanged().length;
+  await d.travel(61);
+  await d.trading!.tick();
+  assert.equal(hl.exchanged().length, sent);
 });
