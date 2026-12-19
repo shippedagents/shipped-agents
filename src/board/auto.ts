@@ -5,7 +5,7 @@ import { CHAIN_ID, type Chains } from "../chain.ts";
 import { MAX_AGENTS, type Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
-import { deskReserve } from "../funding.ts";
+import { boardKeeps, deskReserve } from "../funding.ts";
 import { shown } from "../hostile.ts";
 import type { Books } from "../ledger.ts";
 import { scrub, type Logger } from "../log.ts";
@@ -203,13 +203,16 @@ function unsettled(db: Store["db"]) {
     && !!db.prepare(`select 1 from board_auto_jobs where state not in (${ENDED.map((s) => `'${s}'`).join(", ")}) limit 1`).get();
 }
 
-/** What each agent's wallet keeps back from board work: only the bonds its funded desk jobs wait for, read at each check. */
-export function agentFloors(s: AutoSettings, store: Pick<Store, "tasks" | "quotes">, books: Books) {
+/**
+ * What each agent's wallet keeps back from board work, read at each check: only the bonds its accepted desk jobs wait
+ * for, or with the bond pool on, which sends those bonds as they are posted, one task's purchases (`boardKeeps`).
+ */
+export function agentFloors(s: AutoSettings, store: Pick<Store, "tasks" | "quotes">, books: Books, config?: Config) {
   const ids = new Map(s.agents.map((a) => [a.wallet.toLowerCase(), String(a.agentId)]));
   return (wallet: Address) => () => {
     const agentId = ids.get(wallet.toLowerCase());
     requireBoard(agentId, "The wallet is not one of the board's agents.");
-    return deskReserve(store, books, agentId);
+    return config ? boardKeeps(config, store, books, agentId) : deskReserve(store, books, agentId);
   };
 }
 
@@ -227,7 +230,7 @@ export function openBoardAuto({ config, enclave, pool, store, books, pause, log,
   // Both drive board work from the same pool wallets, and no lock spans the two.
   requireBoard(env.SA_REPORT_BOARD === undefined, "Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
   const s = autoSettings(raw);
-  const floor = agentFloors(s, store, books);
+  const floor = agentFloors(s, store, books, config);
   const readers = witness(readersOf(chains.urls));
   // The bond only shapes an approval, which a claim or an appeal never sends.
   const stepChain = (wallet: Address) => {
@@ -1118,6 +1121,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       const open = one<{ bonds: number }>(`select coalesce(sum(bond), 0) as bonds from board_auto_jobs where agent_id = ? and (state in (${before}) or (state = 'held' and held_from in (${before})))`, agentId)!.bonds;
       return BigInt(open + (seats.has(agentId) ? largestBond : 0));
     },
+    /** ETH an agent's automatic board work keeps beside its job gas while the setting names the agent, in wei. */
+    gas: (agentId: string) => (seats.has(agentId) ? BigInt(settings.gasWei) : 0n),
     /** Whether the agent has a board job that is not paid, closed or given up: it must keep its wallet until then. */
     holds: (agentId: string) => !!one(`select 1 from board_auto_jobs where agent_id = ? and state not in (${list(ENDED)})`, agentId),
   };

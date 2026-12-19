@@ -117,7 +117,8 @@ export function boardIdentity(chains: Chains, pool: AgentPool, s: Pick<BoardIden
  * What a board wallet keeps for desk work beside a board bond: fixed, as a dedicated board agent's reserve, or read at
  * each check, as a pool agent's funded desk jobs.
  */
-export type BoardFloor = Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds"> | (() => Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">);
+type Floor = Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds"> & { pooled?: boolean };
+export type BoardFloor = Floor | (() => Floor);
 
 /**
  * The writes and balance reads of one worker wallet on the board. `bond` is the job's exact bond: the approval never
@@ -149,9 +150,10 @@ export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) 
       reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
       reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
     ]);
-    const { bondFloor, bonds } = typeof floor === "function" ? floor() : floor;
-    // At least one job's gas stays for desk work, so the agent can still open the next hire it is quoted.
-    const jobs = poolGas(bonds > 1n ? bonds : 1n, fee);
+    const { bondFloor, bonds, pooled = false } = typeof floor === "function" ? floor() : floor;
+    // At least one job's gas stays for desk work, so the agent can still open the next hire it is quoted. With the bond
+    // pool on (`pooled`), the pool sends each job its gas as the job needs it, and the agent keeps only its floor.
+    const jobs = pooled ? 0n : poolGas(bonds > 1n ? bonds : 1n, fee);
     const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
     requireBoard(fee > 0n && balance >= bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");

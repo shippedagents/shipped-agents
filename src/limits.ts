@@ -144,6 +144,15 @@ export function acceptProxied(server: Server, proxies: BlockList, wait = 10_000)
 }
 
 /** The key a limit counts under: one IPv4 address, or one /64, which is what a single IPv6 user is usually given. */
+/**
+ * The network a key from `ipKey` belongs to, for a limit one holder of a whole network shares: an IPv4 address as it
+ * is, and the IPv6 /48 around a /64, the block a site is commonly given.
+ */
+export function networkOf(key: string): string {
+  const v6 = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/.exec(key);
+  return v6 ? `${v6[1]}:${v6[2]}:${v6[3]}::/48` : key;
+}
+
 export function ipKey(ip: string): string {
   if (isIP(ip) !== 6) return ip;
   const [head, tail = ""] = ip.split("::") as [string, string?];

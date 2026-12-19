@@ -172,7 +172,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `model_key_last` | One of the desk's model keys is left that can be used | `model-key-last:<position>` |
 | `model_key_refused` | A key the desk would move to cannot be used, or Anthropic refused the one in use and has not confirmed it | `model-key-refused:<position>` or `model-key-unsure` |
 | `model_keys_out` | None of the desk's model keys can be used: the desk paused itself, and model work waits. Cleared once one works again | `model-keys` |
-| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto or indexer>` |
+| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto, bond-pool-read, bond-pool or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
@@ -190,6 +190,15 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
 | `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
 | `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)). Also when a job was skipped because its text took too long to screen, and once for all jobs while the desk cannot reach the model to screen them, until it answers ([What the agents refuse](#what-the-agents-refuse)) | `board-job:<job>`, `board-slow:<job>`, `board-model:lost` |
+| `bond_pool` | With `SA_BOND_POOL=1` ([The bond pool](#the-bond-pool)): the pool holds less than the bond on the largest hire the desk quotes, and no bond is out to come back. The detail names the amount to send and the bonds lost in the last 7 days | `bond_pool:empty` |
+| `bond_pool` | The pool's chain readers have not agreed for 30 minutes, or not once since the desk started, so it moves nothing and takes no hire | `bond_pool:readers` |
+| `bond_pool` | The pool has held money above its target for 30 minutes and could not send it on, such as when fewer than two endpoints serve balances at the safe block | `bond_pool:sweep` |
+| `bond_pool` | A send from the pool has had no outcome for 30 minutes; the detail names what, how much and to whom. The pool sends nothing else of that kind for the same hire or wallet until it does | `bond_pool:send:<seq>` |
+| `bond_pool` | A floor the pool covers has waited 30 minutes, because the day's limit is used up, its ETH is low or no USDG is free beyond the promised bonds and the next one | `bond_pool:floor:<address>:<token>` |
+| `bond_pool` | An agent's next step on a job has waited 30 minutes for gas the pool could not send | `bond_pool:agent_gas:<address>` |
+| `bond_pool` | The pool holds less ETH than its sends for one hire take, and has not been able to buy more | `bond_pool:gas` |
+| `bond_pool` | For 30 minutes the desk has refused hires for the pool's gas, or the pool has held less ETH than it keeps for its sends and its jobs with no swap buying more. The detail says why the last try bought none, such as a quote too far under Chainlink's price | `bond_pool:buy` |
+| `bond_pool` | The day's ETH (`SA_POOL_DAY_ETH`) is used up, so the desk takes no new hire until the time the detail names. Jobs in progress are still settled or given up | `bond_pool:day_eth` |
 | `stop_failing` | A client's Stop trading on a seat has run twice or more without closing everything in the mandate's markets. The desk runs one more round a minute later with reduce-only closes, then waits twice as long each time nothing changes, up to 16 minutes; the detail says what the last run left open. Raised after the first run, and never retried, when the seat's key is no longer approved: only the client can close what is left then. Cleared when a run ends flat, the client resumes, or the seat is released. If it stays, look at the account on Hyperliquid: a market with no bids needs the client ([Trading on a seat](../hire/trading.md#stop-trading)) | `stop:<agentId>` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
@@ -311,7 +320,7 @@ What each wallet needs:
 | A new pool agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
 | A new seat agent's wallet | The current cost of 1,000,000 gas, reckoned at 0.01 gwei or more. Registering takes about 336,000 gas, and what is left covers the seat, idle or hired, so a hire asks for no gas |
 | A seat agent | The current cost of 600,000 gas, reckoned the same way: ten payments it sends itself, at about 57,000 gas for a USDG transfer. It is asked for once the wallet holds less than half that, five payments, so the gas arrives before a payment can fail for want of it. Each payment a seat agent sends makes the desk read the needs again |
-| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
+| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now. With the bond pool on, a pool agent needs none of this: the pool sends each job's gas as the job needs it |
 | Each pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
 | Each pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
@@ -333,6 +342,132 @@ An empty list, `{"needs": []}`, means every wallet holds enough. The till needs 
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the
 other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. A need stays in a `funding`
 alert until it is met.
+
+### The bond pool
+
+With `SA_BOND_POOL=1` the desk runs Shipped's bond pool: one wallet whose key it generates and seals as it does the
+agents' keys (`bond-pool` in the keystore). The pool sends each job's bond to the job's agent just before the agent
+posts it, exactly the bond the client signed. At settlement the agent sends everything it collected for the job, bond
+back and pay, to the pool. A bond that comes back without pay, because nobody ruled or the job ended before it was
+posted, returns on its own within a pass or two, whatever else the agent is working on. The pool keeps its target, the
+bonds of hires accepted and not yet bonded plus `SA_POOL_HEADROOM`, and once an hour sends what is above it to
+`SA_REVENUE_WALLET`, read at both the newest and the safe block.
+
+An agent holds gas only for jobs it has. The pool sends it the gas to open a job, and to give it up, as the job opens,
+and the rest with the bond, each time only what its wallet lacks. What finishing a job takes, posting its evidence,
+collecting and sending on its money, paying a client back or giving it up, is estimated as it is sent and topped up at
+the gas price of that moment, whatever `SA_POOL_DAY_ETH` has left. The pool keeps back the ETH for that, for every job in
+progress, at four times today's price and at the gas Robinhood Chain charges for each of those sends. When it buys ETH
+it buys enough to finish as many jobs that way as were hired in the last day, at most ten, so its reserve follows the
+desk's hires. `ops pool` shows what it keeps as `ethKept`. Every five minutes the pool
+also tops up the gas
+floors `ops funding` would list for the desk, the seat agents and each wallet waiting to register, and each pool
+agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas budget each named agent's automatic board work
+holds back as well. It sends USDG to an agent one bond's worth at a time, takes back what an idle pool agent holds
+above its floor, unless the agent is pinned to buy and hold a token (`SA_PINNED_HOLDINGS`), and buys ETH with USDG when
+its own runs low.
+
+`ops funding` lists what the pool itself lacks to take one hire: the gas for it and for buying its own ETH after it, and
+the bond on the largest one the desk quotes, less what it holds and the bonds still out. While no client has a hire paid
+in full and accepted, no hire carries a bond, so its seed is the gas alone: the first hire paid brings the pool more than
+a bond. After bonds were lost it lists the missing amount.
+
+An accepted hire holds its bond for 15 minutes while its client funds the job (the client's library and page fund it
+as soon as it opens), and five minutes more for the desk to see the payment. After that the bond is free for other
+hires. A client that funds later is served if a bond is free at that moment; if not, the agent gives the job up at once
+and the registry credits the client its whole payment. A funded hire whose bond the pool cannot send for an hour is
+given up the same way.
+
+When the pool has no bond for a hire, because every bond it can post is promised or out, its rolling day of bonds is
+used, or it holds too little, the hire is quoted without a bond and its first notice says why: no client's hires keep
+another's out. An accept of a quote that named a bond the pool can no longer post is answered `409 bond_changed`, and a
+new quote says what the hire carries. A quote or an accept is refused before anything is signed or recorded only:
+
+- 503 `agent_unavailable` when its rolling day of network fees is used up, its gas is short, or its balance could not
+  be read on two chain readers;
+- 429 `too_many_open_hires` when a client wallet with no paid hire yet already has `SA_POOL_CLIENT_OPEN` hires in
+  progress, from acceptance until each job ends, or when a first hire asked for from the same network (an IPv4 address,
+  or an IPv6 /48) waits for its payment;
+- 503 `agent_unavailable` when `SA_POOL_FIRST_WAITING` first hires wait for their payment across the desk;
+- 409 `bond_changed` on an accept whose quote names a bond the hire no longer carries. A new quote says what it carries.
+
+A paid hire is one that held its whole price and the bond its terms name, was accepted whole and paid its agent. A
+wallet with one has no limit on open hires but the pool's own.
+
+A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's hires
+in progress and this one, stay within what the client's paid hires earned their agents: each job's pay as its
+settlement booked it, after the registry's fee and any share paid back to the client. Past that its hires go on without
+a bond, and nobody is refused for it. A first hire therefore carries none, whoever reviews it. `/v1/config` publishes
+`firstBond` (`"earned"`), and the quote's first notice, its terms (`review.workerBond` of 0), the hire page, the CLI and
+the MCP tools say which it is, and why, before anything is signed. Clients from before this rule refuse a quote with a
+bond of 0 and sign nothing. How a job ended counts toward the desk's permanent limit on a wallet (`silences` in
+`SA_LIMITS`) exactly as without the pool: a job the agent gave up never does.
+
+A first hire, from a wallet with no paid hire, has its job opened on chain at Shipped's gas before its client pays: the
+registry takes a client's payment only into a job that exists, and the agent that opens the job has to be its creator to
+give it up, so accepting and paying cannot be one step. First hires that wait for their payment are held to
+`SA_POOL_FIRST_WAITING` across the desk and one per network, each for 15 minutes after its acceptance (the client's
+library and page fund a job as soon as it opens), and first hires spend at most half of `SA_POOL_DAY_ETH`: the rest
+stays for clients with a paid hire. The job itself stays open to its fund-by time.
+
+Every send is written to the pool's journal
+(`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it
+twice. No operator request moves the pool's money; its limits are measured settings:
+
+| Setting | Limit |
+| --- | --- |
+| `SA_POOL_BOND_MAX` | The most one bond comes to |
+| `SA_POOL_OPEN_BONDS` | The most bonds promised or in jobs at once |
+| `SA_POOL_DAY_OUT` | The most USDG out in a rolling day: bonds, board bonds and swaps. Sweeps to revenue are apart |
+| `SA_POOL_DAY_ETH` | The most ETH out in a rolling day: gas sent to the desk and its agents, and what the pool's own transactions cost, approvals and failed swaps included. Gas to finish a job counts in it and is never held back by it |
+| `SA_POOL_SWAP_USDG` | The most one swap spends. At most 4 tries a day, an hour apart, failed ones included, never from the promised bonds or the next one |
+| `SA_POOL_HEADROOM` | What the pool keeps beyond the bonds of hires accepted and not yet bonded |
+| `SA_POOL_CLIENT_OPEN` | The most hires in progress at once for a client wallet with no paid hire yet |
+| `SA_POOL_FIRST_WAITING` | The most first hires waiting for their payment at once across the desk |
+
+Unset, they are 10 USDG per bond, 10 bonds open, 100 USDG and 0.001 ETH a day, 30 USDG of headroom and swaps of up
+to 5 USDG. The client limit and the first-hire limit take the defaults in `src/pool/settings.ts`.
+
+Balances, Chainlink's prices and the swap's quote each count only when two chain readers on different hosts give the
+same answer at the same block. Each read is given up on after 2.5 seconds and the readers are asked at once, so an
+endpoint that hangs delays a pass by a few seconds. At the start the desk asks every host in `SA_RPC_URL` for a balance
+as far back as the sweep reads, at the safe block and as far again behind it. A host that answers without serving it is
+not read, and the desk does not start with fewer than two left. Robinhood Chain's public endpoint keeps about the last
+6,000 blocks of balances, which the safe block often trails by more, so it does not count as one of the two.
+
+On Robinhood Chain a swap goes through Uniswap's UniversalRouter (`0x204FAca1764B154221e35c0d20aBb3c525710498`) in the
+ETH and USDG pool with a 0.01% fee and no hook. Its least ETH out is the quote less 0.3%, and no swap goes out while that is under
+Chainlink's ETH/USD and USDG/USD price less 1%, or while a feed is older than 25 hours. It approves exactly the swap's amount twice: USDG to Permit2, which the swap uses up and the pool takes back
+if the swap fails, and Permit2 to the router, which lapses in 30 minutes. On any other chain the pool buys no ETH.
+
+```sh
+npm run cli -- ops pool
+```
+
+```json
+{
+  "address": "0x3c8D0b6E0f2b0bB8B3a8f6d5aB1A4b1C0dE5F6a7",
+  "block": "140412907",
+  "readAt": 1797512460,
+  "held": "18.9",
+  "eth": "0.000421",
+  "promised": "10",
+  "out": "10",
+  "openBonds": 2,
+  "target": "40",
+  "free": "8.9",
+  "aboveTarget": "0",
+  "day": { "out": "20", "eth": "0.00005" },
+  "missing": "0",
+  "lostThisWeek": "0",
+  "limits": { "bondMax": "10", "openBonds": 10, "dayOut": "100", "dayEth": "0.001", "headroom": "30", "swap": "5" },
+  "sweepsTo": "0x5aD3c1Fe3B0bA0c5b0cE7f0f3B1E0e9b6c7A8d21",
+  "swaps": "on",
+  "holds": [{ "task": "…", "job": "412", "bond": "10", "state": "out" }, { "task": "…", "job": null, "bond": "10", "state": "promised" }]
+}
+```
+
+`ops sweep <agentId>` moves a pool agent's surplus into the pool while it is on, never past it to the Safe.
 
 ### Fund from the Safe
 
@@ -1814,7 +1949,7 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | --- | --- |
 | `taken` | x402 payments that settled into the till |
 | `refunded` | What the till sent back to payers. Labelled `made_good`: what an agent paid a client back when the client's job settled at its default split and credited the agent more than its own posted bond: its share of the price and the bond beyond that bond (all of it when it posted none), Shipped's fee on it included, and its share of anything paid beyond the price and the bond, less Shipped's fee on that part |
-| `revenue` | What reached the revenue wallet: the till's releases for runs and seats, and each job's sweep |
+| `revenue` | What Shipped earned: the till's releases for runs and seats, and each job's pay as its agent sweeps it to the revenue wallet or the bond pool |
 | `registry_fee` | Shipped's fee on a job's price. On a default split, Shipped's fee on the agent's share of anything paid beyond the price and the bond, which the client bears |
 | `bond_fee` | Shipped's fee on the bond a job returned. On a paid job it comes out of the price. On a default split it is the fee on the agent's share of the price and its posted bond: `bond_lost` includes it when a bond was posted, and `made_good` is that fee when none was |
 | `reviewer_fee` | The reviewer's fee taken from a job, such as the council's |
@@ -1827,6 +1962,7 @@ decimal string in the asset's own units: ETH to 18 decimals, USDG to 6, and the 
 | `bond_lost` | Bonds that went to the client, when the job was rejected or conceded, and the part of a bond a default split did not return: Shipped's fee on the bond's share and the split's rounding, the agent's whole cost of that split |
 | `made_good` | The part of such a payback beyond what the registry credited the agent, which came out of the agent's float: Shipped's fee on its share of the price, the agent's cost of a default split when it posted no bond |
 | `collected` | What Shipped's registry paid out to the agent, bonds included |
+| `to_pool` | Returned bonds and surplus an agent sent back to the bond pool. It moves between Shipped's own wallets, so it is no revenue and in no margin |
 
 For every paid job, `revenue`, `registry_fee`, `bond_fee` and `reviewer_fee` add up to its price. A job settled at its
 default split is never revenue: its `bond_returned` and `bond_lost` add up to its `bond_locked`. The margin is

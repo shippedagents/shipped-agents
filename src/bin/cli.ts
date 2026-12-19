@@ -263,7 +263,7 @@ const revisionsLine = (r: NonNullable<TaskView["revisions"]>, state: string) => 
 };
 
 function printTask(io: Io, task: TaskView, shown: Shown = {}) {
-  const state = shown.funded && task.state === "awaiting_funds" ? "Your payment is in. The agent posts its bond once it sees it, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you." : describeState(task);
+  const state = shown.funded && task.state === "awaiting_funds" ? `Your payment is in. The agent ${task.fund?.agreement.minWorkerBond === "0" ? "starts once it sees it, usually within a minute" : "posts its bond once it sees it, usually within a minute, and then starts"}. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.` : describeState(task);
   io.out(rows([
     ["Task", task.id],
     ["Product", task.product],
@@ -1117,11 +1117,12 @@ const COMMANDS: Record<string, Command> = {
          [--parts <n> | --parts-file <path>] [--subagents] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
-open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
-usually within a minute, or gives the job up and your payment is credited back. Your payment stays locked until the
-reviewer accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the
-agent keeps only its own bond and the rest comes back to you. Shipped's registry holds what comes back to you; send it
-to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
+open the Shipped job, checks the job on chain against the terms and funds its price. The quote says whether the hire
+carries a bond: a hire may carry none. The agent then posts it, where there is one, and starts, usually within a
+minute, or gives the job up and your payment is credited back. Your payment stays locked until the reviewer accepts
+the work. If the work is rejected, your payment comes back to you, with the bond where there is one; if nobody rules in
+time, your payment comes back. Shipped's registry holds what comes back to you; send it to your wallet with
+${CLI} withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
@@ -1313,8 +1314,8 @@ Example:
 Reads the report's terms first, and sends nothing unless they match the report and this wallet is the job's reviewer.
 The report's checks do not stop a rejection: a report that fails one can still be rejected, so reject takes no
 --force. It takes --allow-unattested, as accept does, so on a development desk the same command works with either verb.
-Rejecting credits the client on Shipped's registry with the price and the agent's
-bond; the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
+Rejecting credits the client on Shipped's registry with the price, and the agent's
+bond where the job has one; the client withdraws it with ${CLI} withdraw. Sends a transaction from the reviewer wallet, which needs a
 little ETH for gas. A job can be rejected only after its deadline.
 
   --reason <text>       Why, on the job's public record. The agent sees it too.
@@ -1369,8 +1370,8 @@ Example:
     summary: "Withdraw a refund Shipped's registry holds for your wallet.",
     usage: `Usage: ${CLI} withdraw
 
-A job's money goes back to its client through Shipped's job registry: the price and the agent's bond when the reviewer
-rejects the work or the job stops, and the price when nobody rules in time. The registry holds it for the client's wallet until that wallet
+A job's money goes back to its client through Shipped's job registry: the price, and the agent's bond where the job
+has one, when the reviewer rejects the work or the job stops, and the price when nobody rules in time. The registry holds it for the client's wallet until that wallet
 withdraws it. This shows what the registry holds, asks, then sends one transaction from the wallet, which needs a
 little ETH for gas. With nothing held, nothing is sent.
 

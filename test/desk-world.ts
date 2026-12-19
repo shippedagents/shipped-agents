@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
@@ -19,7 +19,7 @@ import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
 import { createNotices } from "../src/notices.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { createDesk, type Pool, type Screening } from "../src/desk.ts";
+import { createDesk, type DeskDeps, type Pool, type Screening } from "../src/desk.ts";
 import type { Advise } from "../src/briefs.ts";
 import { createScreen } from "../src/screen.ts";
 import { stagedSkills } from "../src/skills/staged.ts";
@@ -70,7 +70,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck }: { facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck, bondPool = null, quick }: { facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -206,7 +206,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     },
   });
   const notices = config.notices && createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), now: () => Math.floor(Date.now() / 1000) });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys, listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}), listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });

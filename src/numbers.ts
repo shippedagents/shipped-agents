@@ -22,7 +22,7 @@ export const HIRES_V1 = "shipped-agents/hires/v1";
 /** A wallet Shipped Agents runs, and why it is on the list. None of them counts toward any demand figure. */
 export interface ShippedWallet {
   address: Address;
-  role: "agent" | "desk" | "till" | "treasury" | "revenue" | "operator" | "card";
+  role: "agent" | "desk" | "till" | "treasury" | "revenue" | "operator" | "card" | "pool";
 }
 
 const ROLES: Record<ShippedWallet["role"], string> = {
@@ -33,6 +33,7 @@ const ROLES: Record<ShippedWallet["role"], string> = {
   revenue: "Revenue wallet",
   operator: "Operator",
   card: "Card wallet",
+  pool: "Bond pool",
 };
 
 /** One hire: an engagement a Shipped Agents provider opened, with what was paid for it and how it ended. */
@@ -283,9 +284,9 @@ export function figures({ hires, jobs, payments, excluded }: { hires: readonly H
 
 /**
  * The wallets Shipped Agents runs: every agent wallet (current, earlier and still being provisioned), the desk, the
- * till, the treasury, the revenue wallet, the operators and the card wallet.
+ * till, the treasury, the revenue wallet, the operators, the card wallet and the bond pool.
  */
-export function shippedWallets({ config, store, index, desk, till, card }: { config: Config; store: Store; index?: Indexer; desk: Address; till?: Address | null; card?: Address | null }): () => ShippedWallet[] {
+export function shippedWallets({ config, store, index, desk, till, card, pool }: { config: Config; store: Store; index?: Indexer; desk: Address; till?: Address | null; card?: Address | null; pool?: Address | null }): () => ShippedWallet[] {
   return () => {
     const out = new Map<string, ShippedWallet>();
     const add = (address: string | null | undefined, role: ShippedWallet["role"]) => {
@@ -304,6 +305,7 @@ export function shippedWallets({ config, store, index, desk, till, card }: { con
     add(config.revenueWallet, "revenue");
     for (const operator of config.operators) add(operator, "operator");
     add(card, "card");
+    add(pool, "pool");
     return [...out.values()];
   };
 }

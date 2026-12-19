@@ -182,6 +182,27 @@ test("shows the confirm callback what will be signed and paid, and stops when it
   assert.match(seen[0]!.lines.join("\n"), /^Brief and report: readable by you and your reviewer only, and held by the desk\. The terms at https:\/\/desk\.test\/v1\/terms\/0x[0-9a-f]{64} show the amounts and dates, and only a hash of what you wrote\.$/m, "the brief is as private as the report");
 });
 
+test("takes a hire with no bond only from a desk that publishes it, and says so", async () => {
+  const unbonded = (d: ReturnType<typeof fakeDesk>) => (d.tamper.view = (v, q) => withTerms(d, v, q, { review: { ...v.terms.review!, workerBond: "0", silenceSplitBps: 0 } }));
+  const hires = async (published: boolean, reviewing: Address | "council") => {
+    const desk = fakeDesk();
+    unbonded(desk);
+    if (published) desk.tamper.config = (c) => ({ ...c, firstBond: "earned" });
+    const lines: string[] = [];
+    const { client, signer } = setup({ confirm: (step) => (lines.push(...step.lines), false) }, desk);
+    const error = await client.hireJob(jobOf(signer.address, { reviewer: reviewing, amount: "10" })).then(() => null, (e: unknown) => e);
+    assert.equal(signer.signed.length, 0);
+    return { error, lines: lines.join("\n") };
+  };
+  const { error: refused } = await hires(false, reviewer);
+  assert.ok(refused instanceof CheckFailed && refused.check === "review", String(refused));
+  assert.match(refused.message, /The agent's bond in the quote \(0 USDG\) is not the desk's published 10%/);
+  const { error, lines } = await hires(true, reviewer);
+  assert.ok(error instanceof Declined, `it reaches the client's own yes or no (${error})`);
+  assert.ok((await hires(true, "council")).error instanceof Declined, "whoever reviews it");
+  assert.match(lines, /This hire carries no bond\. Your payment stays locked until .* accepts the work\. A rejection credits you your payment; if nobody rules in time, it comes back to you\./);
+});
+
 const quoteTampers: [string, string, (d: ReturnType<typeof fakeDesk>) => void, ((client: Address) => object)?][] = [
   ["served terms that do not hash to the quote", "terms", (d) => (d.tamper.document = (doc) => doc.replace('"visibility":"parties"', '"visibility":"public"'))],
   ["no private part with v2 terms", "terms", (d) => (d.tamper.view = (v) => ({ ...v, private: null }))],

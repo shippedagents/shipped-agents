@@ -35,6 +35,13 @@ function transportOf(urls: readonly string[]): Transport {
   return watched(transports.length === 1 ? transports[0]! : fallback(transports, { retryCount: 0 }));
 }
 
+/**
+ * Reads for a pass that must not wait on one endpoint: each is given up on after `timeout` milliseconds and asked of
+ * the next one, where the desk's other reads give an endpoint 15 seconds.
+ */
+export const quickReads = (chains: Pick<Chains, "urls" | "chain">, timeout = 2_500) =>
+  createPublicClient({ chain: chains.chain, transport: fallback(chains.urls.map((url) => http(url, { timeout, retryCount: 0 })), { retryCount: 0 }) }) as PublicClient;
+
 /** One chain's clients. */
 export interface Network {
   /** Null for a home chain the registry does not describe, such as a local test chain. */

@@ -115,6 +115,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       const later = terms?.review?.bondAfterFunding === true || agreement?.bondAfterFunding === true;
       const fundBy = terms?.review?.fundBy ?? agreement?.fundBy;
       const bondUnits = terms?.review?.workerBond ?? agreement?.minWorkerBond;
+      const unbonded = bondUnits === "0";
       const bondOf = bondUnits ? `its ${usdg(bondUnits)} bond` : "its bond";
       const amount = terms || !agreement ? price : usdg(agreement.amount);
       const due = deadline ?? agreement?.notAfter ?? null;
@@ -122,18 +123,18 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
         return {
           ...base,
           stamp: { word: "Funded", tone: "live" },
-          line: `${you ? "Your" : "The client's"} payment is in. The agent posts ${bondOf} when it starts, usually within a minute.`,
+          line: `${you ? "Your" : "The client's"} payment is in. The agent ${unbonded ? "starts" : `posts ${bondOf} when it starts`}, usually within a minute.`,
           next: `If the agent cannot start${fundBy ? ` by ${dateTime(fundBy)}` : " in time"}, it gives the job up and Shipped's registry credits the whole payment back to ${you ? "you" : "the client"}, to withdraw from this page.`,
           actor: "agent",
           who: "The agent",
           due: due ? { at: due, what: "Work due" } : null,
         };
       }
-      const bond = later ? `${fundBy ? ` by ${dateTime(fundBy)}` : ""}, and the agent then posts ${bondOf}, usually within a minute. ${fundBy ? "If the payment lands later, or the agent cannot post its bond," : "If it cannot,"} it gives the job up and the payment is credited back` : "";
+      const bond = later ? `${fundBy ? ` by ${dateTime(fundBy)}` : ""}, and the agent then ${unbonded ? "starts" : `posts ${bondOf}, usually within a minute`}. ${fundBy ? `If the payment lands later, or the agent cannot ${unbonded ? "start" : "post its bond"},` : "If it cannot,"} it gives the job up and the payment is credited back` : "";
       return {
         ...base,
         stamp: { word: "Waiting for funds", tone: "live" },
-        line: later ? `The job is open. It waits for ${you ? "your" : "the client's"} payment, then for the agent's bond.` : you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
+        line: later ? `The job is open. It waits for ${you ? "your" : "the client's"} payment${unbonded ? "" : ", then for the agent's bond"}.` : you ? "The job is open and waits for you to fund it." : "The job is open and waits for the client to fund it.",
         next: `${you ? "Fund it with" : "The client funds it with"} ${amount}${bond}. The money stays locked in the Shipped job until ${council ? "Shipped's council" : "the reviewer"} accepts the work, and ${later ? "the payment comes" : "comes"} back to the client if nobody does.`,
         actor: you ? "you" : null,
         who: you ? "You" : "The client",
@@ -164,7 +165,8 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       if (task.product !== "job") return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered.", next: task.product === "run" ? "Read it and check it in your browser. The payment moved from the till to the desk on delivery." : "Read it and check it in your browser.", actor: null, who: null };
       const window = terms?.review?.window ?? null;
       const closes = deadline && window ? deadline + window : null;
-      const silence = terms?.review?.bondAfterFunding ? "the agent keeps only its own bond and the rest goes back to the client" : "the money goes back to the client";
+      const unbonded = terms?.review?.workerBond === "0";
+      const silence = terms?.review?.bondAfterFunding && !unbonded ? "the agent keeps only its own bond and the rest goes back to the client" : "the money goes back to the client";
       // A job delivered in two steps is ruled on step one, and its report is released on an acceptance.
       const sealed = twoStep(task);
       if (sealed && task.revisions?.working) {
@@ -186,7 +188,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
             ? "Read step one, then accept or reject the work from this wallet. Accepting pays the agent and releases the report to you and the client; rejecting credits the client."
             : "Read the report, then accept or reject it from this wallet. Accepting pays the agent; rejecting sends the money back to the client."
           : sealed
-            ? `The reviewer reads step one and accepts or rejects the work from their wallet. An acceptance pays the agent and releases the report to ${you ? "you" : "the client"}; a rejection credits ${you ? "you" : "the client"} the price and the agent's bond. If nobody rules in time, ${silence}.`
+            ? `The reviewer reads step one and accepts or rejects the work from their wallet. An acceptance pays the agent and releases the report to ${you ? "you" : "the client"}; a rejection credits ${you ? "you" : "the client"} ${unbonded ? "the price" : "the price and the agent's bond"}. If nobody rules in time, ${silence}.`
             : `The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, ${silence}.`;
       return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: sealed ? endingLine(task)! : "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
     }
