@@ -79,7 +79,9 @@ Where a command takes a reason, it is 3 to 300 characters: the rest of the comma
 `/ready` checks the blocked-payee setting, the operator wallets and the trusted proxies first (it never names who is
 blocked), then the RPC, the Engagement Registry's code, a pool agent with recorded evidence, the model key, x402 and
 the indexer's lag. Its last check, `attention`, fails while anything needs a person, and names only the kinds:
-"Needs a person: funding." ([Alerts](#alerts) has the details). While the desk shuts down it answers 503 with a single
+"Needs a person: funding." ([Alerts](#alerts) has the details). The pool's funding counts only while no agent can take
+a hire at the least job price, as `/v1/capacity` counts them: while one can, the desk takes work, and `ops alerts` still
+names the wallets to fund. While the desk shuts down it answers 503 with a single
 failing `shutdown` check. [The readiness checks](development-desk.md#health-and-readiness) lists each one. The release
 compose's container health check calls `/health`.
 
@@ -198,7 +200,8 @@ for the next check.
 
 Each condition is raised once and cleared once. An alert for several wallets is raised again when more of them fall
 short, at most every 10 minutes. The desk logs `alert: <kind>` at warn when it starts, with `key`,
-`detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
+`detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open,
+apart from the model keys' alerts and the pool's funding while an agent can take a hire.
 `ops alerts` lists them with their details, here on a development desk whose agents were not funded yet:
 
 ```sh
@@ -706,7 +709,9 @@ It needs a measured TDX desk on Robinhood Chain with a model key. Every job is r
 hosts: `SA_RPC_URL` with two or more, or the public endpoints when it is unset. With only one host the desk still
 starts, takes no board job and raises `board_stopped`. `SA_BOARD_AUTO` and `SA_REPORT_BOARD` cannot be set together,
 since both would send board transactions from the same pool wallets. Board work runs beside desk work on the same pool
-agents, and a board bond is posted only from what an agent holds above its desk reserve. An agent never uses a board
+agents, and a board bond is posted only from what an agent holds above its desk reserve: the bonds of the hires it
+accepted and has not bonded yet, funded or not, and a job's gas for each of them, or for one when there is none. An
+agent without a hire's bond still takes board jobs, since the desk quotes it a hire only once it holds that bond. An agent never uses a board
 allowance its own job did not set: it holds that job for you instead.
 
 Once a job is taken, the setting stays until the job is paid, given up or closed. The desk refuses to start without

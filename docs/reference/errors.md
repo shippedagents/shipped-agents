@@ -133,7 +133,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 28 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 30 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `POST /v1/quotes`, with notifyEmail; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -330,6 +330,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `notice_limit` | This wallet has paid for … hires with email updates today, the most a day. Ask again without notifyEmail, or tomorrow. | `POST /v1/quotes`, with notifyEmail |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. (and 2 more) | Any route but `/health` and `/ready` |
 | `too_many_key_checks` | The desk checked model keys for this … too often in a short time. … Try again in … seconds. | `POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key |
 | `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

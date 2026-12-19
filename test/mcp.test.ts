@@ -239,6 +239,18 @@ function signingServer(limit: string) {
   return { desk, signer, mcp: connected({ client: shipped, signing: { address: signer.address, limit: BigInt(limit) * 1_000_000n }, hiring: remoteHiring("https://desk.test", desk.fetch) }) };
 }
 
+test("the hiring tools for a job or a run take an address for email updates and send it with the quote; a seat's do not", async () => {
+  const { desk, mcp: pending } = signingServer("14");
+  const mcp = await pending;
+  const { tools } = await mcp.listTools();
+  for (const name of ["quote", "hire_job", "commission_run"]) assert.match((tools.find((t) => t.name === name)!.inputSchema.properties?.notifyEmail as { description?: string }).description ?? "", /one email when the hire is done/, name);
+  for (const name of ["take_seat", "take_seats"]) assert.equal(tools.find((t) => t.name === name)!.inputSchema.properties?.notifyEmail, undefined, name);
+  body(await call(mcp, "hire_job", { title: "Weekly gas report", brief: "A one-page report on median gas for the past week, with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: "council", notifyEmail: "ana@example.com" }));
+  body(await call(mcp, "commission_run", { docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck.", notifyEmail: "ana@example.com" }));
+  const asked = await Promise.all(desk.requests.filter((r) => r.method === "POST" && new URL(r.url).pathname === "/v1/quotes").map(async (r) => (await r.clone().json()) as { product: string; notifyEmail?: string }));
+  assert.deepEqual(asked.map((q) => [q.product, q.notifyEmail]), [["job", "ana@example.com"], ["run", "ana@example.com"]]);
+});
+
 test("with a key and a limit it hires and pays, and every signing tool names the wallet and what is left of the limit", async () => {
   const { signer, mcp: pending } = signingServer("14");
   const mcp = await pending;

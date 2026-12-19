@@ -8,7 +8,7 @@ import { getAddress, type Address, type LocalAccount, type PublicClient, type Tr
 import { gasBook, type GasBook } from "./accounts.ts";
 import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access.ts";
 import { agentPool, type AgentPool } from "./agents.ts";
-import { attention, type Attention } from "./alerts.ts";
+import { attention, poolFunding, type Attention } from "./alerts.ts";
 import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
 import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
@@ -19,6 +19,7 @@ import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
+import { createNotices, forgetNotices, type Notices } from "./notices.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
 import { fundingNeeds } from "./funding.ts";
@@ -178,6 +179,17 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedW
   };
 }
 
+/**
+ * What /ready says needs a person, by kind only: what each one is about is for operators, at GET /v1/ops/alerts. The
+ * desk's credit is for them alone, and so is the pool's funding while an agent can take a hire at the least job price:
+ * the desk takes work then, and the alert still names the wallets to fund.
+ */
+export function attentionOf(listed: { alerts: readonly { kind: string; key: string }[]; checkedAt: number | null }, hiring: boolean) {
+  const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind) && !(hiring && poolFunding(a)));
+  if (listed.checkedAt === null) return { ok: true, detail: "Not checked yet." };
+  return open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+}
+
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
 export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
   if (config.dev) return null;
@@ -269,7 +281,7 @@ export async function boot(config: Config, options: BootOptions) {
       })
     : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
-  const boardAuto = openBoardAuto({ config, enclave, pool, store, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const boardAuto = openBoardAuto({ config, enclave, pool, store, books, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
@@ -284,7 +296,33 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys });
+  // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
+  // reaches the seats through this variable once they exist.
+  let seats: Seats | null = null;
+  const mailSettings = emailSettings(env);
+  const mailProvider = providerFrom(mailSettings);
+  const mail = createMail({
+    db: store.db,
+    sealer: enclave.sealer,
+    provider: mailProvider,
+    settings: mailSettings,
+    holder: (agentId) => {
+      const h = store.seats.live(agentId);
+      return h && (h.state === "active" || h.state === "grace") ? h.client : null;
+    },
+    onMail: (holding, wake) => {
+      seats?.wake(holding, wake);
+    },
+    log: (message, level = "info") => log[level](message),
+  });
+  // A client's email updates on a job or a run go through seat mail's provider and domain, on an allowance of their own.
+  // Off, nothing of them exists, and whatever a desk that had them on kept is forgotten.
+  const notices = config.notices ? createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), log: (message, level = "info") => log[level](message) }) : null;
+  if (!notices) {
+    const forgotten = forgetNotices(store.db);
+    if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
+  }
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys: clientKeys });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -299,24 +337,6 @@ export async function boot(config: Config, options: BootOptions) {
       await extra?.failed?.(task, reason);
     },
   };
-  // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
-  // reaches the seats through this variable once they exist.
-  let seats: Seats | null = null;
-  const mailSettings = emailSettings(env);
-  const mail = createMail({
-    db: store.db,
-    sealer: enclave.sealer,
-    provider: providerFrom(mailSettings),
-    settings: mailSettings,
-    holder: (agentId) => {
-      const h = store.seats.live(agentId);
-      return h && (h.state === "active" || h.state === "grace") ? h.client : null;
-    },
-    onMail: (holding, wake) => {
-      seats?.wake(holding, wake);
-    },
-    log: (message, level = "info") => log[level](message),
-  });
   /** A seat message's run as it starts, through its one gate (src/seats.ts). */
   const seatGate: SeatGate = (task, started) => forWorker(seats ? seats.gate(task, started) : { spend: () => 0n, stop: () => null, release: () => {} });
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
@@ -371,11 +391,7 @@ export async function boot(config: Config, options: BootOptions) {
       run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
-    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts. The desk's credit is for them alone.
-    const listed = alerts.list();
-    const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind));
-    const checkedAt = listed.checkedAt;
-    checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
+    checks.attention = attentionOf(alerts.list(), desk.capacity().agents > 0);
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }
 
@@ -406,10 +422,10 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys, notices };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
@@ -432,6 +448,7 @@ export async function boot(config: Config, options: BootOptions) {
     seatSkills,
     staged,
     mail,
+    notices,
     facilitator,
     advise: screening.advise,
     limits,
@@ -460,7 +477,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; notices?: Pick<Notices, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -504,6 +521,7 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
     ...(booted.modelKeys && booted.work !== "scripted" ? [loop([["model-keys", () => booted.modelKeys!.tick()]])] : []),
+    ...(booted.notices ? [loop([["notices", () => booted.notices!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});

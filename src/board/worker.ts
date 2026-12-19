@@ -7,7 +7,8 @@ import { CHAIN_ID, type Chains } from "../chain.ts";
 import type { Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
-import { poolFloor } from "../funding.ts";
+import { deskReserve, poolFloor } from "../funding.ts";
+import type { Books } from "../ledger.ts";
 import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
@@ -56,7 +57,7 @@ interface Journal {
   done?: { job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"] }[];
 }
 
-type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; messages?: MessagesApi };
+type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; books?: Books; messages?: MessagesApi };
 export type BoardWorker = {
   agentId: string;
   run: (request: Request) => Promise<object>;
@@ -108,13 +109,16 @@ const journalLabel = (s: { agentId: number; wallet: Address; name: string; origi
  * under the first free name of the settings; that name stays with it. Requests name the agent they are for.
  */
 export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
-  chain?: (s: BoardSettings) => BoardChain; gateway?: (s: BoardSettings) => Gateway; api?: MessagesApi; now?: () => number;
+  chain?: (s: BoardSettings, floor: () => ReturnType<typeof deskReserve>) => BoardChain; gateway?: (s: BoardSettings) => Gateway; api?: MessagesApi; now?: () => number;
   wait?: (seconds: number) => Promise<void>;
 } = {}): BoardWorker {
-  const { config, enclave, pool } = ctx;
+  const { config, enclave, pool, books, store } = ctx;
   requireBoard(!config.dev && config.operators.length === 1 && config.paused && config.chainId === CHAIN_ID
     && enclave.mode === "tdx" && enclave.composeHash !== zeroHash && !dedicatedBoard(config.env ?? process.env) && !pool.dedicated,
     "The board needs a single operator and a measured desk without a dedicated board agent.");
+  requireBoard(books, "The board open to the pool reads the agents' ledgers.");
+  // An agent keeps back only the bonds its funded desk jobs wait for, read at each check.
+  const reserve = (agentId: string) => () => deskReserve(store, books, agentId);
   for (const address of [f.poster, board, ...f.signedIn.map((a) => a.wallet)]) {
     requireBoard(config.blockedWallets && config.blocked && ![...config.blockedWallets, ...config.blocked].some((w) => isAddressEqual(w, address)),
       "Check the board wallet policy.");
@@ -136,7 +140,8 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
     requireBoard(!known || isAddressEqual(known.wallet, agent.account.address), "The agent's wallet differs from the one that signed in.");
     const s = boardSettings(JSON.stringify({ ...terms, agentId: Number(agentId), wallet: agent.account.address, name, reservedOnly: false }));
     requireBoard(!("mode" in s), "Check the board settings.");
-    const chain = make.chain?.(s) ?? boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
+    const floor = reserve(agentId);
+    const chain = make.chain?.(s, floor) ?? boardChain(chains, pool, s, enclave.composeHash, floor);
     return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, { path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled, wait: make.wait });
   }
 

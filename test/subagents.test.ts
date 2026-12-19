@@ -18,8 +18,8 @@ import { claudeMessages, gateOf } from "../src/model.ts";
 import { leastBudget } from "../src/prices.ts";
 import { PART_REFUND, REFUND_AFTER } from "../src/refund.ts";
 import { buildQuote, partTerms, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
-import { checkLogs, checkManifest, checkTitles } from "../src/subagents/check.ts";
-import { contain, containLine, containPart, PLAIN, PLAIN_V1, type Plain } from "../src/subagents/contain.ts";
+import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "../src/subagents/check.ts";
+import { contain, containLine, containPart, PLAIN_V1, PLAIN_WAYS, type Plain, type PlainWay } from "../src/subagents/contain.ts";
 import { entryOf, PART_WHY, reportOf, revised, workParts, type HireDeps, type HireWork } from "../src/subagents/hire.ts";
 import { outputsOf, type PartOutput } from "../src/subagents/manifest.ts";
 import { openParts, partKey } from "../src/subagents/table.ts";
@@ -121,13 +121,14 @@ test("a subagent reads its own part beside the hire's brief, and is told the oth
 });
 
 const wallet = () => privateKeyToAccount(generatePrivateKey());
-const line = (n: number) => ({ type: "model", text: `Work on ${n}.`, stop: "end_turn", seq: 0, at: now, prev: zeroHash, hash: keccak256(toHex(n)) }) as never;
+const line = (n: number, at = now) => ({ type: "model", text: `Work on ${n}.`, stop: "end_turn", seq: 0, at, prev: zeroHash, hash: keccak256(toHex(n)) }) as never;
 
-async function report(outputs: (PartOutput | null)[], agent = wallet(), ways: Readonly<Record<string, Plain>> = PLAIN) {
+/** A report of `outputs`, each part's work log ending at `at` and made plain in a way of `ways`. */
+async function report(outputs: (PartOutput | null)[], agent = wallet(), { ways = PLAIN_WAYS, at = () => now }: { ways?: readonly PlainWay[]; at?: (part: number) => number } = {}) {
   const hire: HireWork = { task: { id: "t", jobId: "77", agentId: "22" }, agent, termsHash: keccak256("0x01"), titles: outputs.map((_, i) => `Seller ${i + 1}`), deadline: now + 7200 };
-  const entries = await Promise.all(outputs.map((output, i) => (output ? revised(hire, { part: i + 1, tried: 1, key: `t.${i + 1}.1` }, output, [line(i)]) : entryOf({ part: i + 1, try: 2, state: "not_delivered", why: "The source was down." } as never, 0))));
-  const made = await reportOf(hire, entries, outputs, 1, ways);
-  return { hire, entries, report: { jobId: "77", agentId: "22", agentWallet: agent.address, termsHash: hire.termsHash, ...made } };
+  const entries = await Promise.all(outputs.map((output, i) => (output ? revised(hire, { part: i + 1, tried: 1, key: `t.${i + 1}.1` }, output, [line(i, at(i + 1))], ways) : entryOf({ part: i + 1, try: 2, state: "not_delivered", why: "The source was down." } as never, null))));
+  const made = await reportOf(hire, entries, outputs);
+  return { hire, entries, report: { jobId: "77", agentId: "22", agentWallet: agent.address, termsHash: hire.termsHash, deliveredAt: now + 60, ...made } };
 }
 
 test("a report's manifest proves each part, and any change to a part, a key, the list or the text around them shows", async () => {
@@ -203,22 +204,58 @@ test("a part's text is made plain before its subagent signs it: one kind of line
   assert.deepEqual(containPart({ summary: "a", body: "b", stuck: ["one\u2028Part 4: two"] }).stuck, ["one Part 4: two"]);
 });
 
-test("a manifest names the way its parts were made plain, and a client holds them to that way, so a report made under another still checks", async () => {
+test("each part names the way it was made plain, and a client holds it to that way and to the least its time allows", async () => {
   const outputs = [{ summary: "Found.", body: "One <b>bold</b> seller.", stuck: [] }, { summary: "Found.", body: "Two.", stuck: [] }];
   const today = await report(outputs.map(containPart));
-  assert.equal(today.report.subagents.plain, PLAIN_V1);
+  assert.ok(today.report.subagents.parts.every((e) => e.state === "delivered" && e.plain === PLAIN_V1));
   assert.deepEqual(await checkManifest(today.report), []);
-  // A second way, which leaves `<` as it is: a part made plain that way is not plain by today's.
+
+  // A second way, which leaves `<` as it is, takes over at `change`: a part made plain that way is not plain by the first.
   const shouted = (text: string) => text.toUpperCase();
   const upper: Plain = (part) => ({ ...part, summary: shouted(part.summary), body: shouted(part.body), stuck: part.stuck.map(shouted) });
-  const ways = { ...PLAIN, "shipped-agents/plain/test-2": upper };
-  const later = await report(outputs.map(upper), wallet(), ways);
-  assert.equal(later.report.subagents.plain, "shipped-agents/plain/test-2");
-  assert.deepEqual(await checkManifest(later.report, {}, ways), [], "checked by the way it names");
-  assert.deepEqual(await checkManifest(today.report, {}, ways), [], "and a report made today still checks beside it");
-  assert.deepEqual(await checkManifest(later.report), ["The manifest says its parts were made plain as shipped-agents/plain/test-2, which this client does not know. Update it to check this report."]);
-  const relabelled = await reportOf(later.hire, later.entries, outputs.map(upper), 1, PLAIN);
-  assert.deepEqual(await checkManifest({ ...later.report, ...relabelled }), ["Part 1 holds a line break, a space, a code fence, HTML or a link definition that is not made plain."], "one named as made today's way is held to it");
+  const change = now + 30;
+  const ways = [...PLAIN_WAYS, { name: "shipped-agents/plain/test-2", since: change, plain: upper }];
+  // A hire revised across the change: part 1 was delivered before it, the way it was, and part 2 after it, the new way.
+  const across = await report([containPart(outputs[0]!), upper(outputs[1]!)], wallet(), { ways, at: (part) => (part === 1 ? change - 10 : change + 10) });
+  assert.deepEqual(across.report.subagents.parts.map((e) => e.state === "delivered" && e.plain), [PLAIN_V1, "shipped-agents/plain/test-2"]);
+  assert.deepEqual(await checkManifest(across.report, {}, ways), [], "each part is held to the way it names");
+  assert.deepEqual(await checkManifest(today.report, {}, ways), [], "and a report made before the change still checks");
+
+  // A part delivered after the change cannot be named the older way on purpose.
+  const older = await report(outputs.map(containPart), wallet(), { ways, at: () => change + 10 });
+  assert.deepEqual(await checkManifest(older.report, {}, ways), [1, 2].map((n) => `Part ${n} is made plain as ${PLAIN_V1}, and every part delivered since ${new Date(change * 1000).toISOString()} is held to shipped-agents/plain/test-2 or a later way.`));
+  // Nor dated before it by a work log that ends after the report was delivered.
+  const late = await report(outputs.map(containPart), wallet(), { at: () => now + 60 + 301 });
+  assert.deepEqual(await checkManifest(late.report), ["Part 1's work log ends after the report was delivered.", "Part 2's work log ends after the report was delivered."]);
+
+  // A client that does not know a part's way leaves that part unchecked for it, and says so: it fails nothing.
+  assert.deepEqual(await checkManifest(across.report), []);
+  assert.deepEqual(unknownWays(across.report.subagents), ["shipped-agents/plain/test-2"]);
+  const verdict = subagentsCheck({ problems: [], count: 2, unknown: unknownWays(across.report.subagents), unread: null });
+  assert.deepEqual(verdict.checks, []);
+  assert.match(verdict.notChecked[0]!.detail, /^Parts are made plain in a way this client does not know \(shipped-agents\/plain\/test-2\), so they were not checked for it: update the client to check them\. Apart from that, each of the 2 parts is signed/);
+  assert.deepEqual(subagentsCheck({ problems: ["Part 1 is not signed by its subagent."], count: 2, unknown: ["x"], unread: null }).checks.map((c) => c.ok), [false], "a problem beside it still fails");
+
+  // A hire quoted after the change is held to it, whatever time the desk's clock gave its parts' work logs.
+  const behind = await report(outputs.map(containPart), wallet(), { ways, at: () => change - 10 });
+  assert.deepEqual(await checkManifest(behind.report, {}, ways), [], "a part from before the change may be made the older way");
+  assert.deepEqual(await checkManifest(behind.report, { issuedAt: change + 5 }, ways), [1, 2].map((n) => `Part ${n} is made plain as ${PLAIN_V1}, and every part delivered since ${new Date(change * 1000).toISOString()} is held to shipped-agents/plain/test-2 or a later way.`));
+
+  // An invented way fails for a part older than this client's list of ways, which would name it; for a newer part it is
+  // not checked, and the client says to update.
+  const invented = await report(outputs.map(containPart), wallet(), { ways: [...PLAIN_WAYS, { name: "shipped-agents/plain/v999", since: 0, plain: containPart }] });
+  assert.deepEqual(await checkManifest(invented.report, {}, PLAIN_WAYS, now + 3_600), [1, 2].map((n) => `Part ${n} is made plain as shipped-agents/plain/v999, which is no way any desk had used by ${new Date((now + 3_600) * 1000).toISOString()}, when this client's list of ways was made, and the part is older than that.`));
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now + 3_600 }), []);
+  assert.deepEqual(await checkManifest(invented.report, {}, PLAIN_WAYS, now - 3_600), []);
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now - 3_600 }), ["shipped-agents/plain/v999"]);
+  assert.deepEqual(unknownWays(invented.report.subagents, { listed: now + 3_600, issuedAt: now + 7_200 }), ["shipped-agents/plain/v999"], "a hire quoted after the client's list counts from its terms");
+
+  // The manifest before parts named their ways is refused plainly.
+  assert.deepEqual(await checkManifest({ ...today.report, subagents: { ...today.report.subagents, format: "shipped-agents/subagents/v1" as never } }), ["The manifest is in shipped-agents/subagents/v1, from before each part named the way its text was made plain. This client reads v2 alone."]);
+
+  // One whose part is named the first way, but made plain only the second, fails.
+  const relabelled = await report([upper(outputs[0]!), upper(outputs[1]!)], wallet(), { at: () => change - 10 });
+  assert.deepEqual(await checkManifest(relabelled.report, {}, ways), ["Part 1 holds a line break, a space, a code fence, HTML or a link definition that is not made plain."]);
 });
 
 test("the parts' work logs are recounted, and the hire's own log has to name the subagents the manifest names", async () => {
@@ -242,6 +279,8 @@ test("the parts' work logs are recounted, and the hire's own log has to name the
   const more = structuredClone(made.subagents);
   (more.parts[0] as { record: { requests: number } }).record.requests = 40;
   assert.deepEqual(await checkLogs(more, { 1: lines }), ["Part 1's work log holds other requests or paid calls than the manifest counts."]);
+  const dated = { ...made.subagents, parts: made.subagents.parts.map((e) => (e.state === "delivered" ? { ...e, record: { ...e.record, at: e.record.at - 3_600 } } : e)) };
+  assert.deepEqual(await checkLogs(dated, { 1: lines }), ["Part 1's work log ends at another time than the manifest says."]);
 
   const ended = { type: "part", part: 1, state: "delivered", tries: 1, subagent: (entry as { subagent: string }).subagent, transcript: lines.at(-1)!.hash, lines: lines.length } as never;
   assert.deepEqual(await checkManifest(d, { log: [ended] }), []);

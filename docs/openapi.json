@@ -651,6 +651,10 @@
                     "model": {
                       "type": "string"
                     },
+                    "notices": {
+                      "description": "Whether a client may ask for one email when a job or a run is done, sent as notifyEmail in the quote request. The address is confirmed first, by a link sent to it.",
+                      "type": "boolean"
+                    },
                     "modelKeys": {
                       "description": "Whether a hire can run on the client's own Anthropic API key, sent as modelKey in the quote request. Its model use is then billed by Anthropic to the client: a seat's renewals bill none, and a job's or a run's price is the same. The agent runs on `model`.",
                       "type": "boolean"
@@ -1100,6 +1104,12 @@
                           "additionalProperties": false
                         }
                       },
+                      "notifyEmail": {
+                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                        "type": "string",
+                        "maxLength": 254,
+                        "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
+                      },
                       "subagents": {
                         "description": "With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way.",
                         "type": "boolean",
@@ -1246,6 +1256,12 @@
                         "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
                         "type": "string",
                         "maxLength": 512
+                      },
+                      "notifyEmail": {
+                        "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                        "type": "string",
+                        "maxLength": 254,
+                        "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
                       }
                     },
                     "required": [
@@ -2754,7 +2770,7 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public).",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2814,7 +2830,7 @@
             }
           },
           "429": {
-            "description": "Too many requests. Wait for Retry-After seconds.",
+            "description": "Too many requests: wait for Retry-After seconds. Or this wallet asked for email updates on as many hires as a day allows (notice_limit): ask again without notifyEmail, or the next day.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39826,6 +39842,12 @@
                   "additionalProperties": false
                 }
               },
+              "notifyEmail": {
+                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                "type": "string",
+                "maxLength": 254,
+                "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
+              },
               "subagents": {
                 "description": "With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way.",
                 "type": "boolean",
@@ -39972,6 +39994,12 @@
                 "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
                 "type": "string",
                 "maxLength": 512
+              },
+              "notifyEmail": {
+                "description": "An email address for updates on this hire, if the desk's config shows notices: true. A link to confirm it goes there once the job is funded or the run's payment settles; after you confirm, it gets one email when the work is done, or when the hire stops before delivering and your payment comes back, and nothing else. The address is never in the terms, the report or any answer, and is deleted soon after the hire ends.",
+                "type": "string",
+                "maxLength": 254,
+                "pattern": "^[^\\s@<>]+@[^\\s@<>]+\\.[^\\s@<>]+$"
               }
             },
             "required": [

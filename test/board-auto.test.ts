@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import { keccak256, stringToBytes, verifyMessage, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import Anthropic from "@anthropic-ai/sdk";
-import { autoSettings, boardAuto, openBoardAuto, type AutoDeps, type AutoSettings } from "../src/board/auto.ts";
+import { agentFloors, autoSettings, boardAuto, openBoardAuto, type AutoDeps, type AutoSettings } from "../src/board/auto.ts";
 import { board, codeHash, type Call } from "../src/board/chain.ts";
 import { boardGateway, createGateway } from "../src/board/gateway.ts";
 import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Rule, type Snapshot } from "../src/board/rules.ts";
@@ -1537,4 +1537,25 @@ test("operator: routes and commands, and an agent with board work keeps its wall
     assert.equal(await opsMain(["board", ...argv], pinned), 2, argv.join(" "));
   }
   assert.equal(sent.length, 11);
+});
+
+test("each agent's wallet keeps back from board work only the bonds of its own accepted hires, read at each check", () => {
+  const crew = seats(2).map(({ agentId, wallet, name }) => ({ agentId, wallet, name }));
+  const s = autoSettings(JSON.stringify({ origin, site, title, agents: crew }));
+  const tasks: Record<string, unknown>[] = [];
+  const bonded = new Set<string>();
+  const store = {
+    tasks: { forAgent: (agentId: string) => tasks.filter((t) => t.agent_id === agentId) },
+    quotes: { get: (id: string) => ({ terms: JSON.stringify({ review: { workerBond: tasks.find((t) => t.quote_id === id)!.bond } }), private: null }) },
+  } as never;
+  const books = (() => ({ payments: (filter: (e: object) => boolean) => [...bonded].map((task) => ({ kind: "bond", scope: `task:${task}`, status: "settled" })).filter(filter) })) as never;
+  const floor = agentFloors(s, store, books);
+  const [first, second] = [floor(crew[0]!.wallet), floor(crew[1]!.wallet.toLowerCase() as Address)];
+  assert.deepEqual(first(), { bondFloor: 0n, bonds: 0n }, "with no desk job waiting, a board job needs only its own bond");
+  tasks.push({ id: "a", quote_id: "q-a", agent_id: String(crew[0]!.agentId), product: "job", state: "awaiting_funds", funded_at: null, job_ended_at: null, bond: "10000000" });
+  assert.deepEqual(first(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire accepted and still within its fund-by keeps its bond from the board");
+  assert.deepEqual(second(), { bondFloor: 0n, bonds: 0n }, "and only on its own agent's wallet");
+  bonded.add("a");
+  assert.deepEqual(first(), { bondFloor: 0n, bonds: 0n });
+  assert.throws(() => floor(zeroAddress)(), /not one of the board's agents/);
 });

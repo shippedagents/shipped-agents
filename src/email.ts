@@ -150,6 +150,8 @@ export interface OutgoingMail {
 
 export interface MailProvider {
   readonly name: "resend" | "mailgun";
+  /** Whether a send repeated with the same `idempotencyKey` is dropped as one already made, so it is safe to try again. */
+  readonly dedupes?: boolean;
   /** Throws unless the request is signed by the provider and fresh. Returns an id that is the same on a retry. */
   verify(raw: string, headers: Headers, now: number): string;
   /** One webhook body as events. Resend's carries metadata only, so each received message is fetched by id. */
@@ -163,10 +165,13 @@ export interface MailProvider {
 export class ProviderError extends Error {
   readonly status: number | null;
   readonly certain: boolean;
-  constructor(message: string, status: number | null, certain: boolean) {
+  /** For a 429: how long the provider asked to wait, in seconds, when it said. */
+  readonly retryAfter: number | null;
+  constructor(message: string, status: number | null, certain: boolean, retryAfter: number | null = null) {
     super(message);
     this.status = status;
     this.certain = certain;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -176,6 +181,11 @@ const nameOf = (address: string) => {
   return m?.[1]?.trim() || null;
 };
 const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+/** An address as the desk mails it, lower case and bare, or null when it is not one the desk would send to. */
+export const mailable = (address: string): string | null => {
+  const a = bare(address);
+  return a.length <= 254 && EMAIL.test(a) ? a : null;
+};
 const ids = (value: string | null | undefined) => (value ?? "").match(/<[^<>\s]{1,250}>/g) ?? [];
 const headerOf = (headers: Record<string, unknown> | undefined, name: string): string | null => {
   const value = headers?.[name] ?? headers?.[name.toLowerCase()];
@@ -207,7 +217,11 @@ async function json<T>(net: GuardOptions, url: string, init: RequestInit): Promi
     throw new ProviderError(`The mail provider could not be reached (${(error as Error).message.slice(0, 160)}).`, null, false);
   }
   const { response, body } = answer;
-  if (!response.ok) throw new ProviderError(`The mail provider answered ${response.status}.`, response.status, response.status < 500 && response.status !== 408);
+  if (!response.ok) {
+    const header = response.headers.get("retry-after");
+    const wait = header === null ? Number.NaN : Number(header);
+    throw new ProviderError(`The mail provider answered ${response.status}.`, response.status, response.status < 500 && response.status !== 408, response.status === 429 && Number.isFinite(wait) && wait >= 0 ? Math.ceil(wait) : null);
+  }
   if (body === null) throw new ProviderError("The mail provider's answer was too large.", response.status, false);
   try {
     return JSON.parse(Buffer.from(body).toString("utf8")) as T;
@@ -262,6 +276,7 @@ export function resendProvider({ apiKey, secret, net = {}, base = "https://api.r
   const auth = { authorization: `Bearer ${apiKey}` };
   return {
     name: "resend",
+    dedupes: true,
     verify: (raw, headers, now) => verifySvix(raw, headers, secret, now),
     async events(raw) {
       const parsed = receivedEvent.safeParse(JSON.parse(raw));
@@ -1019,6 +1034,20 @@ export function createMail({ db, sealer, provider, settings = emailSettings(), h
   const api = {
     enabled: provider !== null,
     address: addressOf,
+
+    /**
+     * For other mail the desk sends from its domain, such as clients' email updates (src/notices.ts): addresses known
+     * by the same keyed hash, and the same list of people never to mail. Their daily limits are their own.
+     */
+    senders: {
+      domain,
+      /** The keyed hash an address is known by: equal addresses match, and none can be read back. */
+      hash: (address: string) => peer(address),
+      /** Whether an address is never mailed under `scope`: a hard bounce or a complaint anywhere, or a stop under it. */
+      blocked: (hash: string, scope: string) => one<{ reason: string }>("select reason from mail_suppressed where peer_hash = ? and scope in ('*', ?) limit 1", hash, scope) !== undefined,
+      /** Never mail the address under `scope` again. */
+      block: (hash: string, scope: string, reason: string) => void run("insert into mail_suppressed (scope, peer_hash, reason, at) values (?, ?, ?, ?) on conflict do nothing", scope, hash, reason, now()),
+    },
 
     /**
      * The inbound webhook. Throws `MailError` with the status to answer; mail to an address nobody holds is dropped

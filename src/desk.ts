@@ -10,6 +10,7 @@ import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
+import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Books } from "./ledger.ts";
 import { seconds, type Limiter } from "./limits.ts";
@@ -19,6 +20,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
+import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
 import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
@@ -169,12 +171,14 @@ export interface DeskDeps {
   trading?: Pick<Trading, "mandateFor"> | null;
   /** Clients' own model keys, sealed (src/modelkeys.ts), and the check Anthropic answers on one. */
   modelKeys?: { keys: ModelKeys; check: KeyCheck };
+  /** Email updates a client asks for on a job or a run (src/notices.ts). Without it, a quote that asks is refused. */
+  notices?: Pick<Notices, "check" | "ask"> | null;
 }
 
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, notices = null }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -339,7 +343,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
-    return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
+    const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
+    const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
+    if (email === null) return q;
+    // Kept apart from the quote, never in its terms: the quote stands only once the address is kept.
+    try {
+      notices!.ask(q.terms.quoteId, request.client, email, q.terms.validUntil);
+    } catch (error) {
+      store.quotes.drop(q.terms.quoteId);
+      throw error;
+    }
+    return { ...q, notices: [...(q.notices ?? []), NOTICE_ASKED] };
+  }
+
+  function noticeAddress(address: string, wallet: string): string {
+    if (!notices) throw new DeskError(400, "bad_request", NOTICES_OFF);
+    return notices.check(address, wallet);
   }
 
   function parseQuote(input: unknown): QuoteRequest {
@@ -656,9 +675,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function owed(agentId: string) {
-    return store.tasks.forAgent(agentId)
-      .filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t))
-      .map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
+    return fundedUnbonded(store, books, agentId).map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
   }
 
   /**
@@ -700,18 +717,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** The bond a job's agent posts, as its ledger authorizes it. */
   const bondAuth = (agentId: string, bond: bigint, task?: Pick<TaskRow, "id" | "client">) => ({ kind: "bond" as const, agentId, scope: task ? `task:${task.id}` : "quote", client: task ? getAddress(task.client) : null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
 
-  /** Whether the agent's bond is in the task's job, as its ledger records it. */
-  const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
-
   /**
    * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
    * agent's day of bonds from its accept, so two accepts cannot share one day's room.
    */
-  const promised = (agentId: string) =>
-    store.tasks
-      .forAgent(agentId)
-      .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
-      .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+  const promised = (agentId: string) => promisedJobs(store, books, agentId).reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
   function jobBlocked(row: AgentRow, price: bigint): number | null | undefined {
@@ -748,10 +758,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
 
   /**
-   * How many agents can take a job hire of `price` now: each free for a job, its bond within its rolling day of bonds
+   * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds
    * and its wallet holding the bond and the gas, as a quote checks the one it picks. `of` is how many agents take jobs.
    */
-  function capacity(price: bigint) {
+  function capacity(price: bigint = leastJob) {
     const all = jobAgents();
     const ready = all.filter((row) => jobBlocked(row, price) === undefined);
     return { agents: ready.length, of: all.length, ids: ready.map((row) => row.agent_id) };
@@ -780,7 +790,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
-  const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
+  const fundedWaiting = (agentId: string) => fundedUnbonded(store, books, agentId).length > 0;
 
   /**
    * A job is paid through Shipped: the engagement opens, then the agent opens the job for the client to fund, and posts

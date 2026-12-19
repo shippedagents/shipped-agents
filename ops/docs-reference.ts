@@ -242,6 +242,7 @@ const ROUTES: Record<string, string> = {
   "src/hiring.ts": "`/v1/tasks`",
   "src/lifecycle.ts": "`/v1/seats`, renewal quotes, `/v1/ops`",
   "src/mcp.ts": "`/mcp`",
+  "src/notices.ts": "`POST /v1/quotes`, with notifyEmail",
   "src/modelkeys.ts": "`POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key",
   "src/operator.ts": "`/v1/ops`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",

@@ -69,6 +69,9 @@ export function dropWaitingEvents(db: DatabaseSync): number {
   return Number(db.prepare("delete from alert_events").run().changes);
 }
 
+/** Whether an alert asks for funds for the pool's agents, which take jobs and runs, as `fundingAlerts` keys them. */
+export const poolFunding = (alert: { kind: string; key: string }) => alert.kind === "funding" && alert.key.endsWith(":pool");
+
 /**
  * Funding needs as alerts. The desk's wallet and the card wallet each have their own. Agents of one kind short of one
  * token on one chain share one: a hire of a hundred seats, or a rise in what gas costs, is one thing to act on.

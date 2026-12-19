@@ -145,6 +145,7 @@ test("run and seat forms: an https docs address, payees that are addresses, and 
     [401, "signature_required", "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers."],
     [409, "client_outdated", "This seat runs on your own model key, and version 0.1.0 cannot check a renewal that keeps it. Renew with modelKey set to null."],
     [400, "model_key_public", "A public hire runs on the desk's model. Ask again with visibility parties, or leave visibility out."],
+    [429, "notice_limit", "This wallet has paid for 10 hires with email updates today, the most a day. Ask again without notifyEmail, or tomorrow."],
   ] as const) {
     const shown = problemOf(new DeskRefusal(status, code, words));
     assert.doesNotMatch(`${shown.title} ${shown.detail}`, apiWords, code);
