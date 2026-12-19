@@ -219,7 +219,9 @@ test("a workroom taken and never opened, or opened on another image, fails its o
     const late = d.launcher.open("task-1", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
     const work = await d.runner.work(5);
     assert.equal(work.opens.length, 1);
+    assert.deepEqual((await d.runner.work(0)).opens, work.opens, "offered again until the runner says it opened, so a lost answer loses nothing");
     await assert.rejects(late, /did not open it within 0\.2 s/);
+    assert.deepEqual((await d.runner.work(0)).opens, [], "and not once it is given up");
     const wrong = d.launcher.open("task-2", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
     const open = (await d.runner.work(5)).opens[0]!;
     const refused = await d.runner.opened(open.instance, { image: "cd".repeat(32) });

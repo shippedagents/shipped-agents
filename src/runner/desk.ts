@@ -407,15 +407,18 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       const wait = count(c.req.query("wait"), 3_600) ?? 0;
       const by = Date.now() + Math.min(wait, WAIT_MAX) * 1000;
       for (;;) {
-        const queued = live(s.runner) ? mine(s.runner.key.id).filter((room) => room.state === "queued").slice(0, 4) : [];
+        // An open is offered again on every poll until the runner says it opened or closed, so a lost answer loses
+        // nothing; the runner starts an instance once, whatever it is offered. The open's own time runs from the first.
+        const offered = live(s.runner) ? mine(s.runner.key.id).filter((room) => room.state === "queued" || room.state === "taken").slice(0, 4) : [];
         const destroys = mine(s.runner.key.id).filter((room) => room.state === "destroying").slice(0, 8).map((room) => room.instance);
-        if (queued.length || destroys.length || Date.now() >= by) {
-          for (const room of queued) {
+        if (offered.some((room) => room.state === "queued") || destroys.length || Date.now() >= by) {
+          const fresh = offered.filter((room) => room.state === "queued");
+          for (const room of fresh) {
             room.state = "taken";
             room.touched = now();
           }
-          if (queued.length) notify();
-          return answer(c, 200, s.nonce, { opens: queued.map((room) => room.open!), destroys });
+          if (fresh.length) notify();
+          return answer(c, 200, s.nonce, { opens: offered.map((room) => room.open!), destroys });
         }
         await change(by - Date.now(), c.req.raw.signal);
         if (c.req.raw.signal.aborted) return answer(c, 200, s.nonce, { opens: [], destroys: [] });
@@ -478,7 +481,8 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       const offset = count(c.req.query("offset"), Number.MAX_SAFE_INTEGER);
       if (offset === null) return answer(c, 400, s.nonce, { error: "bad_offset", detail: "Give offset as a whole number of bytes." });
       const up = room.up;
-      if (offset > up.received) return answer(c, 409, s.nonce, { error: "ahead", detail: `The desk has received ${up.received} bytes of this stream. Send again from there.`, received: up.received });
+      // Where the desk stands, and nothing else: the runner sends again from there.
+      if (offset > up.received) return answer(c, 409, s.nonce, { received: up.received });
       room.touched = now();
       const fresh = s.body.subarray(Math.min(s.body.length, up.received - offset));
       if (fresh.length && !up.ended) {

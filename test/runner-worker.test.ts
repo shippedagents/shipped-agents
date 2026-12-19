@@ -69,6 +69,7 @@ function machine(runner: FakeRunner, script: () => GuestScript) {
         await runner.beat({ rooms: [...guests.keys()] });
         const work = await runner.work(0);
         for (const open of work.opens) {
+          if (opens.some((o) => o.instance === open.instance)) continue;
           opens.push(open);
           const guest = scriptedGuest(open.instance, script());
           guests.set(open.instance, guest);

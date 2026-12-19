@@ -56,7 +56,7 @@ import { createTill, type Submit, type Till } from "./settlement.ts";
 import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
-import { openStore, type Store } from "./store.ts";
+import { LIVE, openStore, type Store } from "./store.ts";
 import { partsNow } from "./subagents/table.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
@@ -439,7 +439,22 @@ export async function boot(config: Config, options: BootOptions) {
   spent = (wallet) => {
     if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
   };
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
+  /**
+   * The test machine away while runner hires are live and none of them is at its workroom yet: the launcher says so
+   * itself once one waits for a runner.
+   */
+  let awaySince: number | null = null;
+  const runnerAway = () => {
+    if (!runner || runner.live()) {
+      awaySince = null;
+      return [];
+    }
+    const waiting = store.tasks.inState(...LIVE).filter((t) => !t.parent && termsOfRow(store.quotes.get(t.quote_id)!).runner).length;
+    if (!waiting || rooms?.alerts().some((a) => a.kind === "runner_offline")) return [];
+    awaySince ??= Math.floor(Date.now() / 1000);
+    return [{ kind: "runner_offline" as const, key: "runner", detail: `No runner has checked in, and ${plural(waiting, "runner hire")} ${waiting === 1 ? "is" : "are"} live. A workroom waits up to SA_RUNNER_WAIT_SECONDS for a check-in, then its work fails and is refunded. Run shipped-runner doctor on the runner's machine.`, since: awaySince }];
+  };
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => [...(rooms?.alerts() ?? []), ...runnerAway()], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {

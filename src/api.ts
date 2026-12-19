@@ -25,7 +25,7 @@ import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import type { LauncherRoutes } from "./workroom/launcher.ts";
 import type { RunnerOffers } from "./quote.ts";
 import { mountSecrets as mountTestSecrets } from "./runner/secrets.ts";
-import { CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
+import { AUTH_HEADER, CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -304,7 +304,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
     // A pinned runner polls often; its routes check its signature on every request instead.
-    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && runnerRoutes.exempt(c.req.header("x-runner-auth"))) return next();
+    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && runnerRoutes.exempt(c.req.header(AUTH_HEADER))) return next();
     const ip = callerOf(c);
     const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {

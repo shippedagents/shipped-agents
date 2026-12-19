@@ -1650,6 +1650,27 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       input: { used: state?.input ?? 0, limit: limits.inputTokens },
       output: { used: state?.output ?? 0, limit: limits.outputTokens },
     });
+    /** The workroom's tools: the shell, and on a runner hire with a browser, the browser, both on the one workroom. */
+    function roomTools(): ToolSpec[] {
+      const room: ShellContext = {
+        task: task.id,
+        settings: shell,
+        rooms: rooms!,
+        state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
+        sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
+        record: (step) => void tx.add(step),
+        until: () => until,
+        lose: (why) => {
+          lostWhy ??= why;
+          halt.abort();
+        },
+        inputs: { listed: (terms.inputs ?? []).map(({ name, size, sha256 }) => ({ name, size, sha256 })), fill: (opened) => fill(task, opened, { checks: task.product === "job" }) },
+        opening: () => openingOf(task, terms, "build"),
+        ...(terms.runner ? { machine: terms.runner } : {}),
+      };
+      if (!terms.runner?.browser) return [shellTool(room)];
+      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSettings(config.env)?.steps ?? 300 })];
+    }
     const tools = [
       ...buildTools({
         config,
@@ -1702,27 +1723,6 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy ? roomTools() : []),
     ];
-    /** The workroom's tools: the shell, and on a runner hire with a browser, the browser, both on the one workroom. */
-    function roomTools(): ToolSpec[] {
-      const room: ShellContext = {
-        task: task.id,
-        settings: shell,
-        rooms: rooms!,
-        state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
-        sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
-        record: (step) => void tx.add(step),
-        until: () => until,
-        lose: (why) => {
-          lostWhy ??= why;
-          halt.abort();
-        },
-        inputs: { listed: (terms.inputs ?? []).map(({ name, size, sha256 }) => ({ name, size, sha256 })), fill: (opened) => fill(task, opened, { checks: task.product === "job" }) },
-        opening: () => openingOf(task, terms, "build"),
-        ...(terms.runner ? { machine: terms.runner } : {}),
-      };
-      if (!terms.runner?.browser) return [shellTool(room)];
-      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSettings(config.env)?.steps ?? 300 })];
-    }
     // The signed message goes out only through the desk's own tools, under the skill the terms name: a job that cannot
     // offer them, or whose skills bring tools of their own in their place, ends here.
     if (pinnedSign && (!tools.some((t) => t.name === "sign_pinned_message") || set.tools?.some((t) => ["http_request", "sign_pinned_message", "sign_typed_data"].includes(t.name)))) return `The job's signed message cannot go out through the skill its terms name, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
