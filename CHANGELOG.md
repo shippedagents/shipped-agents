@@ -18,7 +18,8 @@ All notable changes to this project are recorded here. The format follows
   within every cap while the wallet keeps the gas for its work; its gas price is never raised; one pinned buy of the desk
   runs at a time; and every buy is recorded before it is signed, so one that landed or may still land is never sent
   again, and none is topped up. Nothing sells, approves or moves the token. While an agent is pinned its wallet is not
-  rotated and it is not retired (409 `holding`); it takes other work as before; sweeps and funding leave the token alone;
+  rotated and it is not retired (409 `holding`); it takes other work as before; sweeps and funding leave the token alone,
+  and the bond pool takes none of its USDG back;
   a balance under what it bought raises `holding_short`; and `ops status` says what each agent holds and until when.
   `ops holding done` marks a holding done once its time has passed on the desk's clock and the chain's.
   `SA_PINNED_SIGNING` names, for each agent, one EIP-712 message, with its exact domain, type string, a rule for every

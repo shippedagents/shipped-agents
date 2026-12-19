@@ -364,7 +364,8 @@ also tops up the gas
 floors `ops funding` would list for the desk, the seat agents and each wallet waiting to register, and each pool
 agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas budget each named agent's automatic board work
 holds back as well. It sends USDG to an agent one bond's worth at a time, takes back what an idle pool agent holds
-above its floor, and buys ETH with USDG when its own runs low.
+above its floor, unless the agent is pinned to buy and hold a token (`SA_PINNED_HOLDINGS`), and buys ETH with USDG when
+its own runs low.
 
 `ops funding` lists what the pool itself lacks to take one hire: the gas for it and for buying its own ETH after it, and
 the bond on the largest one the desk quotes, less what it holds and the bonds still out. While no client has a hire paid
