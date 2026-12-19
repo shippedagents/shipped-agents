@@ -10,8 +10,9 @@
 # command line is the runner's with a serial console added and quiet left out, so /logs/serial.log shows the boot.
 set -euo pipefail
 
-accel=tcg
-# The cores GitHub's arm64 machines have. QEMU's "max" model is slower to emulate, and V8 hit a fatal check on it.
+# Emulated on more than one host thread, Node crashed now and then as it started, V8's code written on one vCPU and
+# run on another: emulation runs both vCPUs on one thread.
+accel=tcg,thread=single
 cpu=neoverse-n1
 if [ -c /dev/kvm ]; then
   accel=kvm
