@@ -1,0 +1,42 @@
+#!/bin/bash
+# Boots the runner's VM image under QEMU the way the runner boots it under Apple's Virtualization framework: the kernel
+# and initrd given directly, the root disk and a blank work disk on virtio, the console on hvc0, vsock for the stream,
+# no network device. The workroom's stream, vsock port 1024 on the host side, is this script's stdin and stdout, so a
+# test can say what the runner says. CI runs it in the boot stage's container (deploy/runner/Dockerfile):
+#
+#   docker run -i --device /dev/vhost-vsock -v IMAGE:/image:ro -v LOGS:/logs shipped-agents-runner-boot
+#
+# With /dev/kvm passed too, the VM runs on KVM; without it, emulated, which is slower but boots the same. Its kernel
+# command line is the runner's with a serial console added and quiet left out, so /logs/serial.log shows the boot.
+set -euo pipefail
+
+# Emulated on more than one host thread, Node crashed now and then as it started, V8's code written on one vCPU and
+# run on another: emulation runs both vCPUs on one thread.
+accel=tcg,thread=single
+cpu=neoverse-n1
+if [ -c /dev/kvm ]; then
+  accel=kvm
+  cpu=host
+fi
+echo "boot-check: booting on $accel" >&2
+truncate -s 6G /tmp/work.img
+# An asynchronous command's stdin is /dev/null in a script, so socat takes this script's stdin from a copy of it.
+exec 3<&0
+qemu-system-aarch64 -machine virt,gic-version=max -accel "$accel" -cpu "$cpu" -smp 2 -m 3072 \
+  -nodefaults -no-user-config -display none \
+  -kernel /image/vmlinux -initrd /image/initrd.img -append "console=ttyAMA0 console=hvc0 root=/dev/vda rw" -serial file:/logs/serial.log \
+  -drive if=none,id=root,file=/image/rootfs.img,format=raw,snapshot=on -device virtio-blk-pci,drive=root \
+  -drive if=none,id=work,file=/tmp/work.img,format=raw -device virtio-blk-pci,drive=work \
+  -device virtio-serial-pci -chardev file,id=console,path=/logs/console.log -device virtconsole,chardev=console \
+  -device "vhost-vsock-pci,guest-cid=${GUEST_CID:-3}" -nic none > /logs/qemu.log 2>&1 &
+qemu=$!
+socat VSOCK-LISTEN:1024 STDIO <&3 &
+stream=$!
+# The VM powers off when its workroom ends, and a VM that never comes up ends the check rather than leaving it waiting.
+wait -n "$qemu" "$stream" || true
+if kill -0 "$qemu" 2> /dev/null; then
+  for _ in $(seq 120); do kill -0 "$qemu" 2> /dev/null || break; sleep 0.5; done
+  kill "$qemu" 2> /dev/null && { echo "boot-check: the VM did not power off after its workroom ended" >&2; exit 1; }
+fi
+kill "$stream" 2> /dev/null || true
+wait "$qemu"

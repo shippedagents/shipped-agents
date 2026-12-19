@@ -1,0 +1,19 @@
+# The runner workroom's guest: the work disk, the egress forwarder and the supervisor, connected to the runner over
+# vsock. The VM exists for this alone, so it powers off when this ends, whichever way it ends.
+[Unit]
+Description=Shipped Agents workroom guest
+Requires=dev-vdb.device
+After=dev-vdb.device systemd-modules-load.service
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=exec
+ExecStart=/opt/guest/sa-guest
+# The supervisor's own log lines, which never hold a secret or a command's output, also go to hvc0 for the runner's
+# console log.
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# A project with no dependencies, built offline with the solc the runner image carries, for the runner CI job's Foundry
+# check (test/runner-guest.ts).
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+solc_version = "0.8.36"
+evm_version = "prague"
+offline = true
