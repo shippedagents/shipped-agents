@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { runnerLauncher } from "../src/runner/desk.ts";
 import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, type Open } from "../src/runner/wire.ts";
-import { workrooms } from "../src/workroom/launcher.ts";
+import { runnerSettings } from "../src/runner/settings.ts";
+import { shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
 import { fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
 
@@ -260,4 +261,31 @@ test("the desk's side of a stream ends with the end header, at the offset where 
   } finally {
     d.launcher.stop();
   }
+});
+
+test("the runner's settings: off unless the shell runs on the runner, every key and the image and secret required, the rest with their defaults", () => {
+  const keys = runnerKeys();
+  const base = { SA_SHELL: "1", SA_SHELL_LAUNCHER: "runner", SA_RUNNER_KEYS: keys.own.pinned, SA_RUNNER_IMAGE: IMAGE, SA_RUNNER_SECRET: keys.secret.toString("hex") };
+  assert.equal(runnerSettings({}), null);
+  assert.equal(runnerSettings({ ...base, SA_SHELL: "0" }), null);
+  assert.equal(runnerSettings({ ...base, SA_SHELL_LAUNCHER: "docker" }), null);
+  const on = runnerSettings(base)!;
+  assert.deepEqual({ ...on, keys: on.keys.map((k) => k.id), secret: on.secret.toString("hex") }, { keys: [keys.own.id], image: IMAGE, secret: keys.secret.toString("hex"), browser: false, network: false, secrets: false, proof: true, steps: 300, perClientDay: 3, perDay: 20, waitSeconds: 600 });
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_KEYS: "" }), /needs SA_RUNNER_KEYS/);
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_IMAGE: "sha256:abc" }), /needs SA_RUNNER_IMAGE/);
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "" }), /needs SA_RUNNER_SECRET, an encrypted variable/);
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "00" }), /32 bytes/);
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
+  assert.throws(() => runnerSettings({ ...base, SA_RUNNER_STEPS: "0" }), /SA_RUNNER_STEPS is a whole number/);
+  assert.equal(runnerSettings({ ...base, SA_RUNNER_PROOF: "0", SA_RUNNER_BROWSER: "1" })!.proof, false);
+  assert.throws(() => shellSettings({ SA_SHELL_LAUNCHER: "podman" }), /docker or runner/);
+});
+
+test("a workroom in a CVM, or outside development mode, is allowed only with the runner launcher, which runs nothing beside the desk", () => {
+  const refusal = (env: Record<string, string>, { dev = false, cvm = true } = {}) => shellRefusal({ settings: shellSettings({ SA_SHELL: "1", SA_SHELL_DIR: "/files", ...env }), dev, cvm, launcher: true, dataDir: "/data", margin: 1_200 });
+  assert.match(refusal({})!, /is refused where \/var\/run\/dstack\.sock exists/);
+  assert.match(refusal({}, { cvm: false })!, /^SA_SHELL=1 runs only in development mode/);
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }), null);
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }, { cvm: false }), null);
+  assert.match(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_DIR: "/data/files" })!, /SA_SHELL_DIR is inside SA_DATA_DIR/, "the other checks hold with the runner too");
 });

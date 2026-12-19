@@ -199,7 +199,7 @@ export interface RunnerDesk {
 
 /** How long a refusal for an offline test machine asks the client to wait before asking again, in seconds. */
 const RUNNER_RETRY = 300;
-const RUNNER_OFFLINE = "The desk's test machine is offline right now, so it takes no hire that needs it. Nothing was quoted or charged. Ask again in a few minutes, or ask without runner.";
+const RUNNER_OFFLINE = "The desk's test machine, where its workrooms run, is offline right now. Nothing was quoted or charged. Ask again in a few minutes.";
 
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
@@ -382,6 +382,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
+    // On a desk whose workrooms run on the test machine, every workroom needs the machine checked in.
+    if (request.product !== "seat" && request.workroom === true && runner && !runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE, RUNNER_RETRY);
     if (request.product !== "seat" && request.runner) await runnerReady(request.runner, request.workroom === true, request.client);
     const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
     const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
