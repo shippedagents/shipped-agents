@@ -290,6 +290,7 @@ export const configSchema = z.strictObject({
       parts: z.number().int().positive().describe("The most parts one hire has when each is worked by a subagent of its own."),
       partMin: units.describe("The least one part pays."),
     }).optional().describe("Hires whose parts are worked at the same time: ask with subagents: true beside parts. The hire still has one agent on the registry, one bond and one payment; a subagent works one part and is no agent of its own. Absent when the desk works every part in turn."),
+    invited: z.literal(true).optional().describe("A wallet on the invite list may hire a private job of one part below min. Absent when every job hire meets min."),
   }).optional().describe("Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts."),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),

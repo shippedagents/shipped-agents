@@ -18,7 +18,7 @@ import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenRule, scr
 import { mayLand, refusedSend, SETTLED, takeStep, type Step, type StepResult, type StepTx } from "./settle.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
 import { poolJournals } from "./worker.ts";
-import { checkExtra, checkReport, checkReserve, ReportRefused, reportExtra, reportReserve, screenBrief, screenExtra, screenReserve, writeReport } from "./write.ts";
+import { checkExtra, checkReport, checkReserve, ReportDeclined, ReportLost, ReportRefused, reportExtra, reportReserve, screenBrief, screenExtra, screenReserve, writeReport } from "./write.ts";
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
@@ -96,8 +96,11 @@ interface JobRow {
   /** The model call under way for the job and its reserve, so a restart counts it at that and never repeats it. */
   calling: "screen" | "draft" | "check" | null;
   calling_nanos: number;
-  /** What the model screen cost once it passed the job, or 0 before it has. */
+  /** What the job's model calls had cost once the screen passed it, or 0 before it has. */
   screened: number;
+  /** Screens whose connection was lost, and when the next one may start. */
+  lost: number;
+  retry_at: number;
   gas: string;
   uploaded: string | null;
   exposed: number;
@@ -124,9 +127,14 @@ create table if not exists board_auto_jobs (
   deadline integer not null, created integer not null, params text not null, params_hash text not null, ticket text, report text,
   model_nanos integer not null, calling text, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
   delivered_at integer, settled_at integer, settled_block text, held_from text,
+  lost integer not null default 0, retry_at integer not null default 0,
   screened integer not null default 0, held integer not null default 0, calling_nanos integer not null default 0
 );
 create index if not exists board_auto_jobs_agent on board_auto_jobs(agent_id, state);
+create table if not exists board_auto_model (
+  id integer primary key check (id = 1), since integer not null, lost_at integer not null, answered_at integer not null, probed_at integer not null
+);
+create table if not exists board_auto_spent (day text not null, agent_id text not null, model_nanos integer not null);
 create table if not exists board_auto_refusals (
   job integer not null, agent_id text not null, rule text not null, reason text not null, at integer not null, seen integer not null,
   primary key (job, agent_id, rule)
@@ -139,10 +147,18 @@ const SCAN_EVERY = 60;
 const BOARD_HOLDS = 2;
 /** A sign-in is used for an hour, well inside the board's seven days. */
 const SESSION_FOR = 3_600;
-/** A new ticket must leave this long for the draft, the check and the bond. */
-const TICKET_MIN = 600;
+/** The longest one screen takes: a minute of waiting while the provider refuses it for load, and its timeout. */
+const SCREEN_TIME = 150;
+/** A new ticket must leave this long for the screen, the draft, the check and the bond. */
+const TICKET_MIN = 600 + SCREEN_TIME;
 /** A draft starts only with this much of the ticket left. */
 const DRAFT_MIN = 300;
+/** Seconds before each new screen after one whose connection was lost: five tries span an outage of ten minutes. */
+const SCREEN_WAITS = [60, 120, 240, 240];
+const SCREEN_TRIES = SCREEN_WAITS.length + 1;
+/** While the model does not answer, one screen of this brief every this many seconds tells when it does again. */
+const PROBE_EVERY = 300;
+const PROBE = "Market report\nSummarise the text in two sentences.";
 /** A transaction with no receipt, or a step after the bond that keeps failing, needs a person after this long. */
 const STUCK = 900;
 /** After this long a delivered job with no decision is the operator's to look at. */
@@ -234,10 +250,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   const { config, enclave, pool, store, pause, log, gateway, witness, api, now = () => Math.floor(Date.now() / 1000), screen = screenText } = deps;
   const { db } = store;
   const model = config.model.name;
-  const screenCost = screenReserve();
+  const screenCost = screenReserve() * BigInt(SCREEN_TRIES);
   const draftReserve = reportReserve(model);
   const checkCost = checkReserve(model);
-  /** What most jobs hold: the three calls on text that fits each request. */
+  /** What most jobs hold: every try of the screen, a draft and a check, on text that fits each request. */
   const reserve = Number(screenCost + draftReserve + checkCost);
   /**
    * What one job holds for its model work, sized from its text, or null when jobModelNanos cannot cover it. `held` has
@@ -247,7 +263,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     const { brief, source } = inputsOf(job);
     const screen = screenReserve(screenExtra(brief));
     const draft = reportReserve(model, reportExtra(brief, source));
-    const before = Number(screen + draft);
+    const before = Number(screen * BigInt(SCREEN_TRIES) + draft);
     if (before + Number(checkReserve(model, checkExtra(brief, source, ""))) > settings.jobModelNanos) return null;
     return { screen, draft, held: Math.min(settings.jobModelNanos, before + Number(checkReserve(model, checkExtra(brief, source)))) };
   }
@@ -261,7 +277,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   db.exec(SCHEMA);
   // A store from before the model screen lacks these. Its jobs under way count at what most jobs hold.
   const columns = new Set((db.prepare("pragma table_info(board_auto_jobs)").all() as { name: string }[]).map((c) => c.name));
-  for (const name of ["screened", "held", "calling_nanos"]) {
+  for (const name of ["screened", "held", "calling_nanos", "lost", "retry_at"]) {
     if (!columns.has(name)) db.exec(`alter table board_auto_jobs add column ${name} integer not null default 0`);
   }
   db.prepare("update board_auto_jobs set held = ? where held = 0 and state in ('claimed', 'ticketed')").run(reserve);
@@ -280,6 +296,17 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   const COMMITTED = `state not in (${list(ENDED)}) and (exposed = 1 or state in (${list(LIVE)}))`;
 
   const control = () => one<{ running: number; reason: string; since: number }>("select running, reason, since from board_auto_state where id = 1") ?? null;
+  const reach = () => one<{ since: number; lost_at: number; answered_at: number; probed_at: number }>("select since, lost_at, answered_at, probed_at from board_auto_model where id = 1")
+    ?? { since: 0, lost_at: 0, answered_at: 0, probed_at: 0 };
+  /** Whether the connection to the model was lost and it has not answered since: no new job is taken meanwhile. */
+  const unreachable = () => reach().lost_at > reach().answered_at;
+  function mark(field: "lost_at" | "answered_at" | "probed_at") {
+    const t = now();
+    db.prepare("insert into board_auto_model (id, since, lost_at, answered_at, probed_at) values (1, 0, 0, 0, 0) on conflict (id) do nothing").run();
+    if (field === "lost_at" && !unreachable()) db.prepare("update board_auto_model set since = ? where id = 1").run(t);
+    db.prepare(`update board_auto_model set ${field} = ? where id = 1`).run(t);
+  }
+
   /** Whether agents may take new jobs now: started, not stopped, and the desk not paused. */
   const taking = () => readable && control()?.running === 1 && !pause.state();
 
@@ -320,8 +347,9 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     log.warn("board-auto: job needs the operator", { job: row.job, agent: row.agent_id, reason });
   }
 
+  // A slow text is read once more before it counts: its second pass in a row moves `seen` past `at`.
   const known = (job: number) => !!get(job)
-    || all<{ rule: Rule }>("select rule from board_auto_refusals where job = ? and agent_id = ''", job).some((r) => scopeOf(r.rule) === "job");
+    || all<{ rule: Rule; at: number; seen: number }>("select rule, at, seen from board_auto_refusals where job = ? and agent_id = ''", job).some((r) => scopeOf(r.rule) === "job" && (r.rule !== "slow" || r.seen > r.at));
 
   function usage(agentId?: string) {
     const today = dayOf(now());
@@ -330,8 +358,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     const sum = (sql: string, ...more: (string | number)[]) => Number(one<{ n: number | null }>(sql, ...more)?.n ?? 0);
     return {
       jobs: sum(`select count(*) as n from board_auto_jobs where day = ? and state != 'dropped'${who}`, today, ...args),
-      // A job before its model work is done counts at all it may spend.
-      modelNanos: sum(`select sum(case when state in ('claimed', 'ticketed') then max(model_nanos, held) else model_nanos end) as n from board_auto_jobs where day = ?${who}`, today, ...args),
+      // A job before its model work is done counts at all it may spend; a job given back, and a check that the model
+      // answers again, at what they spent.
+      modelNanos: sum(`select sum(case when state in ('claimed', 'ticketed') then max(model_nanos, held) else model_nanos end) as n from board_auto_jobs where day = ?${who}`, today, ...args)
+        + sum(`select sum(model_nanos) as n from board_auto_spent where day = ?${who}`, today, ...args),
       bondMicro: sum(`select sum(bond) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       bonded: sum(`select count(*) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       busy: agentId !== undefined && !!one(`select 1 from board_auto_jobs where agent_id = ? and state in (${list(LIVE)})`, agentId),
@@ -464,9 +494,40 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "screen" | "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
     update(row.job, { calling, calling_nanos: Number(reserveNanos) });
     const result = await call().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
-    db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?")
-      .run(Number(result instanceof ReportRefused ? 0n : result instanceof Error ? reserveNanos : result.costNanos), now(), row.job);
+    const cost = result instanceof ReportRefused ? 0n : result instanceof ReportDeclined ? result.costNanos : result instanceof Error ? reserveNanos : result.costNanos;
+    db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?").run(Number(cost), now(), row.job);
+    if (!(result instanceof Error) || result instanceof ReportDeclined) mark("answered_at");
     return result;
+  }
+
+  /**
+   * A job whose screens lost the model, given back to the board: its spend stays on the day's caps, and it is taken
+   * again once the model answers.
+   */
+  function giveBack(row: JobRow, reason: string) {
+    const nanos = spent(get(row.job)!);
+    store.tx(() => {
+      db.prepare("insert into board_auto_spent (day, agent_id, model_nanos) values (?, ?, ?)").run(row.day, row.agent_id, nanos);
+      db.prepare("delete from board_auto_jobs where job = ?").run(row.job);
+    });
+    refuse(row.job, "", "lost", reason);
+  }
+
+  /**
+   * A screen whose connection was lost, or that a restart cut off. It counts at its hold, and the job keeps its ticket
+   * and waits for the next try.
+   */
+  function lostScreen(job: number) {
+    mark("lost_at");
+    const row = get(job)!;
+    const lost = row.lost + 1;
+    if (lost === SCREEN_TRIES) return giveBack(row, `The connection to the model was lost on all ${SCREEN_TRIES} tries of the screen. Their holds count, and the job is taken again once the model answers.`);
+    const retry = now() + SCREEN_WAITS[row.lost]!;
+    update(job, {
+      model_nanos: spent(row), calling: null, lost, retry_at: retry,
+      note: `The connection to the model was lost during the screen, try ${lost} of ${SCREEN_TRIES}. Its hold counts. The job keeps its ticket and tries again at ${new Date(retry * 1000).toISOString().slice(11, 16)} UTC.`,
+    });
+    log.warn("board-auto: lost the model during a screen", { job, agent: row.agent_id, lost, of: SCREEN_TRIES });
   }
 
   /** One step of a job's work. Each step records what it is about to do before it does it, so a restart carries on. */
@@ -508,19 +569,25 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       }
 
       case "ticketed": {
+        if (row.calling === "screen") return lostScreen(row.job);
         // Spend beyond a passed screen comes from a step a restart or an error cut off after a model call: never paid twice.
-        if (row.calling || row.model_nanos > row.screened) return drop(row, "draft", "The desk stopped during the model work on this job. Its spend counts, and the job is not drafted again.");
+        if (row.calling || (row.screened && row.model_nanos > row.screened)) return drop(row, "draft", "The desk stopped during the model work on this job. Its spend counts, and the job is not drafted again.");
         if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.");
-        if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.");
+        if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN + (row.screened ? 0 : SCREEN_TIME))) {
+          if (row.lost && !row.screened) return giveBack(row, `The connection to the model was lost ${row.lost === 1 ? "once" : `${row.lost} times`} during the screen, and too little of the ticket is left to try again. The job is taken again once the model answers.`);
+          return drop(row, "time", "Too little of the ticket was left to draft.");
+        }
+        if (!row.screened && row.retry_at > now()) return;
         const { brief, source } = inputsOf(row);
         const holds = holdsOf(row);
         if (!holds) return drop(row, "size", TOO_LARGE);
         if (!row.screened) {
           const verdict = await metered(row, "screen", holds.screen, () => screenBrief({ brief, api, budgetNanos: holds.screen, busyFor: BUSY_FOR }));
           if (verdict instanceof ReportRefused) return void update(row.job, { note: verdict.message });
+          if (verdict instanceof ReportLost) return lostScreen(row.job);
           if (verdict instanceof Error) return drop(row, "screen", "The model screen did not return one clear, metered verdict.");
           if (!verdict.allowed) return drop(row, screenRule(verdict.asks), `The model screen found the job asks for more than writing (${verdict.asks}).`);
-          update(row.job, { screened: Number(verdict.costNanos) });
+          update(row.job, { screened: get(row.job)!.model_nanos, note: null });
         }
         const draft = await metered(row, "draft", holds.draft, () => writeReport({ brief, source, model, api, budgetNanos: holds.draft, busyFor: BUSY_FOR }));
         // Nothing was spent, so a later pass may draft it while the ticket lasts.
@@ -743,12 +810,22 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         continue;
       }
       const text = screenWithin(job, undefined, screen);
-      if (text?.rule === "slow") log.warn("board-auto: a job's text took too long to screen", { job: job.id });
+      if (text?.rule === "slow") {
+        const again = !!one("select 1 from board_auto_refusals where job = ? and agent_id = '' and rule = 'slow'", job.id);
+        log.warn("board-auto: a job's text took too long to screen", { job: job.id, skipped: again });
+        refuse(job.id, "", "slow", `${text.reason} ${again ? "It did on two passes in a row, so the job is skipped." : "It is read once more on the next pass."}`);
+        continue;
+      }
+      db.prepare("delete from board_auto_refusals where job = ? and agent_id = '' and rule = 'slow'").run(job.id);
       if (text) refuse(job.id, "", text.rule, text.reason);
       else candidates.push(job);
     }
     for (const job of candidates) {
       if (!taking()) return;
+      if (unreachable()) {
+        refuse(job.id, "", "model", "The desk cannot reach the model, so it takes no job until the model answers again.");
+        continue;
+      }
       const at = await witness.job(job.id).catch((error: unknown) => error as Error);
       if (at instanceof Error) {
         refuse(job.id, "", "chain", message(at));
@@ -781,6 +858,25 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     }
   }
 
+  /**
+   * While the model does not answer and no job waits to try it, one screen of a fixed brief every five minutes. Its spend
+   * counts toward the agents' daily cap, at its hold until it ends.
+   */
+  async function probe() {
+    if (!unreachable() || now() - reach().probed_at < PROBE_EVERY) return;
+    if (one("select 1 from board_auto_jobs where state = 'ticketed' and lost > 0 and screened = 0")) return;
+    const hold = screenReserve();
+    if (usage().modelNanos + Number(hold) > settings.totalModelNanos) return;
+    mark("probed_at");
+    const { lastInsertRowid } = db.prepare("insert into board_auto_spent (day, agent_id, model_nanos) values (?, '', ?)").run(dayOf(now()), Number(hold));
+    const result = await screenBrief({ brief: PROBE, api, budgetNanos: hold, busyFor: 0 }).catch((error: unknown) => error as Error);
+    if (result instanceof ReportRefused) db.prepare("delete from board_auto_spent where rowid = ?").run(lastInsertRowid);
+    else if (!(result instanceof Error)) db.prepare("update board_auto_spent set model_nanos = ? where rowid = ?").run(Number(result.costNanos), lastInsertRowid);
+    if (result instanceof ReportLost) mark("lost_at");
+    else if (!(result instanceof ReportRefused)) mark("answered_at");
+    log.info("board-auto: tried the model", { answered: !unreachable() });
+  }
+
   /** Jobs with a claim or appeal under way, so two operator requests never send one twice. */
   const stepping = new Set<number>();
   let lastScan = 0;
@@ -794,12 +890,14 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     if (t - lastPrune >= 3_600) {
       lastPrune = t;
       db.prepare("delete from board_auto_refusals where seen < ?").run(t - KEEP_REFUSALS);
+      db.prepare("delete from board_auto_spent where day < ?").run(dayOf(t - 86_400));
     }
     const work = all<{ job: number }>(`select job from board_auto_jobs where state in (${list(LIVE)}) order by job`).map((r) => drive(r.job));
     try {
       if (t - lastScan >= SCAN_EVERY) {
         lastScan = t;
         await track();
+        if (taking()) await probe();
         if (taking()) await scan(work);
         failing = null;
       }
@@ -843,8 +941,19 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       if (mine.modelNanos + reserve > settings.agentModelNanos) out.push({ kind: "board_cap", key: `board-cap:model:${id}`, detail: `Agent ${id} reached its daily model cap for board work. It takes no new board job until 00:00 UTC.`, since: t });
       if (mine.bondMicro + largestBond > settings.agentBondMicro) out.push({ kind: "board_cap", key: `board-cap:bond:${id}`, detail: `Agent ${id}'s outstanding board bonds reached agentBondMicro. It takes no new board job until a bond comes back.`, since: t });
     }
-    for (const slow of all<{ job: number; at: number }>("select job, at from board_auto_refusals where rule = 'slow' and agent_id = '' and at > ? order by job", t - 86_400)) {
-      out.push({ kind: "board_job", key: `board-slow:${slow.job}`, detail: `Board job ${slow.job} was skipped: its text took longer than a quarter of a second to screen. The text rules should never take that long, so report it with the job number.`, since: slow.at });
+    // One alert for the connection, however many jobs wait on it or were given back, while the model does not answer.
+    if (unreachable()) {
+      const { since } = reach();
+      const waiting = all<{ job: number }>("select job from board_auto_jobs where state = 'ticketed' and lost > 0 and screened = 0 order by job");
+      const back = all<{ job: number }>("select job from board_auto_refusals where rule = 'lost' and agent_id = '' and seen >= ? order by job", since);
+      const named = (jobs: { job: number }[]) => jobs.slice(0, 10).map((r) => r.job).join(", ") + (jobs.length > 10 ? ` and ${jobs.length - 10} more` : "");
+      out.push({
+        kind: "board_job", key: "board-model:lost", since,
+        detail: `The desk lost its connection to the model while screening board jobs, so it takes no new job until the model answers again. It tries every five minutes.${waiting.length ? ` Waiting to try again: ${named(waiting)}.` : ""}${back.length ? ` Given back, to be taken again: ${named(back)}.` : ""}`,
+      });
+    }
+    for (const slow of all<{ job: number; seen: number }>("select job, seen from board_auto_refusals where rule = 'slow' and agent_id = '' and seen > at and seen > ? order by job", t - 86_400)) {
+      out.push({ kind: "board_job", key: `board-slow:${slow.job}`, detail: `Board job ${slow.job} was skipped: its text took longer than a quarter of a second to screen on two passes. The text rules should never take that long, so report it with the job number.`, since: slow.seen });
     }
     for (const row of all<JobRow>(`select * from board_auto_jobs where state in ('held', 'bonding', 'accepted', 'delivering', 'delivered') order by job`)) {
       if (row.state === "held") out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) needs the operator: ${row.note}`, since: row.entered });

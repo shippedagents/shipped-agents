@@ -99,7 +99,7 @@ test("shredding never writes through a link that took a file's place after the c
   assert.equal(readFileSync(target, "utf8"), "keep me");
 });
 
-test("sealed keys open only under their own name and key, and retired keys stay readable", () => {
+test("sealed keys open only under their own name and key, retired keys stay readable, and destroyed ones are gone", () => {
   const dir = temp();
   const keys = keystore(dir, sealer(root(7)));
   const a = keys.create("agent-1");
@@ -119,6 +119,13 @@ test("sealed keys open only under their own name and key, and retired keys stay 
   assert.equal(keys.loadRetired("agent-1").address, a.address);
   assert.throws(() => keys.create("agent-1"), /already exists/);
   assert.deepEqual([keys.list(), keys.retired()], [["agent-3"], ["agent-1"]]);
+
+  keys.create("trade-1");
+  keys.destroy("trade-1");
+  assert.equal(existsSync(join(dir, "keys", "trade-1.sealed")), false, "a destroyed key's file is gone");
+  assert.throws(() => keys.loadOrCreate("trade-1"), /already exists/, "and its name is never used again");
+  assert.deepEqual([keys.list(), keys.retired()], [["agent-3"], ["agent-1"]]);
+  assert.throws(() => keys.destroy("trade-1"), /does not exist/);
 });
 
 /** Every file under `dir`, as the desk's backup lists them. */

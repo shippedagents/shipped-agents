@@ -2,8 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recoverTypedDataAddress, toHex, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { requestBudget } from "../src/trading/budget.ts";
-import { createHyperliquid, weightOf, type ApprovalRead, type Fetch } from "../src/trading/hyperliquid/venue.ts";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { OverBudget, requestBudget, storedLedger, type Lane } from "../src/trading/budget.ts";
+import { fixed } from "../src/trading/decimal.ts";
+import { createHyperliquid, saleValue, weightOf, type ApprovalRead, type Fetch } from "../src/trading/hyperliquid/venue.ts";
 import { pack } from "../src/trading/hyperliquid/msgpack.ts";
 import { actionHash, l1TypedData, signL1, splitSignature, wire, wireAction } from "../src/trading/hyperliquid/signing.ts";
 import { VenueError, type Action, type Market, type Venue } from "../src/trading/venue.ts";
@@ -14,7 +17,7 @@ const CL = (n: number) => `0x${n.toString(16).padStart(32, "0")}` as const;
 
 const START = Date.UTC(2026, 11, 17, 12, 0, 0);
 
-function setup({ fetch, outcomes, timeoutMs, budget, approvals }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[]; timeoutMs?: number; budget?: { perMinute: number; reserve: number; seatShare: number }; approvals?: ApprovalRead } = {}) {
+function setup({ fetch, outcomes, timeoutMs, budget, approvals }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[]; timeoutMs?: number; budget?: Omit<NonNullable<Parameters<typeof requestBudget>[0]>, "now">; approvals?: ApprovalRead } = {}) {
   let clock = START;
   const hl = hyperliquidStandIn({ now: () => clock, ...(outcomes ? { outcomes } : {}) });
   const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock, ...(timeoutMs ? { timeoutMs } : {}), ...(budget ? { budget: requestBudget({ ...budget, now: () => clock }) } : {}), ...(approvals ? { approvals } : {}) });
@@ -248,6 +251,17 @@ test("an order the agent's key signs rests or fills in the account that approved
   const lev = await venue.send(agent, { kind: "leverage", market: tsla, leverage: 3, cross: false }, nonce + 4);
   assert.deepEqual([lev.ok, hl.leverageOf(client.address, 110001)], [true, { value: 3, cross: false }]);
   assert.deepEqual(hl.exchanged().at(-1)!.body.action, { type: "updateLeverage", asset: 110001, isCross: false, leverage: 3 });
+
+  // An order whose id the desk never learned is cancelled by the client order id it was signed with.
+  await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(3) }] }, nonce + 5);
+  const byCloid = await venue.send(agent, { kind: "cancel", cancels: [{ market: btc, cloid: CL(3) }] }, nonce + 6);
+  assert.deepEqual([byCloid.ok, byCloid.statuses], [true, [{ state: "done" }]]);
+  assert.deepEqual(hl.exchanged().at(-1)!.body.action, { type: "cancelByCloid", cancels: [{ asset: 0, cloid: CL(3) }] });
+  assert.deepEqual(hl.resting(client.address), []);
+  const sent = hl.sent.length;
+  await assert.rejects(venue.send(agent, { kind: "cancel", cancels: [{ market: btc, cloid: CL(4) }, { market: btc, oid: 1 }] }, nonce + 7), (e: VenueError) => e.code === "bad_order", "one action cancels by order ids or by client order ids, not both");
+  await assert.rejects(venue.send(agent, { kind: "cancel", cancels: [{ market: btc, cloid: "0x1234" as `0x${string}` }] }, nonce + 8), (e: VenueError) => e.code === "bad_order");
+  assert.equal(hl.sent.length, sent);
 });
 
 test("the venue's refusals are read: an order it rejects, a batch rejected whole, and an action refused outright", async () => {
@@ -344,7 +358,7 @@ test("a testnet signature is no signature on mainnet: the phantom agent's source
   assert.notEqual(await recoverTypedDataAddress({ ...l1TypedData(hash, "mainnet"), signature }), agent.address);
 });
 
-test("the account counts what the mandate trades: its dexes, spot USDC, and its own spot and outcome holdings at no more than the best bid", async () => {
+test("the account counts what the mandate trades: its dexes, spot USDC, and its own spot and outcome holdings at what selling them into the book would fetch", async () => {
   const { hl, venue, client, agent } = await approved();
   hl.fundDex(client.address, "xyz", "1000");
   hl.setSpot(client.address, "USDC", "250");
@@ -367,6 +381,10 @@ test("the account counts what the mandate trades: its dexes, spot USDC, and its 
   hl.clientOrder(client.address, "PURR/USDC", true, "2000", "0.25");
   hl.clientOrder(client.address, "PURR/USDC", true, "1", "0.18215766");
   assert.equal((await venue.account(client.address, ["BTC", "xyz:TSLA", "PURR/USDC", "outcomes:BTC"])).value, "6550.70146");
+  // On a thin book, 1000 PURR fetch 300 at each of the two bids and nothing for the 400 the book cannot take.
+  hl.setLevelSize("PURR/USDC", "300");
+  assert.equal((await venue.account(client.address, ["BTC", "xyz:TSLA", "PURR/USDC", "outcomes:BTC"])).value, "6477.783694");
+  hl.setLevelSize("PURR/USDC", "100000");
   hl.clientOrder(privateKeyToAccount(generatePrivateKey()).address, "PURR/USDC", true, "2000", "0.19");
   assert.equal((await venue.account(client.address, ["BTC", "xyz:TSLA", "PURR/USDC", "outcomes:BTC"])).value, "6558.5438", "someone else's bid does");
   assert.equal(await venue.principal(agent.address), client.address);
@@ -471,13 +489,13 @@ test("a unified account read in testnet's own shapes is worth its spot USDC tota
 
 test("each request is weighed as Hyperliquid's docs list it, and a lane with no room left refuses before anything is sent", async () => {
   assert.deepEqual([weightOf("/info", { type: "allMids" }), weightOf("/info", { type: "l2Book" }), weightOf("/info", { type: "userRole" }), weightOf("/info", { type: "frontendOpenOrders" }), weightOf("/exchange", { action: { orders: [1, 2] } }), weightOf("/exchange", { action: { cancels: Array(80).fill(0) } })], [2, 2, 60, 20, 1, 3]);
-  const { venue, hl, client, tick } = setup({ budget: { perMinute: 120, reserve: 40, seatShare: 30 } });
+  const { venue, hl, client, tick } = setup({ budget: { perMinute: 120, stopReserve: 20, upkeepReserve: 20, seatShare: 30 } });
   await venue.catalog(); // 80, all the desk and the agents may use, as the desk's: no seat pays for the list of markets.
   const sent = hl.sent.length;
   await assert.rejects(venue.run("agent", "seat-a", () => venue.account(client.address, ["BTC"])), (e: VenueError) => e.code === "venue_busy" && /at their limit/.test(e.message));
   assert.equal(hl.sent.length, sent, "nothing was sent");
-  // Stop trading and wind-down run in the reserve, which is never refused.
-  assert.equal((await venue.run("safety", "seat-a", () => venue.account(client.address, ["BTC"]))).value, "0");
+  // A client's Stop runs in its reserve, the last 20 of the minute.
+  assert.equal(await venue.run("stop", "seat-a", () => venue.mode(client.address)), "default");
   tick(60_001);
   await venue.run("agent", "seat-a", () => venue.book({ name: "BTC" } as Market));
   await assert.rejects(venue.run("agent", "seat-a", () => venue.principal(client.address)), (e: VenueError) => e.code === "venue_busy" && /share/.test(e.message), "userRole's 60 is past one seat's 30");
@@ -523,5 +541,131 @@ test("whether an account approved the key reads userRole unless the cheaper extr
   for (const answer of [[{ agent: "0x" }], (agent: string) => [{ name: "desk", address: agent }]]) {
     const odd = setup({ approvals: "extraAgents", fetch: (inner) => async (url, init) => (JSON.parse(String(init.body)).type === "extraAgents" ? new Response(JSON.stringify(typeof answer === "function" ? answer(odd.agent.address) : answer), { headers: { "content-type": "application/json" } }) : inner(url, init)) });
     await assert.rejects(odd.venue.approved(odd.agent.address, odd.client.address), (e: VenueError) => e.code === "venue_unreadable", "an answer of another shape, or one without its expiry, approves nothing");
+  }
+});
+
+test("a holding is worth what selling it into the bids would fetch, the account's own bids taken out and what the book lacks counted at nothing", () => {
+  const bids = [{ price: "2", size: "1" }, { price: "1", size: "5" }];
+  assert.equal(saleValue(bids, [], fixed("3")), fixed("4"));
+  assert.equal(saleValue(bids, [{ price: "1", size: "2" }], fixed("5")), fixed("5"), "2 at the top, 3 of the 5 at 1 that are not the account's own, and 1 the book cannot take");
+  assert.equal(saleValue([], [], fixed("5")), 0n);
+});
+
+test("the venue's clock is read from exchangeStatus and kept for a minute", async () => {
+  const { hl, venue, tick } = setup();
+  hl.setSkew(4_000);
+  assert.equal(await venue.clock(), 4_000);
+  hl.setSkew(-3_000);
+  assert.equal(await venue.clock(), 4_000);
+  tick(60_001);
+  assert.equal(await venue.clock(), -3_000);
+  // A minute passes on Hyperliquid's clock, as a book read shows, while the desk's stands still: the reading is stale.
+  hl.setSkew(57_000);
+  await venue.book(await market(venue, "BTC"));
+  assert.equal(await venue.clock(), 57_000);
+  // The desk's clock steps back: the reading is stale too.
+  hl.setSkew(0);
+  tick(-30_000);
+  assert.equal(await venue.clock(), 0);
+});
+
+test("Stop keeps room no other lane may use, the upkeep a part no seat's work may, and each seat's agent and holder a share of their own", async () => {
+  let clock = START;
+  const budget = requestBudget({ now: () => clock });
+  const spend = (lane: Lane, seat: string | null, weight: number) => budget.run(lane, seat, async () => budget.take(weight));
+  const refused = (lane: Lane, seat: string | null, weight: number, why: RegExp) => assert.rejects(spend(lane, seat, weight), (e: Error) => e instanceof OverBudget && why.test(e.message), `${lane} ${weight}`);
+  await spend("agent", "seat-a", 500);
+  await refused("agent", "seat-a", 1, /at its share/);
+  await spend("holder", "seat-a", 150);
+  await refused("holder", "seat-a", 1, /reads of its trading records are at their share/);
+  await spend("agent", "seat-b", 250);
+  await refused("agent", "seat-c", 1, /less what it keeps for Stop trading and for cancelling orders/);
+  await refused("desk", null, 1, /less what it keeps/);
+  await spend("upkeep", null, 150);
+  await refused("upkeep", null, 1, /less what it keeps for Stop trading\./);
+  await refused("retry", "seat-a", 1, /less what it keeps for Stop trading\./);
+  await spend("stop", "seat-a", 150);
+  await refused("stop", "seat-b", 1, /at their limit for this minute\./);
+  assert.equal(budget.used(), 1_200, "Stop has the last 150 to itself, and never takes the desk past Hyperliquid's limit");
+  clock += 60_001;
+  await spend("retry", "seat-a", 1_050);
+  await refused("retry", "seat-b", 1, /less what it keeps for Stop trading\./);
+  await spend("stop", "seat-b", 150);
+  clock += 60_001;
+  await spend("agent", "seat-a", 500);
+});
+
+test("a 429 holds every lane for its Retry-After, or for a backoff that doubles, counts the minute as full, and a restart keeps both", async () => {
+  let clock = START;
+  const db = new DatabaseSync(":memory:");
+  const hl = hyperliquidStandIn({ now: () => clock });
+  const client = privateKeyToAccount(generatePrivateKey());
+  const open = () => {
+    const budget = requestBudget({ ledger: storedLedger(db, "testnet"), now: () => clock });
+    return { budget, venue: createHyperliquid({ network: "testnet", fetch: hl.fetch, url: hl.url, now: () => clock, budget }) };
+  };
+  const { budget, venue } = open();
+  hl.limit(1, "3");
+  await assert.rejects(venue.mode(client.address), (e: VenueError) => e.code === "venue_busy" && /answered 429/.test(e.message));
+  assert.deepEqual([budget.used(), budget.waitUntil()], [1_200, clock + 3_000]);
+  const sent = hl.sent.length;
+  await assert.rejects(venue.run("stop", "seat-a", () => venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /slow down/.test(e.message), "Stop waits as well");
+  assert.equal(hl.sent.length, sent, "nothing was sent while waiting");
+
+  const restarted = open();
+  assert.deepEqual([restarted.budget.used(), restarted.budget.waitUntil()], [1_200, clock + 3_000], "a restart keeps the count and the wait");
+  clock += 3_001;
+  await assert.rejects(restarted.venue.run("agent", "seat-a", () => restarted.venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /at their limit/.test(e.message), "the minute is still full");
+  await assert.rejects(restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), (e: VenueError) => e.code === "venue_busy" && /at their limit for this minute\./.test(e.message), "for Stop as well");
+
+  clock += 60_001;
+  assert.equal(await restarted.venue.run("stop", "seat-a", () => restarted.venue.mode(client.address)), "default");
+  hl.limit(1);
+  await assert.rejects(restarted.venue.mode(client.address), (e: VenueError) => e.code === "venue_busy");
+  assert.equal(restarted.budget.waitUntil(), clock + 2_000, "without a Retry-After, 2 seconds");
+  // A 429 in a row waits twice as long, and an answer in between starts again from 2 seconds.
+  restarted.budget.limited(null);
+  assert.equal(restarted.budget.waitUntil(), clock + 4_000);
+  clock += 4_001;
+  restarted.budget.answered();
+  restarted.budget.limited(null);
+  assert.equal(restarted.budget.waitUntil(), clock + 2_000);
+});
+
+test("holders' reads of trading records are held to a share for each wallet, however many seats it holds, and to one cap for every wallet together", async () => {
+  const budget = requestBudget({ now: () => START });
+  const spend = (wallet: string, weight: number) => budget.run("holder", wallet, async () => budget.take(weight));
+  await spend("0xa", 150);
+  await assert.rejects(spend("0xa", 1), (e: Error) => e instanceof OverBudget && /at their share/.test(e.message));
+  await spend("0xb", 150);
+  await assert.rejects(spend("0xc", 1), (e: Error) => e instanceof OverBudget && /every holder/.test(e.message), "two wallets at their share leave no room for a third");
+  await budget.run("agent", "seat-a", async () => budget.take(500));
+});
+
+test("on Hyperliquid's testnet, a unified account with isolated and cross positions on the main exchange and on xyz is worth its spot USDC total, as Hyperliquid's portfolio shows", async () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/hyperliquid-unified-testnet.json", import.meta.url), "utf8")) as {
+    accounts: { markets: string[]; hyperliquidValue: string; positions: { coin: string; margin: string; unrealizedPnl: string }[]; responses: { spotClearinghouseState: unknown; clearinghouseState: Record<string, unknown>; frontendOpenOrders: Record<string, unknown> } }[];
+  };
+  const margins = new Set(fixture.accounts.flatMap((a) => a.positions.map((p) => `${p.coin.includes(":") ? "xyz" : "main"} ${p.margin}`)));
+  assert.deepEqual([...margins].sort(), ["main cross", "main isolated", "xyz cross", "xyz isolated"], "every kind of position the claim covers");
+  // Open profit and loss that the spot total already holds: adding it again would miss Hyperliquid's value.
+  assert.ok(Math.abs(fixture.accounts[0]!.positions.reduce((sum, p) => sum + Number(p.unrealizedPnl), 0)) > 10);
+  for (const [i, account] of fixture.accounts.entries()) {
+    const user = `0x${(i + 1).toString(16).padStart(40, "0")}` as const;
+    const { venue } = setup({
+      fetch: (inner) => async (url, init) => {
+        const body = JSON.parse(String(init.body)) as { type: string; user?: string; dex?: string };
+        const answer = (value: unknown) => new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+        if (body.user?.toLowerCase() !== user) return inner(url, init);
+        if (body.type === "userAbstraction") return answer("unifiedAccount");
+        if (body.type === "spotClearinghouseState") return answer(account.responses.spotClearinghouseState);
+        if (body.type === "clearinghouseState") return answer(account.responses.clearinghouseState[body.dex ?? ""]);
+        if (body.type === "frontendOpenOrders") return answer(account.responses.frontendOpenOrders[body.dex ?? ""]);
+        return inner(url, init);
+      },
+    });
+    const read = await venue.account(user, account.markets);
+    assert.equal(read.value, account.hyperliquidValue, `account ${i + 1}`);
+    assert.deepEqual(read.positions.map((p) => p.market).sort(), [...account.markets].sort());
   }
 });

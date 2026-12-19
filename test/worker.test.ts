@@ -799,6 +799,31 @@ test("a concede held up by the agent's stuck transaction names it, replaces it a
   }
 });
 
+test("a concede held up by the agent's pinned buy waits for it and never raises the buy's fixed gas price", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const agent = agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => ({ id, tx: { hash: `0x${"c5".repeat(32)}` } }) });
+  const buyTx: Hash = `0x${"6b".repeat(32)}`;
+  unmined.set(buyTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 350_000n, maxFeePerGas: 25_000_000n, maxPriorityFeePerGas: 0n });
+  const rows = [{ chain_id: 4663, tx: buyTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "holding", task_id: null, agent_id: "1", state: "sent", at: now - 3_600 }];
+  const gas = { settled: () => {}, versions: () => rows } as never;
+  const id = taskIn(w, "1", { product: "job", jobId: "54", deadline: now + 86_400, bond: 1_000_000n });
+  pendingTxs = 1;
+  broadcast.length = 0;
+  try {
+    const { worker } = workerIn(w, ending, { gas, clock: () => now });
+    for (let i = 0; i < 3; i++) {
+      due_(w, id);
+      await worker.tick();
+    }
+    assert.equal(broadcast.length, 0, "a pinned buy is never replaced");
+    assert.match(worker.jobAlerts().find((a) => a.kind === "concede_failing")!.detail, /It is a pinned buy, whose gas price the desk never raises/);
+  } finally {
+    pendingTxs = 0;
+    unmined.clear();
+  }
+});
+
 test("the client is told the amount a concede credited, and nothing moved when the job held nothing", () => {
   assert.equal(conceded(11_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 11 USDG to your wallet there, your 10 USDG payment and the agent's 1 USDG bond; withdraw it from there.");
   assert.equal(conceded(10_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 10 USDG to your wallet there, your whole payment; withdraw it from there.");

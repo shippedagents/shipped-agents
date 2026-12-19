@@ -129,9 +129,8 @@ const CLOID = /^0x[0-9a-f]{32}$/;
 
 function orderWire(o: OrderIntent) {
   if (!TIFS.includes(o.tif)) throw new VenueError("bad_order", `${JSON.stringify(o.tif)} is not a time in force: use Gtc, Ioc or Alo.`);
-  if (o.cloid !== undefined && (typeof o.cloid !== "string" || !CLOID.test(o.cloid))) throw new VenueError("bad_order", `${JSON.stringify(o.cloid)} is not a client order id: 0x and 32 lowercase hex characters.`);
   // The client order id goes last, as the SDK adds it.
-  return { a: asset(o.market), b: flag(o.buy, "buy"), p: wire(o.price), s: wire(o.size), r: flag(o.reduceOnly, "reduceOnly"), t: { limit: { tif: o.tif } }, ...(o.cloid ? { c: o.cloid } : {}) };
+  return { a: asset(o.market), b: flag(o.buy, "buy"), p: wire(o.price), s: wire(o.size), r: flag(o.reduceOnly, "reduceOnly"), t: { limit: { tif: o.tif } }, ...(o.cloid !== undefined ? { c: cloidOf(o.cloid) } : {}) };
 }
 
 function refuse(action: never): never {
@@ -139,25 +138,36 @@ function refuse(action: never): never {
   throw new VenueError("action_not_allowed", `${JSON.stringify(kind ?? null)} is not an action the desk signs: it signs orders, cancels and margin settings only.`);
 }
 
+function cloidOf(value: unknown): `0x${string}` {
+  if (typeof value !== "string" || !CLOID.test(value)) throw new VenueError("bad_order", `${JSON.stringify(value)} is not a client order id: 0x and 32 lowercase hex characters.`);
+  return value as `0x${string}`;
+}
+
 /**
- * The wire form of the only actions the desk signs, keys in the SDK's order: "order" with grouping "na", "cancel" and
- * "updateLeverage". Each is built field by field from the intent, so nothing else an action object carries (a builder,
- * a vault) can reach a signature; an order's client order id is checked to be one before it is.
+ * The wire form of the only actions the desk signs, keys in the SDK's order: "order" with grouping "na", "cancel" by
+ * order id, "cancelByCloid" by client order id, and "updateLeverage". Each is built field by field from the intent, so
+ * nothing else an action object carries (a builder, a vault) can reach a signature; a client order id is checked to be
+ * one before it is.
  */
 export function wireAction(action: Action): Packable {
   switch (action?.kind) {
     case "order":
       if (!Array.isArray(action.orders) || action.orders.length === 0) throw new VenueError("bad_order", "An order action carries at least one order.");
       return { type: "order", orders: action.orders.map(orderWire), grouping: "na" };
-    case "cancel":
+    case "cancel": {
       if (!Array.isArray(action.cancels) || action.cancels.length === 0) throw new VenueError("bad_order", "A cancel action carries at least one order to cancel.");
+      const byCloid = action.cancels.map((c) => c !== null && typeof c === "object" && "cloid" in c);
+      if (byCloid.some((b) => b !== byCloid[0])) throw new VenueError("bad_order", "A cancel action names every order by its id, or every order by its client order id.");
+      if (byCloid[0]) return { type: "cancelByCloid", cancels: action.cancels.map((c) => ({ asset: asset(c.market), cloid: cloidOf((c as { cloid: unknown }).cloid) })) };
       return {
         type: "cancel",
         cancels: action.cancels.map((c) => {
-          if (!Number.isSafeInteger(c.oid) || c.oid < 0) throw new VenueError("bad_order", `${JSON.stringify(c.oid)} is not an order id.`);
-          return { a: asset(c.market), o: c.oid };
+          const oid = (c as { oid: unknown }).oid;
+          if (!Number.isSafeInteger(oid) || (oid as number) < 0) throw new VenueError("bad_order", `${JSON.stringify(oid)} is not an order id.`);
+          return { a: asset(c.market), o: oid as number };
         }),
       };
+    }
     case "leverage":
       if (!Number.isSafeInteger(action.leverage) || action.leverage < 1) throw new VenueError("bad_order", `Leverage is a whole number from 1, and ${JSON.stringify(action.leverage)} is not.`);
       return { type: "updateLeverage", asset: asset(action.market), isCross: flag(action.cross, "cross"), leverage: action.leverage };

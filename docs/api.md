@@ -124,8 +124,8 @@ With `product` "seat":
 | `trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `trading.maxLossDay` | string | yes | The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more. |
 | `trading.maxLossMonth` | string | yes | The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more. |
-| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
-| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
+| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted. |
+| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `figure.version` | integer | yes |  |
@@ -299,7 +299,7 @@ Use **wallet**.
 
 Answers:
 
-- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `model`.
+- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `signs`, `model`.
 - `400` The read proof is malformed.
 - `401` Sign the read request for the task.
 - `403` Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it.
@@ -402,8 +402,8 @@ Body:
 | `request.trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `request.trading.maxLossDay` | string | yes | The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more. |
 | `request.trading.maxLossMonth` | string | yes | The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more. |
-| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
-| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
+| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted. |
+| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders. |
 | `request.figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `request.figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `request.figure.version` | integer | yes |  |
@@ -2464,7 +2464,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The desk has a dedicated board worker.
+- `409` The desk has a dedicated board worker, or the agent is pinned to a holding (holding).
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -2519,7 +2519,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The agent has work in flight (busy), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.
+- `409` The agent has work in flight (busy), is pinned to a holding (holding), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -2556,6 +2556,115 @@ Answers:
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The transfer was not confirmed. Read the balance before trying again.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/holdings`
+
+Each agent SA_PINNED_HOLDINGS names, and any that held a pinned token on this desk: the token, its state (pinned, buying, held or done), what it bought and in which transaction, what its wallet holds now, until when it holds it, and every buy it sent.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The holdings. Fields: `holdings`.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No holding is pinned on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/holdings/{id}/buy`
+
+The agent's one pinned buy. Without amount it reads the pinned pool on two chain readers that agree at one block and shows the buy for input ETH, or sized to the least ETH whose take after slippage reaches the holding's floor: the quote, the least take, the gas, what the wallet still needs, and what every pinned buy of the desk has spent against its cap. With amount, it buys once with exactly that ETH, journalled before it is signed, only if the fresh quote reaches the floor within every cap. A buy that landed, or one that may still land, answers instead; nothing is sent twice or topped up.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `amount` | string | no | Buy now with exactly this much ETH. |
+| `input` | string | no | Show the buy for this much ETH, without sending. |
+
+Answers:
+
+- `200` The plan, or the holding once bought.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No agent has that id, or it has no pinned holding.
+- `409` The plan changed, the wallet is not ready, the readers disagree or a buy may still land.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `502` The buy was not sent, reverted or has no receipt yet. Run it again to read where it stands.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/holdings/{id}/done`
+
+Mark a holding done once its time has passed on the desk's clock and the chain's, or a pin that never bought. Nothing is sold or moved: the agent's wallet can be rotated and the agent retired again.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3 to 300 characters. |
+
+Answers:
+
+- `200` The holding.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` The agent has no pinned holding.
+- `409` The holding's time has not passed, a buy has no outcome yet, or it is done already.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/signed`
+
+The digests of the pinned messages agents signed, with the task and UTC week of each. Never a signature.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `agent` | query | string | no |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` What was signed. Fields: `signed`.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No message is pinned on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
 ### `POST /v1/ops/backup`

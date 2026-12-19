@@ -13,6 +13,7 @@ import { opsRoutes } from "../src/operator.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID, SendError } from "../src/chain.ts";
 import { PRICED_MODELS } from "../src/prices.ts";
+import { SCREEN_MODEL } from "../src/board/write.ts";
 import { sealer } from "../src/seal.ts";
 
 const digest = (v: string) => keccak256(Buffer.from(v));
@@ -37,7 +38,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     ...over,
   };
   const state = {
-    now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[], loginGate: null as Promise<void> | null,
+    now: 1_800_000_000, paused: null as object | null, decline: false, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[], loginGate: null as Promise<void> | null,
     /** Receipts by hash; a hash missing here has none yet. */
     receipts: new Map<Hash, "success" | "reverted">(),
     /** Sends of this kind reach no block until mine() runs, and the send itself fails as a dropped connection would. */
@@ -155,11 +156,16 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
       };
     },
   });
-  const api = { stream: () => ({ finalMessage: async () => {
+  const api = { stream: (p: { messages: { content: string }[] }) => ({ finalMessage: async () => {
     const refusal = state.refusals.shift();
     if (refusal) throw new Anthropic.APIError(refusal, { type: "error", error: { type: "overloaded_error", message: "busy" } }, "busy", new Headers());
+    const usage = { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    if ("job" in JSON.parse(p.messages[0]!.content)) {
+      return { model: SCREEN_MODEL, usage, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ asks: "report", reason: "", allowed: true }) }] };
+    }
+    if (state.decline) return { model, usage, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "unsupported", text: "", evidence: "" }) }] };
     return {
-      model, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      model, usage,
       stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
     };
   } }) };
@@ -284,6 +290,20 @@ test("a pool agent takes its next job once the last one is paid, and a draft nev
   await assert.rejects(board.run({ action: "draft", job: 4, paramsHash, source, agentId: "9" }), /one-report reservation/, "job 3 is still open to it");
   Object.assign(rowOf(3), { status: 1, worker: "0x" + "77".repeat(20) });
   await board.run({ action: "draft", job: 4, paramsHash, source, agentId: "9" });
+});
+
+test("a pool agent whose writer declines a job takes another at once, with the declined one on its record", async (t) => {
+  const { open, state } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  state.decline = true;
+  await assert.rejects(board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }), /the agent is free for another/);
+  state.decline = false;
+  const next = await board.run({ action: "draft", job: 2, paramsHash, source, agentId: "8" }) as { statement: { job: number } };
+  assert.equal(next.statement.job, 2);
+  const status = await board.run({ action: "status", agentId: "8" }) as { done: { job: number; reportHash: null; declined: string }[]; reservation: { job: number } };
+  assert.deepEqual(status.done.map((d) => [d.job, d.reportHash, d.declined]), [[1, null, digest(source)]]);
+  assert.equal(status.reservation.job, 2);
 });
 
 test("a report refused for load is waited out, and one refused to the end leaves the job unclaimed and nothing charged", async (t) => {

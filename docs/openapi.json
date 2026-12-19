@@ -569,6 +569,11 @@
                             "partMin"
                           ],
                           "additionalProperties": false
+                        },
+                        "invited": {
+                          "description": "A wallet on the invite list may hire a private job of one part below min. Absent when every job hire meets min.",
+                          "type": "boolean",
+                          "const": true
                         }
                       },
                       "required": [
@@ -1422,13 +1427,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                           }
                         },
                         "required": [
@@ -2614,6 +2619,36 @@
                                 "maxLossMonth",
                                 "maxOrdersHour",
                                 "ends"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "signs": {
+                              "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
+                              "type": "object",
+                              "properties": {
+                                "signer": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                                },
+                                "domain": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{64}$"
+                                },
+                                "perWeek": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 7
+                                }
+                              },
+                              "required": [
+                                "signer",
+                                "domain",
+                                "type",
+                                "perWeek"
                               ],
                               "additionalProperties": false
                             },
@@ -4881,6 +4916,36 @@
                                   ],
                                   "additionalProperties": false
                                 },
+                                "signs": {
+                                  "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
+                                  "type": "object",
+                                  "properties": {
+                                    "signer": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    "domain": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                                    },
+                                    "type": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                                    },
+                                    "perWeek": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 7
+                                    }
+                                  },
+                                  "required": [
+                                    "signer",
+                                    "domain",
+                                    "type",
+                                    "perWeek"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "model": {
                                   "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
                                   "type": "object",
@@ -6824,6 +6889,36 @@
                         "maxLossMonth",
                         "maxOrdersHour",
                         "ends"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "signs": {
+                      "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
+                      "type": "object",
+                      "properties": {
+                        "signer": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                        },
+                        "domain": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
+                        },
+                        "type": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{64}$"
+                        },
+                        "perWeek": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 7
+                        }
+                      },
+                      "required": [
+                        "signer",
+                        "domain",
+                        "type",
+                        "perWeek"
                       ],
                       "additionalProperties": false
                     },
@@ -9567,13 +9662,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                           }
                         },
                         "required": [
@@ -10782,6 +10877,36 @@
                                       "maxLossMonth",
                                       "maxOrdersHour",
                                       "ends"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "signs": {
+                                    "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
+                                    "type": "object",
+                                    "properties": {
+                                      "signer": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                                      },
+                                      "domain": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "pattern": "^0x[0-9a-fA-F]{64}$"
+                                      },
+                                      "perWeek": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 7
+                                      }
+                                    },
+                                    "required": [
+                                      "signer",
+                                      "domain",
+                                      "type",
+                                      "perWeek"
                                     ],
                                     "additionalProperties": false
                                   },
@@ -20107,11 +20232,40 @@
                                         "client",
                                         "desk"
                                       ]
+                                    },
+                                    "flatAt": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                    },
+                                    "runs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                    },
+                                    "error": {
+                                      "description": "What the last run left open, or why it failed.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     }
                                   },
                                   "required": [
                                     "at",
-                                    "by"
+                                    "by",
+                                    "flatAt",
+                                    "runs",
+                                    "error"
                                   ],
                                   "additionalProperties": false
                                 },
@@ -20119,7 +20273,7 @@
                                   "type": "null"
                                 }
                               ],
-                              "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                              "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                             },
                             "actions": {
                               "type": "array",
@@ -20138,7 +20292,7 @@
                                       "client",
                                       "desk"
                                     ],
-                                    "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                    "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                                   },
                                   "kind": {
                                     "type": "string",
@@ -20424,7 +20578,7 @@
                                       "description": "Whether the agent's key is still approved for the account on the venue."
                                     },
                                     "value": {
-                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                       "type": [
                                         "string",
                                         "null"
@@ -22213,11 +22367,40 @@
                                 "client",
                                 "desk"
                               ]
+                            },
+                            "flatAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                            },
+                            "runs": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                            },
+                            "error": {
+                              "description": "What the last run left open, or why it failed.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
                             "at",
-                            "by"
+                            "by",
+                            "flatAt",
+                            "runs",
+                            "error"
                           ],
                           "additionalProperties": false
                         },
@@ -22225,7 +22408,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                      "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                     },
                     "actions": {
                       "type": "array",
@@ -22244,7 +22427,7 @@
                               "client",
                               "desk"
                             ],
-                            "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                            "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                           },
                           "kind": {
                             "type": "string",
@@ -22530,7 +22713,7 @@
                               "description": "Whether the agent's key is still approved for the account on the venue."
                             },
                             "value": {
-                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                               "type": [
                                 "string",
                                 "null"
@@ -23091,6 +23274,15 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "order",
+                              "unanswered",
+                              "position"
+                            ],
+                            "description": "order: one of the agent's orders still resting; unanswered: an order of the agent's whose answer was lost and that may still land until its action expires, about a minute after it was signed; position: a position in the mandate's markets."
+                          },
                           "market": {
                             "type": "string"
                           },
@@ -23105,7 +23297,14 @@
                                 "type": "null"
                               }
                             ],
-                            "description": "An order of the agent's still resting, or null for a position."
+                            "description": "The resting order's id; null for the others."
+                          },
+                          "cloid": {
+                            "description": "The client order id an order of the agent's was placed with.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "size": {
                             "type": [
@@ -23121,12 +23320,14 @@
                           },
                           "small": {
                             "type": "boolean",
-                            "description": "Worth under $10, which Hyperliquid takes no order for."
+                            "description": "Worth under $10 at the market's price, which Hyperliquid takes no order for."
                           }
                         },
                         "required": [
+                          "kind",
                           "market",
                           "oid",
+                          "cloid",
                           "size",
                           "value",
                           "small"
@@ -23136,7 +23337,7 @@
                       "description": "What that read showed still open."
                     },
                     "error": {
-                      "description": "Why it is not flat, when it is not.",
+                      "description": "Why it is not flat, when it is not. The desk runs the stop again until it is, unless the seat's key is no longer approved.",
                       "type": [
                         "string",
                         "null"
@@ -23303,11 +23504,40 @@
                                     "client",
                                     "desk"
                                   ]
+                                },
+                                "flatAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                },
+                                "runs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                },
+                                "error": {
+                                  "description": "What the last run left open, or why it failed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
                                 "at",
-                                "by"
+                                "by",
+                                "flatAt",
+                                "runs",
+                                "error"
                               ],
                               "additionalProperties": false
                             },
@@ -23315,7 +23545,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                          "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                         },
                         "actions": {
                           "type": "array",
@@ -23334,7 +23564,7 @@
                                   "client",
                                   "desk"
                                 ],
-                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                               },
                               "kind": {
                                 "type": "string",
@@ -23620,7 +23850,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -24285,11 +24515,40 @@
                                     "client",
                                     "desk"
                                   ]
+                                },
+                                "flatAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                },
+                                "runs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                },
+                                "error": {
+                                  "description": "What the last run left open, or why it failed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
                                 "at",
-                                "by"
+                                "by",
+                                "flatAt",
+                                "runs",
+                                "error"
                               ],
                               "additionalProperties": false
                             },
@@ -24297,7 +24556,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                          "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                         },
                         "actions": {
                           "type": "array",
@@ -24316,7 +24575,7 @@
                                   "client",
                                   "desk"
                                 ],
-                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                               },
                               "kind": {
                                 "type": "string",
@@ -24602,7 +24861,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -32022,7 +32281,7 @@
             }
           },
           "409": {
-            "description": "The desk has a dedicated board worker.",
+            "description": "The desk has a dedicated board worker, or the agent is pinned to a holding (holding).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32319,7 +32578,7 @@
             }
           },
           "409": {
-            "description": "The agent has work in flight (busy), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.",
+            "description": "The agent has work in flight (busy), is pinned to a holding (holding), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved.",
             "content": {
               "application/json": {
                 "schema": {
@@ -32530,6 +32789,607 @@
           },
           "502": {
             "description": "The transfer was not confirmed. Read the balance before trying again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/holdings": {
+      "get": {
+        "summary": "Each agent SA_PINNED_HOLDINGS names, and any that held a pinned token on this desk: the token, its state (pinned, buying, held or done), what it bought and in which transaction, what its wallet holds now, until when it holds it, and every buy it sent.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The holdings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "holdings": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": {},
+                        "description": "Operator view. Shapes may grow; fields are not removed."
+                      }
+                    }
+                  },
+                  "required": [
+                    "holdings"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No holding is pinned on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/holdings/{id}/buy": {
+      "post": {
+        "summary": "The agent's one pinned buy. Without amount it reads the pinned pool on two chain readers that agree at one block and shows the buy for input ETH, or sized to the least ETH whose take after slippage reaches the holding's floor: the quote, the least take, the gas, what the wallet still needs, and what every pinned buy of the desk has spent against its cap. With amount, it buys once with exactly that ETH, journalled before it is signed, only if the fresh quote reaches the floor within every cap. A buy that landed, or one that may still land, answers instead; nothing is sent twice or topped up.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "amount": {
+                    "description": "Buy now with exactly this much ETH.",
+                    "type": "string",
+                    "pattern": "^\\d{1,4}(\\.\\d{1,18})?$"
+                  },
+                  "input": {
+                    "description": "Show the buy for this much ETH, without sending.",
+                    "type": "string",
+                    "pattern": "^\\d{1,4}(\\.\\d{1,18})?$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The plan, or the holding once bought.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No agent has that id, or it has no pinned holding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plan changed, the wallet is not ready, the readers disagree or a buy may still land.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The buy was not sent, reverted or has no receipt yet. Run it again to read where it stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/holdings/{id}/done": {
+      "post": {
+        "summary": "Mark a holding done once its time has passed on the desk's clock and the chain's, or a pin that never bought. Nothing is sold or moved: the agent's wallet can be rotated and the agent retired again.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 300
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The holding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The agent has no pinned holding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The holding's time has not passed, a buy has no outcome yet, or it is done already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/signed": {
+      "get": {
+        "summary": "The digests of the pinned messages agents signed, with the task and UTC week of each. Never a signature.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What was signed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "signed": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": {},
+                        "description": "Operator view. Shapes may grow; fields are not removed."
+                      }
+                    }
+                  },
+                  "required": [
+                    "signed"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No message is pinned on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
             "content": {
               "application/json": {
                 "schema": {
@@ -39509,6 +40369,36 @@
                     ],
                     "additionalProperties": false
                   },
+                  "signs": {
+                    "description": "The one EIP-712 message the agent's wallet signs for the client here, and its weekly limit.",
+                    "type": "object",
+                    "properties": {
+                      "signer": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      },
+                      "domain": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{64}$"
+                      },
+                      "type": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{64}$"
+                      },
+                      "perWeek": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 7
+                      }
+                    },
+                    "required": [
+                      "signer",
+                      "domain",
+                      "type",
+                      "perWeek"
+                    ],
+                    "additionalProperties": false
+                  },
                   "model": {
                     "description": "The hire runs on the client's own Anthropic API key, with the model named: Anthropic bills its model use to the client, and the desk charges nothing for it. A seat's model cap still holds as a limit. The key itself is never in the terms. Absent when the hire runs on the desk's key.",
                     "type": "object",
@@ -40160,13 +41050,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 600,
-                    "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                    "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                   },
                   "ends": {
                     "type": "integer",
                     "minimum": -9007199254740991,
                     "maximum": 9007199254740991,
-                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                   }
                 },
                 "required": [
@@ -41382,11 +42272,40 @@
                               "client",
                               "desk"
                             ]
+                          },
+                          "flatAt": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                          },
+                          "runs": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                            "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                          },
+                          "error": {
+                            "description": "What the last run left open, or why it failed.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
                           "at",
-                          "by"
+                          "by",
+                          "flatAt",
+                          "runs",
+                          "error"
                         ],
                         "additionalProperties": false
                       },
@@ -41394,7 +42313,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                    "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                   },
                   "actions": {
                     "type": "array",
@@ -41413,7 +42332,7 @@
                             "client",
                             "desk"
                           ],
-                          "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                          "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                         },
                         "kind": {
                           "type": "string",
@@ -41699,7 +42618,7 @@
                             "description": "Whether the agent's key is still approved for the account on the venue."
                           },
                           "value": {
-                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                             "type": [
                               "string",
                               "null"

@@ -35,12 +35,18 @@ import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
 import type { Invites } from "./invites.ts";
 import type { Pause } from "./pause.ts";
+import type { HoldingView, PinnedHoldings } from "./pinned/holdings.ts";
+import { hasJournal, signedJournal } from "./pinned/signing.ts";
 import { refundsOpen } from "./refunds.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { LIVE, TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
 export const sweepBody = z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "Give the amount the dry run printed, in USDG.").optional() });
+const eth = z.string().regex(/^\d{1,4}(\.\d{1,18})?$/, "Give an amount of ETH, such as 0.05.");
+export const holdingBuyBody = z
+  .strictObject({ amount: eth.optional().describe("Buy now with exactly this much ETH."), input: eth.optional().describe("Show the buy for this much ETH, without sending.") })
+  .refine((b) => b.amount === undefined || b.input === undefined, "Give amount to buy or input to look, not both.");
 export const reasonBody = z.strictObject({ reason: z.string().trim().min(3, "Give a reason of 3 to 300 characters.").max(300, "Give a reason of 3 to 300 characters.") });
 export const taskQuery = z.strictObject({
   state: z.enum(TASK_STATES).optional(),
@@ -101,6 +107,8 @@ export interface OpsDeps {
   featured?: Pick<Featured, "state" | "set" | "clear"> | null;
   /** The desk's own Anthropic API keys (src/deskkey.ts): which one its model calls go out on. */
   modelKeys?: Pick<DeskKeys, "view" | "retry" | "out"> | null;
+  /** Tokens named agents buy once and hold (src/pinned/holdings.ts). */
+  pinned?: Pick<PinnedHoldings, "on" | "holds" | "list" | "view" | "attempts" | "buy" | "done" | "alerts">;
   log: Logger;
 }
 
@@ -122,7 +130,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -198,6 +206,8 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   for (const path of ["/agents/:id/retire", "/agents/:id/rotate"]) {
     app.post(path, async (c, next) => {
       if (boardAuto?.holds(c.req.param("id") ?? "")) throw new DeskError(409, "board_hold", "This agent has board work that is not settled. Close or finish it first.");
+      const held = pinned?.holds(c.req.param("id") ?? "");
+      if (held) throw new DeskError(409, "holding", held);
       await next();
     });
   }
@@ -283,6 +293,7 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
       const code = (error as { code?: string }).code;
       if (code === "busy") throw new DeskError(409, "busy", (error as Error).message);
       if (code === "needs_gas") throw new DeskError(409, "needs_gas", (error as Error).message);
+      if (code === "holding") throw new DeskError(409, "holding", (error as Error).message);
       throw new DeskError(502, "rotation_incomplete", `The rotation stopped: ${(error as Error).message.slice(0, 300)} Run it again: it carries on from the step it reached.`);
     }
   });
@@ -332,6 +343,32 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     } finally {
       sweeping.delete(id);
     }
+  });
+
+  // Pinned holdings: the operator's buy, what each agent holds and until when, and marking a holding done.
+  const holding = () => {
+    if (!pinned?.on()) throw new DeskError(404, "unavailable", "No holding is pinned on this desk: SA_PINNED_HOLDINGS is unset.");
+    return pinned;
+  };
+  app.get("/holdings", async (c) => {
+    const p = holding();
+    await p.alerts();
+    return c.json({ holdings: p.list().map((h) => ({ ...h, attempts: p.attempts(h.agentId) })) });
+  });
+  app.post("/holdings/:id/buy", async (c) => {
+    const { amount, input } = bodyOf(holdingBuyBody, await body(c));
+    const id = c.req.param("id");
+    if (!/^\d+$/.test(id)) throw new DeskError(404, "not_found", "No agent has that id.");
+    return c.json(await holding().buy(pool.get(id), id, { send: amount, input }));
+  });
+  app.post("/holdings/:id/done", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json({ holding: await holding().done(c.req.param("id"), reason) });
+  });
+  app.get("/signed", (c) => {
+    const { agent } = parse(z.strictObject({ agent: z.string().regex(/^\d+$/).optional() }), c.req.query());
+    if (!config.pinnedSigning.length && !hasJournal(store.db)) throw new DeskError(404, "unavailable", "No message is pinned on this desk: SA_PINNED_SIGNING is unset.");
+    return c.json({ signed: signedJournal(store.db).list(agent).map((r) => ({ agentId: r.agent_id, taskId: r.task_id, digest: r.digest, week: r.week, primaryType: r.primary_type, at: r.at })) });
   });
 
   app.post("/backup", async (c) => {
@@ -432,7 +469,7 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   app.get("/status", (c) => {
     const state = paused().state();
     const open = alerts?.list();
-    return c.json({ paused: state, takesNewWork: state === null, inviteOnly: config.inviteOnly === true, invited: invites?.count() ?? 0, modelKey: modelKeys?.view() ?? null, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+    return c.json({ paused: state, takesNewWork: state === null, inviteOnly: config.inviteOnly === true, invited: invites?.count() ?? 0, modelKey: modelKeys?.view() ?? null, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null, ...(pinned?.on() ? { holdings: pinned.list() } : {}) });
   });
 
   // The desk's own model keys: which one its calls go out on, and a try of one now, at the operator's word.
@@ -603,6 +640,18 @@ Commands:
                                What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
                                go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
   funding [--batch <file>]
+  holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
+                               now, and until when it holds it, with every buy it sent.
+  holding buy <agentId> [--in <eth> | --send <eth>]
+                               What the agent's one pinned buy would spend and take now, read from the pinned pool on
+                               two chain readers: sized to the least ETH that takes the wallet to its floor, or for
+                               --in ETH. With --send it buys once with exactly that ETH, if the fresh quote still
+                               reaches the floor within every cap. A buy that landed or may still land is read again,
+                               never sent twice.
+  holding done <agentId> <reason>
+                               Mark a holding done once its time has passed. Nothing is sold or moved; the agent's
+                               wallet can be rotated and the agent retired again.
+  signed [--agent <agentId>]   The digests of the pinned messages agents signed, by week and task. Never a signature.
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
            [--prices ETH=3150.25,USDG=1] [--limit n] [--csv <file> | --json <file>]
@@ -719,6 +768,15 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
     sweep: () => (args.length === 1 && rest.length === (flags.has("send") ? 3 : 1) ? ["POST", `/v1/ops/agents/${args[0]}/sweep`, flags.has("send") ? { amount: flags.get("send") } : {}] : null),
     funding: () => ["GET", flags.has("batch") ? "/v1/ops/funding/batch" : "/v1/ops/funding"],
+    holdings: () => (args.length === 0 ? ["GET", "/v1/ops/holdings"] : null),
+    holding: () => {
+      const [action, agentId] = args;
+      if (!agentId || !/^\d+$/.test(agentId)) return null;
+      if (action === "buy") return args.length === 2 && !(flags.has("send") && flags.has("in")) && rest.length === (flags.has("send") || flags.has("in") ? 4 : 2) ? ["POST", `/v1/ops/holdings/${agentId}/buy`, flags.has("send") ? { amount: flags.get("send") } : flags.has("in") ? { input: flags.get("in") } : {}] : null;
+      if (action === "done") return args.length > 2 ? ["POST", `/v1/ops/holdings/${agentId}/done`, { reason: args.slice(2).join(" ") }] : null;
+      return null;
+    },
+    signed: () => (args.length === 0 ? ["GET", `/v1/ops/signed${query(["agent"])}`] : null),
     alerts: () => ["GET", "/v1/ops/alerts"],
     accounts: () => {
       const file = flags.has("csv") ? "csv" : flags.has("json") ? "json" : null;
@@ -839,6 +897,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     // Whether the desk takes new work comes first, in words, so a pause is never read past.
     if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));
     if (response.ok && command === "status") out(inviteLine(answer as { inviteOnly?: boolean; invited?: number }));
+    if (response.ok && command === "status") for (const h of (answer as { holdings?: HoldingView[] }).holdings ?? []) out(holdingLine(h));
     if (response.ok && (command === "status" || command === "model-key")) out(keyLine((answer as { modelKey: DeskKeyView | null }).modelKey));
     if (response.ok && (command === "feature" || command === "featured" || command === "unfeature")) out(featuredLine((answer as { featured: FeaturedState | null }).featured));
     // The code is shown this once: the desk keeps only its hash.
@@ -867,6 +926,16 @@ const keyLine = (view: DeskKeyView | null) => {
   if (!refused) return `${on}.`;
   const last = view.keys.filter((k) => !k.refused).length === 1;
   return `${view.using > 1 || last ? on.toUpperCase() : on}${last ? ", THE LAST THAT CAN BE USED" : ""}: ${refused}. A key out of credit is tried again once a day; ops model-key <position> tries one now.`;
+};
+
+const holdingLine = (h: HoldingView) => {
+  const units = (n: string) => (h.decimals === null ? `${n} units` : formatUnits(BigInt(n), h.decimals));
+  const until = h.holdUntilAt;
+  if (h.state === "pinned") return `Agent ${h.agentId} is pinned to buy ${h.token} and hold it until ${until}. Not bought yet: ops holding buy ${h.agentId} shows the buy.`;
+  if (h.state === "buying") return `Agent ${h.agentId} has a pinned buy of ${h.token} with no outcome recorded. ops holding buy ${h.agentId} reads where it stands.`;
+  if (h.state === "done") return `Agent ${h.agentId}'s holding of ${h.token} was marked done at ${new Date((h.doneAt ?? 0) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.`;
+  const short = h.balance !== null && h.bought !== null && BigInt(h.balance) < BigInt(h.bought);
+  return `Agent ${h.agentId} holds ${units(h.bought ?? "0")} of ${h.token} until ${until}, bought in ${h.tx}.${short ? ` ITS WALLET HELD ONLY ${units(h.balance!)} AT THE LAST CHECK.` : ""}`;
 };
 
 const inviteLine = ({ inviteOnly, invited = 0 }: { inviteOnly?: boolean; invited?: number }) =>

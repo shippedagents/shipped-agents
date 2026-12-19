@@ -13,13 +13,25 @@ import { launch, MISSING, webWorld } from "./web-world.ts";
 const browser = await launch();
 
 test("a hire of a hundred parts is split with one tap on a phone, and its task page shows them all and how far they are", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
-  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
+  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "25", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
   try {
     const found: string[] = [];
     const client = await world.wallet({ usdgUnits: 600_000_000n });
     const { page, problems, context } = await world.open({ ...PHONES[1]!, wallet: client });
+    await page.goto(DESK);
+    await page.getByText("100 USDG to 500 USDG", { exact: true }).waitFor();
+    await page.getByText(/up to 100 parts of at least 5 USDG each.*up to 25 parts at once/).waitFor();
     await fillJob(page, { amount: "500" });
-    await page.getByText("Split the work into up to 100 parts of at least 5 USDG each. You sign and fund once. Each part is worked by a subagent of its own, up to 10 at the same time across the desk.").waitFor();
+    await openStep(page, "engagement");
+    await page.getByRole("radio", { name: /^A job .*100 USDG to 500 USDG/ }).waitFor();
+    await openStep(page, "terms");
+    await page.getByText("Split the work into up to 100 parts of at least 5 USDG each. You sign and fund once. Each part is worked by a subagent of its own, up to 25 at the same time across the desk.").waitFor();
+    const amount = page.locator("#c-amount");
+    const capacity = page.getByText(/can take a hire of 500 USDG now/);
+    await capacity.waitFor();
+    await amount.fill("5");
+    await capacity.waitFor({ state: "hidden" });
+    await amount.fill("500");
     await page.getByRole("button", { name: "100 parts" }).click();
     const list = page.locator("#step-terms-body details.fold");
     await list.getByText("Titles and briefs of the 100 parts").waitFor();

@@ -111,6 +111,8 @@ interface PoolDeps {
   transport?: Transport;
   log?: Logger;
   dedicated?: { agentId: string; wallet: Address; reserve?: bigint };
+  /** Why an agent's wallet must stay as it is, as a pinned holding says (src/pinned/holdings.ts), or null. */
+  pinned?: { holds: (agentId: string) => string | null };
 }
 
 /**
@@ -118,7 +120,7 @@ interface PoolDeps {
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent, dedicated: board }: PoolDeps) {
+export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
@@ -275,6 +277,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const row = store.agents.get(agentId);
     if (!row) throw new Error(`No agent ${agentId}.`);
     if (reserved(row)) throw Object.assign(new Error("The dedicated board wallet cannot rotate."), { code: "busy" });
+    const held = pinned?.holds(agentId);
+    if (held) throw Object.assign(new Error(held), { code: "holding" });
     const at = Math.floor(Date.now() / 1000);
     store.tx(() => {
       const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));

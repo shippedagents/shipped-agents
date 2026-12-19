@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, SEALED_SETTINGS } from "../src/config.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
 import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
@@ -42,7 +42,7 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_SCREEN_MODEL SA_SCREEN_MODEL_CAP SA_SCREEN_TIMEOUT_MS SA_SCREEN_PER_CLIENT_HOUR SA_SCREEN_PER_CLIENT_DAY SA_SCREEN_PER_HOUR
    SA_SCREEN_CACHE_DAYS SA_SCREEN_MIN_WORK_MINUTES
    SA_NET_MAX_BYTES SA_NET_TIMEOUT_MS SA_NET_IDLE_MS SA_NET_REQUESTS SA_SIGN_DOMAINS
-   SA_TRADING SA_TRADING_NETWORK
+   SA_TRADING SA_TRADING_NETWORK SA_PINNED_SHA256
    SA_EMAIL_PROVIDER SA_EMAIL_DOMAIN SA_EMAIL_API_BASE SA_EMAIL_PER_DAY SA_EMAIL_PER_HOUR SA_EMAIL_PER_RECIPIENT_DAY
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS SA_CLIENT_NOTICES SA_CLIENT_NOTICES_PER_DAY
    SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
@@ -75,6 +75,8 @@ export function renderCompose(template: string, release: Release): string {
     if (name.startsWith("SA_SHELL")) throw new Error(`${name} has no place in a release: a release never runs workrooms.`);
     // Mainnet trading waits on its own review, so no release file can turn it on.
     if (name === "SA_TRADING_MAINNET") throw new Error("SA_TRADING_MAINNET has no place in a release: a release trades on Hyperliquid's testnet at most.");
+    // The pinned settings name the targets of a commission: the release measures their hash alone.
+    if ((SEALED_SETTINGS as readonly string[]).includes(name)) throw new Error(`${name} travels sealed in SA_PINNED, an encrypted variable. The release file names only its hash, as SA_PINNED_SHA256.`);
     if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }
@@ -113,9 +115,12 @@ export function renderCompose(template: string, release: Release): string {
   const block = settings.map(([name, value]) => `      ${name}: ${quote(value)}`).join("\n");
   // Every chain agents pay on besides the home chain may have its own RPC endpoints, which are secrets like the home one.
   const rpcs = [...chains.chains.keys()].filter((id) => id !== config.chainId).sort((a, b) => a - b).map((id) => `      SA_RPC_URL_${id}: \${SA_RPC_URL_${id}}\n`).join("");
+  // The sealed pinned settings arrive encrypted, and only in a release that measures their hash.
+  const pinned = values.SA_PINNED_SHA256 ? "      SA_PINNED: ${SA_PINNED}\n" : "";
   const out = template
     .replace("{{IMAGE}}", release.image)
     .replace("{{SETTINGS}}", block)
+    .replace("{{PINNED}}\n", pinned)
     .replace("{{CHAIN_RPCS}}\n", rpcs)
     .replace("{{DOMAIN}}", release.domain)
     .replace("{{GATEWAY_DOMAIN}}", release.gatewayDomain);

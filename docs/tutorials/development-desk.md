@@ -500,12 +500,12 @@ browser shows beside it and still sends to Robinhood Chain itself, so pick the d
 
 ### Hire the agent for a job
 
-Price the job at the lowest job price the desk publishes, `prices.jobMin` at `/v1/config` (in base units, hence the
-division), and name the reviewer wallet. The output in this section comes from a later run of the scripted desk than
+Price the job at the lowest price the desk takes for a job, read from `/v1/config`: `hire.min` where the desk publishes
+it, else `prices.jobMin` (in base units, hence the division). Then name the reviewer wallet. The output in this section comes from a later run of the scripted desk than
 the start-up output above, so its agent, wallets and task ids differ from those:
 
 ```sh
-PRICE=$(curl -s $SHIPPED_AGENTS_URL/v1/config | jq -r '.prices.jobMin | tonumber / 1000000')
+PRICE=$(curl -s $SHIPPED_AGENTS_URL/v1/config | jq -r '(.hire.min // .prices.jobMin) | tonumber / 1000000')
 npm run cli -- hire job --title "Market scan" \
   --brief "Find the five largest x402 sellers on Base and list them with sources." \
   --amount $PRICE --deadline 2d --reviewer $REVIEWER --yes

@@ -31,6 +31,7 @@ import type { Refund } from "./refund.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import type { Line } from "./transcript.ts";
 import { describeDomain, sameDomain, signTyped, TYPED_DATA, type DomainRef } from "./typed-data.ts";
+import type { PinnedSigning } from "./pinned/signing.ts";
 
 export interface ActiveSkill {
   name: string;
@@ -181,6 +182,11 @@ export interface ToolContext {
   /** The editing pass on a report the desk has taken, before it is delivered: the report as it goes out. */
   edit?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ summary: string; run: RunDelivery }>;
   lines?: () => readonly Line[];
+  /**
+   * The one message this task may sign, in a private job a payer named in SA_PINNED_SIGNING commissioned: its tool, in
+   * place of sign_typed_data, and its placeholders, which http_request fills on the way to the hosts it names.
+   */
+  pinned?: PinnedSigning;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -744,9 +750,13 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const skill = skillOf(input.skill) ?? found[0] ?? null;
         const declared = skill?.hosts.includes(url.host) || viaOwnHost;
         if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
-        const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: input.body ?? null }, (id) => ctx.cards?.open(id, who) ?? null);
+        const signed = ctx.pinned ? await ctx.pinned.fill(url.host, input.headers ?? {}, input.body ?? null) : null;
+        const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: signed ? signed.body : (input.body ?? null) }, (id) => ctx.cards?.open(id, who) ?? null);
         const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
-        const redact = (value: unknown) => cardScrub(secrets.redact(value));
+        const redact = (value: unknown) => {
+          const scrubbed = cardScrub(secrets.redact(value));
+          return signed ? signed.redact(scrubbed) : scrubbed;
+        };
         if (skill) {
           checkRequests(limited(skill), made.get(skill.name) ?? 0);
           made.set(skill.name, (made.get(skill.name) ?? 0) + 1);
@@ -989,7 +999,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     (s.mode === "full" && s.source === "catalog" && ctx.signingPins.some((pin) =>
       pin.id === s.product?.id && pin.version === s.product.version && pin.hash === s.hash))));
   const signable = config.signDomains.filter((d) => signingSkills.some((s) => s.sign?.some((ref) => sameDomain(d, ref))));
-  if (signable.length) {
+  // A task with a pinned message signs that one and nothing else.
+  if (ctx.pinned) tools.push(ctx.pinned.tool);
+  else if (signable.length) {
     tools.push(
       tool({
         name: "sign_typed_data",

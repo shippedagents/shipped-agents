@@ -177,7 +177,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
-  --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
+  --amount <USDG>       The price in USDG: from hire.min where /v1/config publishes it, else from prices.jobMin, up to
+                        prices.jobMax.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
                         desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.
@@ -656,6 +657,18 @@ Commands:
                                What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
                                go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
   funding [--batch <file>]
+  holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
+                               now, and until when it holds it, with every buy it sent.
+  holding buy <agentId> [--in <eth> | --send <eth>]
+                               What the agent's one pinned buy would spend and take now, read from the pinned pool on
+                               two chain readers: sized to the least ETH that takes the wallet to its floor, or for
+                               --in ETH. With --send it buys once with exactly that ETH, if the fresh quote still
+                               reaches the floor within every cap. A buy that landed or may still land is read again,
+                               never sent twice.
+  holding done <agentId> <reason>
+                               Mark a holding done once its time has passed. Nothing is sold or moved; the agent's
+                               wallet can be rotated and the agent retired again.
+  signed [--agent <agentId>]   The digests of the pinned messages agents signed, by week and task. Never a signature.
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
            [--prices ETH=3150.25,USDG=1] [--limit n] [--csv <file> | --json <file>]

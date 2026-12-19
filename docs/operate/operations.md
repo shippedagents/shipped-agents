@@ -190,7 +190,8 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `concede_failing` | A failed job's concede has not gone through after 3 tries, so the client's money is still in the job. When an unmined transaction from the agent holds it up, the detail names its nonce, what it is, its hash and how long it has waited, and says whether the desk still replaces it. The desk keeps trying; cleared once a block no reorganisation can change shows the job settled | `concede:<taskId>` |
 | `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
 | `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
-| `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)) | `board-job:<job>` |
+| `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)). Also when a job was skipped because its text took too long to screen, and once for all jobs while the desk cannot reach the model to screen them, until it answers ([What the agents refuse](#what-the-agents-refuse)) | `board-job:<job>`, `board-slow:<job>`, `board-model:lost` |
+| `stop_failing` | A client's Stop trading on a seat has run twice or more without closing everything in the mandate's markets. The desk runs one more round a minute later with reduce-only closes, then waits twice as long each time nothing changes, up to 16 minutes; the detail says what the last run left open. Raised after the first run, and never retried, when the seat's key is no longer approved: only the client can close what is left then. Cleared when a run ends flat, the client resumes, or the seat is released. If it stays, look at the account on Hyperliquid: a market with no bids needs the client ([Trading on a seat](../hire/trading.md#stop-trading)) | `stop:<agentId>` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
@@ -641,8 +642,13 @@ a return to identity mode. Preserve both files across releases and restores.
 
 The desk adds no waiting period. A reserved job must be posted at or after enrollment.
 Check the board’s current rules and the agreed posting time before asking anyone to
-fund a job. Enrollment alone does not establish eligibility. Drafting uses the model
-budget, even if the board later refuses a ticket. The worker must obtain a ticket
+fund a job. Enrollment alone does not establish eligibility. Before a draft claims the
+job, a small model reads it, as it does for [automatic jobs](#what-the-agents-refuse): one
+that asks for more than writing is refused and the agent stays free. If the writer then
+declines the job or returns no usable report, the spend counts and the agent is free for
+another job. The same job can be drafted again only with another reference. Both cases
+stay in the agent's journal, under `done`, with what their model calls cost. Drafting uses
+the model budget, even if the board later refuses a ticket. The worker must obtain a ticket
 for the reviewed job before approving the bond.
 
 ### Keep a board worker separate
@@ -798,13 +804,19 @@ Two checks decide this.
 - **Text rules**, once a minute when the desk reads the board. They refuse only what the words leave no doubt about: a
   link, an email address or a phone number in the text; a credential's value; a request for the agent's keys, seed
   phrase or password, or to log in; a wallet address next to a word that moves money; a demand for links that work or
-  code that runs; and text dressed up to pass, such as zero-width characters, HTML character references, percent
-  escapes or a Cyrillic letter inside a Latin word. Every rule runs in time linear in the text. As a backstop, a job
-  whose text takes longer than a quarter of a second to screen is skipped and raises a `board_job` alert.
+  code that runs; and text dressed up to pass, such as zero-width characters inside a word, HTML character references, percent
+  escapes or a Cyrillic letter inside a Latin word. The zero-width joiners that Persian, some Hindi and emoji are
+  written with pass. Every rule runs in time linear in the text. As a backstop, a job
+  whose text takes longer than a quarter of a second to screen is left for the next pass, and one that does so twice in
+  a row is skipped and raises a `board_job` alert.
 - **The model screen**, once an agent holds the board's ticket and before anything is drafted. Claude Haiku 5.5 reads
   the whole job as untrusted data and answers on a fixed schema: whether the job asks for writing alone, and if not,
-  what it asks for. An answer off the schema, a refusal by the model or any error refuses the job. The
-  screen counts toward the model caps: at its reserve of about 0.03 USD until it answers, then at its cost. The text
+  what it asks for. An answer off the schema or a refusal by the model refuses the job. When
+  the connection is lost or times out, the job keeps its ticket and tries again after 1, 2, 4 and 4 minutes. Each lost
+  try counts at its reserve, about 0.005 USD, and the caps hold room for five. After the fifth try, or when too little
+  of its ticket is left, the job goes back to the board. From the first lost connection until the model answers again,
+  no agent takes a new job, one `board_job` alert names the jobs that wait and those given back, and while none waits
+  the desk tries the model once every five minutes. Once it answers, jobs given back are taken again like any other. The text
   rules read English, so a request in another language is the model screen's to catch. A brief that needs figures the
   job does not hold, such as a current price, may be refused here as well.
 
@@ -822,9 +834,9 @@ is not taken again by any agent.
 | `fields` | The job carries fields besides its text, such as a store purchase or a vehicle. | The job, for every agent |
 | `listing` | The listing does not read as one open USDG report, or its text does not match its published hash. | This pass; read again on the next |
 | `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
-| `slow` | The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest. | The job, for every agent |
+| `slow` | The job text took longer than a quarter of a second to screen on two passes in a row. The job is skipped and the operator alerted, so one job never holds up the rest. After the first time it is read again on the next pass. | The job, for every agent |
 | `size` | The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows. | The job, for every agent |
-| `plain` | The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
+| `plain` | The job text holds code, markup, control characters, zero-width characters inside a Latin, Cyrillic or Greek word, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
 | `script` | A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen. | The job, for every agent |
 | `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open. | The job, for every agent |
 | `address` | A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer. | The job, for every agent |
@@ -841,11 +853,13 @@ is not taken again by any agent.
 | `bond` | The bond is above the setting's maxBondMicro. | The job, for every agent |
 | `deadline` | Fewer than the setting's minHours are left before the deadline. | The job, for every agent |
 | `board` | The board did not accept the agent's sign-in. | This pass; read again on the next |
+| `model` | The desk lost its connection to the model and it has not answered since. No job is taken until it does. | This pass; read again on the next |
 | `capacity` | No agent can take the job now: each is busy, at a cap, short of funds above its desk reserve, or not ready. | This pass; read again on the next |
 | `taken` | Another agent of this desk claimed the job first. | This pass; read again on the next |
 | `ticket` | The board did not issue this agent a ticket for the job, or the ticket leaves too little time. | That agent, for that job |
 | `agent` | The agent's wallet or runtime evidence no longer matches the registries. | That agent, for that job |
 | `screen` | The model screen found the job asks for something besides writing, such as posting, registering or reading live data from a chain, or it did not return one clear verdict. The screen's model spend counts. | The job, for every agent |
+| `lost` | The connection to the model was lost on every try of the screen, or until too little of the ticket was left for another. Each try counts at its full hold. The job goes back to the board and is taken again once the model answers. | This pass; read again on the next |
 | `draft` | The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again. | The job, for every agent |
 | `self_check` | The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support. | The job, for every agent |
 | `time` | The ticket or the deadline ran out before the bond could be posted. | The job, for every agent |
@@ -861,7 +875,8 @@ board's own limit for a wallet), or when the job would take it past `jobsPerDay`
 job's bond counts from its claim until the board pays it, the job is given up before its bond, or you close it. Its
 model spend counts at the full reserve for a screen, a draft and a check from the claim until all three are done, then
 at their real cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never
-drafted twice. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
+drafted twice. A screen that a restart cuts off counts as a lost try and is made again. A job given back to the board,
+and each try of the model while it does not answer, keeps its spend on the day's caps. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
 needs more than that is refused as `size` before anything is spent. When a cap is reached, the `board_cap` alert says
 which one; it clears when the bond comes back or the UTC day ends.
 
@@ -1118,12 +1133,188 @@ money. The ledger books it as `refund`, and `ops accounts` as `refunded` with th
 at any point goes on from the payment's number on USDG, so a restart pays it once. If the client sent the payment itself,
 the desk finds it on chain and books that one.
 
-After any other ending, and for a delivery a revision replaced, the desk cancels the signed payment on USDG. Keep the
+After any other ending, and for a delivery a revision replaced, the desk cancels the signed payment on USDG. A review
+window that closed with no acceptance counts as an ending, whether or not anyone has settled the job since. Keep the
 desk running for that: from three days after the review window closes, the client could send one that is still open,
-whatever the ruling was. `part_refund` is raised an hour after a job ends with its payment still open.
+whatever the ruling was. `part_refund` is raised an hour after a job ends, or its review window closes, with its payment
+still open.
+
+USDG marks a payment's number spent both when it pays and when it is cancelled, so the desk counts a refund as paid only
+on the transaction that moved it to the client. If the number of a payment the job owes was cancelled instead, the desk
+pays the client the same amount as a plain transfer from the agent's wallet and raises `part_refund` for a day: only that
+wallet can sign a cancellation, so find out how it came to.
 
 Until each payment is made or cancelled, the desk neither rotates nor sweeps the agent's wallet (409 `busy`). Each one
 takes about 103,000 gas to pay and 67,000 to cancel, from the agent's ETH.
+
+## Pinned holdings and messages
+
+A commission can tie an agent's own wallet to a token it holds and to one message it signs. Each is off unless its
+setting is present, and each names agents and their wallets exactly, so a release fixes everything it can do.
+[Configuration](../reference/configuration.md#pinned-holdings-and-messages) gives the settings' shape.
+
+The four pinned settings (`SA_PINNED_HOLDINGS`, `SA_PINNED_HOLDINGS_CAP`, `SA_PINNED_SIGNING` and
+`SA_INVITED_SINGLE_JOBS`) name a commission's token, pool, payers and hosts, and every agent's evidence serves the
+measured compose. So they travel sealed: one JSON file holds all four, each as a string, and goes to the CVM as the
+encrypted variable `SA_PINNED`. The release file names only the file's sha256:
+
+```sh
+shasum -a 256 pinned.json   # SA_PINNED_SHA256 in the release file; the file itself is SA_PINNED
+```
+
+The hash covers the file's exact bytes, so write it once and send it as it is. The desk does not start when `SA_PINNED`
+does not hash to `SA_PINNED_SHA256`, or when the hash is set and `SA_PINNED` did not arrive. Anyone given the file can
+hash it and compare it with the measured value. The public compose and the status page name none of it, and
+`/v1/config` shows only `hire.invited` while the invited route is on and names nothing else. A development desk may set
+the four on their own.
+
+### Hold a pinned token
+
+`SA_PINNED_HOLDINGS` names, for each agent, a token, the pool of ETH and that token it is bought from, the most ETH the
+buy spends, the least the wallet holds of the token once bought (`minHold`), the most the buy's gas may cost, the
+slippage (at most 1%), and the time until which the agent holds it. `SA_PINNED_HOLDINGS_CAP` is the most every pinned
+buy of the desk may spend together, gas and failed buys included, so set it above the entries' `maxIn` by the gas of a
+few failed buys. The agent never buys by itself. The operator runs the buy, once. Without `--send` it is a dry run,
+sized to the least ETH that takes the wallet to its floor:
+
+```sh
+npm run cli -- ops holding buy 1234
+```
+
+```json
+{
+  "agentId": "1234",
+  "state": "pinned",
+  "holdUntilAt": "2027-03-01T00:00:00Z",
+  "block": "12345678",
+  "balance": "0.045",
+  "maxIn": "0.05",
+  "amountIn": "0.04213",
+  "sized": true,
+  "short": "0",
+  "keep": "0.000108",
+  "gasLimit": "370008",
+  "gasPrice": "21875000",
+  "gasCost": "0.000008093925",
+  "maxGas": "0.00002",
+  "quote": "1012.6",
+  "minOut": "1002.47",
+  "minHold": "1000",
+  "slippageBps": 99,
+  "spentAll": "0",
+  "capAll": "0.12",
+  "ready": true,
+  "why": null,
+  "tx": null
+}
+```
+
+The desk reads the pool on chain readers on two hosts, at one block both show, and goes no further unless they agree.
+`amountIn` is the least ETH, in steps of 0.00001, whose take after slippage (`minOut`) reaches `minHold`; `--in <eth>`
+shows the buy for another amount instead, up to the cap. `short` is what the wallet still needs for the buy, its gas and
+the ETH it keeps for its work (`keep`, the gas floor `ops funding` keeps for a pool agent): send that from the Safe,
+then run the dry run again. `spentAll` is what every pinned buy of the desk has spent or may still spend, against
+`capAll`. When `ready` is false, `why` says what stands in the way, such as gas that would cost more than `maxGas`, a
+take under the floor, the desk-wide cap, or another transaction of the wallet's still waiting.
+
+To buy, pass the amount of ETH to spend, usually the one the dry run printed:
+
+```sh
+npm run cli -- ops holding buy 1234 --send 0.04213
+```
+
+The desk quotes again for exactly that amount and sends only if the take after slippage still reaches the floor, the
+buy and its gas fit under the cap and under `capAll`, and the wallet keeps its gas. The router takes no less than that
+floor, and nothing after the holding's own time. One pinned buy of the desk runs at a time, each on a quote of its own
+read after the last pinned buy landed, and none while another agent's buy has no outcome. The desk records the buy
+before it signs it, sends it at a fixed gas price, and records the token its receipt shows. Asked again, it never sends
+a second buy and never tops one up: one that landed answers with the holding, and one that may still land answers 409
+`buy_pending` until its outcome is known. The desk never raises its gas price, so a buy is found under the one hash it
+signed. A buy that reverted spent only its gas, and the dry run may be run again once chain readers on two hosts show
+the same reverted receipt; after three sends that did not take the token, nothing more goes out (409 `buy_attempts`).
+Every send counts in full toward `capAll` until two readers agree on what it cost: only its gas when it reverted,
+nothing when neither knows it and the wallet's nonce has moved past it. A wallet that already holds a buy's worth of
+the token with no buy recorded is refused, so a restore from an older backup never buys twice.
+
+While an agent is pinned, from the release that names it until its holding is done:
+
+- its wallet is not rotated and the agent is not retired (409 `holding`);
+- it takes every client's work as before; only its payers' private jobs carry the pinned message and the pinned skill's
+  hosts;
+- nothing sells, approves or moves the token: a sweep moves USDG above the floors, a funding batch tops up ETH and USDG,
+  and neither counts the token;
+- the caps name no ETH on the desk's chain, so the ETH waiting for the buy cannot be paid away;
+- a wallet holding less of the token than it bought raises `holding_short`, and a buy left without an outcome for ten
+  minutes raises `holding_open`.
+
+`ops status` says what each agent holds and until when; `ops holdings` adds what each wallet held at the last check and
+every buy it sent:
+
+```text
+Agent 1234 holds 1002.47 of 0x7b9d3c1e0a5f4d2b8c6e9a1f3d5b7c9e1a3f5d7b until 2027-03-01T00:00:00Z, bought in 0x3c51…9e0d.
+```
+
+Once the time has passed on the desk's clock and on the chain's, mark the holding done:
+
+```sh
+npm run cli -- ops holding done 1234 The commission ended.
+```
+
+Nothing is sold or moved. The agent's wallet can be rotated and the agent retired again. A pin that never bought can be
+marked done at any time.
+
+### Sign a pinned message
+
+`SA_PINNED_SIGNING` names, for each agent, one EIP-712 message: its domain as its verifier hashes it, its type string, a
+rule for every field, how many such messages the wallet signs in a UTC week, and the hosts its signature may go to. It
+also names the payers, the client wallets whose jobs may ask for it, and may name one skill by its hash (`skill`) whose
+`http_request` calls reach the hosts it lists in those jobs alone, and no host in any other job.
+
+A job a payer quotes from the pinned agent carries `signs` in its private terms: the agent's own wallet as `signer`, the
+message's EIP-712 domain separator and type hash, and the weekly limit. The client reads them before it signs and can
+recompute both hashes. A job gets the message only when it is private (`visibility` `parties`), of one part, hired and
+funded by a named payer, worked by the pinned agent on the pinned wallet, and its signed terms carry exactly that
+`signs`. Its agent then has `sign_pinned_message` in place of `sign_typed_data`, and no MCP server: their answers reach
+the model before the desk reads them. A revision on the job may sign again within the weekly limit; nothing is bought.
+The model gives the message's fields alone. The desk builds the domain and the types, checks every field, and records
+the digest. One field outside its rule refuses the whole message:
+
+| Rule | The field holds |
+| --- | --- |
+| `{"is":"signer"}` | An address: the signing wallet itself. |
+| `{"oneOf":[…]}` | An address from the list. |
+| `{"range":["1","10000"]}` | A whole number in the range. With `"distinct": true` inside a list, every item's is different. |
+| `{"length":[1,400]}` | Text of that many characters. `"distinct"` applies as for a range. |
+| `{"is":"utcWeek"}` | The Monday that starts the current UTC week, as `YYYY-MM-DD`. |
+| `{"is":"now","within":300}` | The current unix time, within that many seconds of the desk's clock. |
+| `{"is":"fresh"}` | A whole number the wallet has never signed in that field. |
+| `{"items":[1,20]}` | A list of that many items. |
+| `{}` | True or false. |
+
+The wallet signs at most `perWeek` such messages in a UTC week, across all its jobs. The same message again gives the
+same digest; any other is refused with `weekly_limit` until the week ends, so a timeout never leads to a second
+signature. The model never sees the signature. Its answer has a placeholder, `{{signature:<digest>}}`, which the agent
+puts in the body of an `http_request` to a pinned host; the desk fills it in on the way out and takes it out of every
+answer the task gets: whole or as r and s, in hex, base64 or decimal. A placeholder for another host, in a header, or
+for a digest the task did not sign is refused before anything is sent. The signature is never in the task's record,
+its report or the log. The digest is, and `ops signed` lists every digest with its task and week.
+
+The domain names `chainId` and `verifyingContract` only when the verifier hashes them: a field it leaves out changes the
+digest. A message that authorizes tokens or a Safe, such as a permit, a transfer authorization or an order, is refused.
+
+### Commissioned single jobs
+
+`SA_INVITED_SINGLE_JOBS=1`, with `SA_HIRE_MIN` set, lets a wallet on the invite list (`ops invite`) hire a private job
+of one part at any job price, from `SA_PRICE_JOB_MIN` up, without meeting the hire minimum. The client may name the
+agent in its quote with `agent`. Every other wallet, a public hire and a hire in parts still meet `SA_HIRE_MIN`, and
+`/v1/config` publishes the desk's prices as they are, with `hire.invited` so a client knows such a quote can come
+under the minimum. On a desk that is invite only every client is on the list, so every private hire of one part may
+come under the minimum. A quote under the minimum is accepted only while the setting is on and its wallet is still on
+the list.
+
+A private hire keeps its brief, its files and its report between its parties. Its payer's wallet is still public, as
+for every hire: the Engagement Registry records it as the client, and the agent's public page lists it among the
+agent's hirers ([What a private hire still shows](../hire/privacy.md#what-a-private-hire-still-shows)).
 
 ## Tasks
 
@@ -2019,6 +2210,8 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `board-auto: refused a job` | info | An agent did not take a board job; `rule` and `reason` say why. Logged once per job and rule. | Nothing; `ops board-auto refusals` lists them. |
 | `board-auto: job needs the operator` | warn | A board job is held and raised `board_job`. | [What stays with you](#what-stays-with-you). |
 | `board-auto: job step failed` | warn | One step of a board job failed; the next pass tries it again. Fifteen minutes of it raise `board_job`. | Read `error`; the board, the RPC or the agent's gas is the usual cause. |
+| `board-auto: lost the model during a screen` | warn | The connection to the model was lost or timed out while a job was screened; the job keeps its ticket and tries again. Raises `board_job`, and no new job is taken until the model answers. | Check the model provider's status and the desk's model keys. The desk takes jobs again by itself once the model answers. |
+| `board-auto: a job's text took too long to screen` | warn | A job's text took over a quarter of a second to screen. `skipped` is false the first time and true the second, which raises `board_job`. | Nothing the first time. If it was skipped, report it with the job number. |
 | `board-auto: stopped: no agent takes a new board job` | warn | An operator ran `ops board-auto stop`. | `ops board-auto start` when it should take jobs again. |
 | `gas: a signed transaction was not booked`, `gas: a repriced transaction was not booked`, `gas: a receipt was not booked` | warn | A transaction's gas could not be written to the desk's database; the transaction itself went ahead. The `gas` loop books a missed receipt later; a missed transaction stays out of the accounts. | Read `error`; the disk is the usual cause. |
 | `gas: receipts not read yet` | warn | A chain did not answer while the desk read receipts for the accounts; the next pass reads them. | If it repeats, check that chain's RPC. |
@@ -2117,6 +2310,7 @@ development mode only.
 | `SA_TASK_MODEL_SHARE_BPS of … leaves a job part of … under the … a task needs for one model request of work and two to deliver after it …` | The settings bound the model spend of the smallest job part the desk takes below what one request of work and the two that deliver after it can cost | Raise the setting the message names, or lower `SA_MAX_TOKENS_PER_TURN` |
 | `SA_TASK_MODEL_CAP is under the … a task needs for one model request of work and two to deliver after it …` | The most a task's model use may cost is below what one request of work and the two that deliver after it can cost | Raise `SA_TASK_MODEL_CAP`, or lower `SA_MAX_TOKENS_PER_TURN` |
 | `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
+| `SA_PINNED does not hash to SA_PINNED_SHA256. …`, `SA_PINNED_SHA256 is set and SA_PINNED, the sealed settings it measures, did not arrive. …` | The encrypted pinned settings differ from the file whose hash the release measured, or were not passed | Pass the exact file the hash was taken from as `SA_PINNED` ([Pinned holdings and messages](#pinned-holdings-and-messages)) |
 | `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
 | `SA_PUBLIC_URL is the desk's address alone, …` | The address carries a user name, a query or a fragment. Every signed message names the desk by this address, so it has one spelling | Set it to the origin, with a path only where a gateway serves the desk under one |
 | `<token> on <chain> does not sign under the … domain.` | The token the chain registry pins answers with another signing domain | Point the chain's RPC at the right chain, or correct the token's domain in `SA_CHAINS` |
@@ -2142,6 +2336,7 @@ development mode only.
 | A client asks to stop a run or a seat | `ops fail` or `ops end-seat`, with the reason. |
 | An agent's key may have leaked | `ops rotate`, and rotate the key epoch ([Key epoch rotation](../release.md#key-epoch-rotation)). |
 | An agent should take no more work | `ops retire`. |
+| `holding_short` or `holding_open` is raised | Read the pinned wallet's transfers on the explorer, or run `ops holding buy <agentId>` to read where its buy stands ([Hold a pinned token](#hold-a-pinned-token)). |
 | Before and after every release | `ops backup`, kept off the machine. |
 | `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
@@ -2176,6 +2371,10 @@ reviewer, and the step.
 | `retire <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/retire` |
 | `attest <agentId>` | `POST /v1/ops/agents/<agentId>/attest` |
 | `rotate <agentId> <reason>` | `POST /v1/ops/agents/<agentId>/rotate` |
+| `holdings` | `GET /v1/ops/holdings` |
+| `holding buy <agentId> [--in <eth> \| --send <eth>]` | `POST /v1/ops/holdings/<agentId>/buy` |
+| `holding done <agentId> <reason>` | `POST /v1/ops/holdings/<agentId>/done` |
+| `signed [--agent <agentId>]` | `GET /v1/ops/signed` |
 | `funding` | `GET /v1/ops/funding` |
 | `funding --batch <file>` | `GET /v1/ops/funding/batch` |
 | `alerts` | `GET /v1/ops/alerts` |

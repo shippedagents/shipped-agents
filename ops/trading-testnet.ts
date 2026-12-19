@@ -152,7 +152,7 @@ export async function prove({ account, key, market: wanted, probe = false, fetch
   const trades = tradeStore(new DatabaseSync(":memory:"));
   const guard = createGuard({
     trades,
-    keys: { has: () => true, load: () => key as never, loadOrCreate: () => key as never, retire: () => {} },
+    keys: { has: () => true, load: () => key as never, loadOrCreate: () => key as never, destroy: () => {} },
     venues: (network) => (network === "testnet" ? venue : null),
     settings: { on: true, network: "testnet", mainnet: false },
     seatOf: (id) => (id === SEAT ? seat : null),
