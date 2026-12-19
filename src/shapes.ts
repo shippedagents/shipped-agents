@@ -290,6 +290,7 @@ export const configSchema = z.strictObject({
   council: z.boolean().optional().describe("Whether a job may name Shipped's council as its reviewer. False until the council reads step one with its members' keys: name a reviewer wallet instead."),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
+  notices: z.boolean().optional().describe("Whether a client may ask for one email when a job or a run is done, sent as notifyEmail in the quote request. The address is confirmed first, by a link sent to it."),
   modelKeys: z.boolean().optional().describe("Whether a hire can run on the client's own Anthropic API key, sent as modelKey in the quote request. Its model use is then billed by Anthropic to the client: a seat's renewals bill none, and a job's or a run's price is the same. The agent runs on `model`."),
   paused: z.boolean().optional().describe("True while the desk's operator has paused it: it takes no new quote, accept or paid hire, and answers 503 paused. Work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal."),
   inviteOnly: z.boolean().optional().describe("True while the desk is in private beta: only an invited client wallet gets a quote, an accept or a paid hire, and a run's or a seat's payer has to be invited too; any other answers 403 not_invited. A seat's holder keeps its renewal."),

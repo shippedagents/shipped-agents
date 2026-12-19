@@ -16,6 +16,7 @@ import { createApi, type Views } from "../src/api.ts";
 import { archive } from "../src/backup.ts";
 import { openCatalog } from "../src/catalog.ts";
 import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
+import { createNotices } from "../src/notices.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { createDesk, type Pool, type Screening } from "../src/desk.ts";
@@ -189,15 +190,12 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
   if (trading) wipers.push(trading.wiper);
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys });
-  const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
-  const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];
   const mail = createMail({
     db: store.db,
     sealer: enclave.sealer,
     provider: mailProvider,
-    settings: emailSettings({ SA_EMAIL_DOMAIN: config.email.domain ?? "", SA_PUBLIC_URL: config.publicUrl }),
+    settings: emailSettings({ SA_EMAIL_DOMAIN: config.email.domain ?? "", SA_PUBLIC_URL: config.publicUrl, ...(env.SA_EMAIL_DOMAIN_PER_DAY ? { SA_EMAIL_DOMAIN_PER_DAY: env.SA_EMAIL_DOMAIN_PER_DAY } : {}) }),
     holder: (agentId) => {
       const h = store.seats.live(agentId);
       return h && (h.state === "active" || h.state === "grace") ? h.client : null;
@@ -207,6 +205,10 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
       seats.wake(holding, wake);
     },
   });
+  const notices = config.notices && createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), now: () => Math.floor(Date.now() / 1000) });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), modelKeys, notices: notices && notices.enabled ? notices : null });
+  const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
+  const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail, modelKeys: modelKeys.keys }), seats.wiper, ...extraWipers);
@@ -233,6 +235,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     seatSkills,
     staged,
     mail,
+    notices,
     facilitator: facilitator(localFacilitator(chains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
     advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
@@ -310,6 +313,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     usage,
     seats,
     mail,
+    notices,
     woken: () => woken,
     catalog,
     vault,

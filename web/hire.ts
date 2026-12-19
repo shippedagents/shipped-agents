@@ -292,7 +292,7 @@ export function fieldOf(product: Product, code: string | null, detail: string): 
   if (code === "checks_job_only") return "checks";
   // A refused field reads "inputs.0.name: …": the list it is in names the field.
   const lead = detail.split(":")[0]?.trim().split(".")[0];
-  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
+  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks", "notifyEmail"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
 }
 
 /** What a browser keeps of a hire: the client's own saved progress, nothing secret. */

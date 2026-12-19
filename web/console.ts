@@ -514,8 +514,8 @@ export function requestOf(build: Build, client: Address, config: Pick<DeskConfig
 }
 
 /** True when a saved quote was asked for exactly this build, by this wallet. The agent's figure is not a term. */
-/** Two requests for the same build: the agent's figure and a model key aside, which a saved hire never keeps. */
-export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined, modelKey: undefined }) === JSON.stringify({ ...b, figure: undefined, modelKey: undefined });
+/** Two requests for the same build: the agent's figure, a model key and an address for updates aside, which a saved hire never keeps. */
+export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined, modelKey: undefined, notifyEmail: undefined }) === JSON.stringify({ ...b, figure: undefined, modelKey: undefined, notifyEmail: undefined });
 
 /** A request's parts as the form holds them: equal shares stay an equal split, any other split is the client's own. */
 function partsOfRequest(raw: unknown): Pick<JobForm, "parts" | "split"> {
