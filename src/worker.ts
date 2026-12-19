@@ -2341,7 +2341,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return;
     }
 
-    // What comes back for failed parts leaves first, out of the job's pay: only what is left after it is revenue.
+    // What comes back for failed parts leaves first, out of the job's pay and before anything goes to the revenue wallet
+    // or the bond pool: only what is left of the pay after it is revenue.
     const owed = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).refund ?? null;
     // Not before the acceptance is as deep as the report's release waits for: one a reorganisation takes back owes nothing.
     if (owed && (store.tasks.get(task.id)!.released_at === null || !(await payRefund(task, agent, book, owed)))) return;
