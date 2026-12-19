@@ -302,7 +302,7 @@ test("capacity: a quote goes only to an agent that can take the hire now, says h
   const q = await d.quote(request);
   assert.equal(q.typedData.message.agentId, first, "the hire goes to the agent that can take it");
   assert.deepEqual(q.notices, [
-    "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, the bond comes to you.",
+    "The agent's bond on this hire is 10 USDG: 10% of the hire, up to 10 USDG. If your reviewer rejects the work, your whole payment comes back to you, and the bond with it.",
     `1 of this desk's 2 agents can take a hire of 100 USDG now. One agent works every part, so a hire has at most 10 parts. This quote is for agent ${first}.`,
   ]);
   const named = await d.post("/v1/quotes", { ...request, agent: second });

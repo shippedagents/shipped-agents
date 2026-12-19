@@ -51,6 +51,12 @@ export interface Config {
   /** The most an agent's bond on one job hire comes to, in USDG units (SA_HIRE_BOND_CAP); null for no cap. */
   bondCap: bigint | null;
   /**
+   * "earned" on a desk that runs the bond pool: a hire carries its bond only while the bonds on its client's hires in
+   * progress and those that went to the client stay within what the client's hires paid in full and accepted earned,
+   * and the quote and its terms otherwise name a bond of 0. Null: every hire is bonded.
+   */
+  firstBond: "earned" | null;
+  /**
    * The least time to a job's deadline at which its agent still takes it: the client funds it by the deadline less
    * this, or the agent posts no bond and gives the job up.
    */
@@ -665,6 +671,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bondDay: bondDay(env, priced, bondShare, capped),
     hire: hire(env, priced),
     bondCap: capped,
+    firstBond: env.SA_BOND_POOL === "1" ? "earned" : null,
     minWorkSeconds: minWork(env, fundByGrace),
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
@@ -860,6 +867,7 @@ export function publicView(config: Config) {
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
     ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
+    ...(config.firstBond ? { firstBond: config.firstBond } : {}),
     ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent, ...(config.hire.subagents ? { subagents: { atOnce: config.hire.subagents.atOnce, parts: config.hire.subagents.parts, partMin: config.prices.jobMin.toString() } } : {}), ...(config.invitedSingleJobs ? { invited: true as const } : {}) } } : {}),
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,

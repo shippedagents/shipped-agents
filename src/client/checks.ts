@@ -211,7 +211,10 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const cap = facts.config.bondCap === undefined ? null : BigInt(facts.config.bondCap);
     const share = bondOf(price, facts.config.workerBondBps);
     const published = bondOf(price, facts.config.workerBondBps, cap);
-    if (signed ? bond !== published && (bond <= 0n || bond > share) : bond !== published) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
+    // A desk that publishes `firstBond` posts no bond on a hire past what its wallet's paid hires earned, and the quote
+    // says so. A bond of 0 is taken from no other desk.
+    const unbonded = bond === 0n && (signed || facts.config.firstBond === "earned");
+    if (!unbonded && (signed ? bond !== published && (bond <= 0n || bond > share) : bond !== published)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
     const hire = facts.config.hire;
     // Where the desk publishes the invited route, a private job of one part may come under the minimum.
     const single = hire?.invited === true && terms.visibility === "parties" && words.parts === undefined && request.subagents !== true;

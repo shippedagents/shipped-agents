@@ -182,8 +182,9 @@ Every step of every payment is appended to the agent's ledger, and each entry ha
 - An x402 payment settles only when the chain shows the authorization used. A seller's word that it settled is
   recorded on the `sent` entry and checked; until the chain shows it, the payment stays `sent`.
 - An amount with more decimals than the asset has is refused (`bad_amount`), never rounded.
-- Besides purchases, the ledger records the agent's bond on a job (`bond`), revenue it sends on (`sweep`) and money it
-  receives (`float`). These carry no label.
+- Besides purchases, the ledger records the agent's bond on a job (`bond`), what it sends on from an accepted job
+  (`sweep`), a bond or surplus it returns to Shipped's bond pool (`return`) and money it receives (`float`). These
+  carry no label.
 
 There are two ledgers. The private one keeps the purpose of every payment in plain text and the task it was for, and
 is never published. The public one is derived from it entry for entry, with each purpose replaced by a salted

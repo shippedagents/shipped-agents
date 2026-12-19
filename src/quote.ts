@@ -450,7 +450,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -493,7 +493,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (request.product === "seat" && request.trading && !ctx.trading) throw new QuoteError("trading_off", "This desk does not take trading mandates. Ask without trading.");
   if (ctx.trading && visibilityOf(request) !== "parties") throw new QuoteError("trading_private", "A seat that trades is private to its client: its mandate and record are never public. Ask again with visibility parties, or leave visibility out.");
   const quoteId = randomUUID();
-  const bond = jobBond(price, config);
+  // The desk names its own only for a first hire that carries none (src/desk.ts `bondFor`).
+  const bond = ctx.bond ?? jobBond(price, config);
   const split = partsOf(request, price, config);
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
   const part: PrivateTerms = {

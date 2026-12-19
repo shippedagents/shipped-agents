@@ -27,7 +27,7 @@ import { plural } from "./plural.ts";
 import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Featured, FeaturedState } from "./featured.ts";
-import { batchChecksum, fundingBatches, poolFloor, type Batch, type Need } from "./funding.ts";
+import { batchChecksum, fundingBatches, pooledFloor, poolFloor, type Batch, type Need } from "./funding.ts";
 import { spending } from "./gas.ts";
 import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
@@ -35,6 +35,7 @@ import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
 import type { Invites } from "./invites.ts";
 import type { Pause } from "./pause.ts";
+import type { BondPool } from "./pool/pool.ts";
 import type { HoldingView, PinnedHoldings } from "./pinned/holdings.ts";
 import { hasJournal, signedJournal } from "./pinned/signing.ts";
 import { paymentView, type Till } from "./settlement.ts";
@@ -106,6 +107,8 @@ export interface OpsDeps {
   featured?: Pick<Featured, "state" | "set" | "clear"> | null;
   /** The desk's own Anthropic API keys (src/deskkey.ts): which one its model calls go out on. */
   modelKeys?: Pick<DeskKeys, "view" | "retry" | "out"> | null;
+  /** Shipped's bond pool (src/pool/pool.ts), when SA_BOND_POOL is on: read here, never moved from here. */
+  bondPool?: Pick<BondPool, "address" | "status"> | null;
   /** Tokens named agents buy once and hold (src/pinned/holdings.ts). */
   pinned?: Pick<PinnedHoldings, "on" | "holds" | "list" | "view" | "attempts" | "buy" | "done" | "alerts">;
   log: Logger;
@@ -129,7 +132,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, bondPool = null, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -297,10 +300,19 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     }
   });
 
+  /** The bond pool as it stands: balances, target, the bonds it holds for which hires, the day's outflow and its limits. */
+  app.get("/pool", (c) => {
+    if (!bondPool) throw new DeskError(404, "no_pool", "This desk runs no bond pool: SA_BOND_POOL is off.");
+    return c.json(bondPool.status());
+  });
+
   /**
    * Moves what a pool agent holds in USDG above its floors (a day of job bonds, a board bond when the board is open to the
-   * pool, and what its automatic board work keeps) to the Safe in SA_TREASURY. Without an amount it only says what would move; with one it moves exactly
-   * that, and only if it is still the surplus. The desk must be paused and the agent free of work and open quotes.
+   * pool, and what its automatic board work keeps) to the Safe in SA_TREASURY. With the bond pool on, the floor is the
+   * board bond, one task's purchases and what its automatic board work keeps, and the surplus goes to the bond pool
+   * instead, which sends on only what is above its target. Without an amount it only says what would move; with one it
+   * moves exactly that, and only if it is still the surplus. The desk must be paused and the agent free of work and open
+   * quotes.
    */
   const sweeping = new Set<string>();
   app.post("/agents/:id/sweep", async (c) => {
@@ -312,8 +324,9 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     if (sweeping.has(id)) throw new DeskError(409, "busy", "A sweep for this agent is under way. Wait for it, then run the dry run again.");
     sweeping.add(id);
     try {
-      if (!config.treasury) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that receives the surplus.");
-      if (agent.row.kind !== "pool" || agent.row.status === "retired") throw new DeskError(409, "not_pool", "Only a pool agent's surplus moves to the Safe this way.");
+      const to = bondPool?.address ?? config.treasury;
+      if (!to) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that receives the surplus.");
+      if (agent.row.kind !== "pool" || agent.row.status === "retired") throw new DeskError(409, "not_pool", bondPool ? "Only a pool agent's surplus moves to the bond pool this way." : "Only a pool agent's surplus moves to the Safe this way.");
       if (!pause?.state()) throw new DeskError(409, "not_paused", "Pause the desk first, so no new job counts on this balance.");
       if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state)) || store.quotes.openFor(agent.row.agent_id).length) {
         throw new DeskError(409, "busy", "The agent has work under way or open quotes. Try again once they end.");
@@ -323,15 +336,15 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
       if ((reserve || boardAuto) && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
         throw new DeskError(409, "board_hold", "The agent has a board allowance outstanding. Finish or revoke it first.");
       }
-      const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n) + (boardAuto?.keeps(agent.row.agent_id) ?? 0n);
+      const floor = (bondPool ? pooledFloor(config) : poolFloor(config).bondFloor + (reserve?.bond ?? 0n)) + (boardAuto?.keeps(agent.row.agent_id) ?? 0n);
       const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
       const surplus = balance > floor ? balance - floor : 0n;
-      const view = { agentId: agent.row.agent_id, from: wallet, to: config.treasury, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };
+      const view = { agentId: agent.row.agent_id, from: wallet, to, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };
       if (amount === undefined) return c.json({ ...view, tx: null });
       if (surplus === 0n) throw new DeskError(409, "nothing_to_move", `The agent holds ${view.balance} USDG, no more than its ${view.floor} USDG floor.`);
       if (usdgToUnits(amount, "amount") !== surplus) throw new DeskError(409, "changed", `The surplus is now ${view.amount} USDG, not ${amount}. Run it again without --send to see the amount.`);
-      log.warn("ops: moving an agent's surplus to the treasury", { agent: view.agentId, amount: view.amount, to: view.to });
-      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.treasury, surplus] });
+      log.warn(`ops: moving an agent's surplus to the ${bondPool ? "bond pool" : "treasury"}`, { agent: view.agentId, amount: view.amount, to: view.to });
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, surplus] });
       try {
         const tx = await spending({ purpose: "sweep", agentId: view.agentId }, () => submit(chains.writer(agent.account), agent.account, { to: USDG, data }));
         return c.json({ ...view, tx: (await confirm(chains.reads, tx)).transactionHash });
@@ -635,8 +648,11 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   sweep <agentId> [--send <amount>]
-                               What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
-                               go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
+                               What a pool agent holds in USDG above its floors, and where it would go: the bond pool
+                               when SA_BOND_POOL is on, else the Safe in SA_TREASURY. With --send and the amount
+                               printed, it moves exactly that. The desk must be paused.
+  pool                         The bond pool: what it holds, its target, the bonds it holds for which hires, what left
+                               it today and its limits.
   funding [--batch <file>]
   holdings                     Each agent SA_PINNED_HOLDINGS names: the token, what it bought, what its wallet holds
                                now, and until when it holds it, with every buy it sent.
@@ -766,6 +782,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
     sweep: () => (args.length === 1 && rest.length === (flags.has("send") ? 3 : 1) ? ["POST", `/v1/ops/agents/${args[0]}/sweep`, flags.has("send") ? { amount: flags.get("send") } : {}] : null),
     funding: () => ["GET", flags.has("batch") ? "/v1/ops/funding/batch" : "/v1/ops/funding"],
+    pool: () => ["GET", "/v1/ops/pool"],
     holdings: () => (args.length === 0 ? ["GET", "/v1/ops/holdings"] : null),
     holding: () => {
       const [action, agentId] = args;

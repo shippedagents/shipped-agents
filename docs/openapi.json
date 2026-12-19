@@ -340,13 +340,13 @@
                     "bond": {
                       "type": "string",
                       "pattern": "^\\d+$",
-                      "description": "The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one."
+                      "description": "The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one. Where /v1/config names firstBond, a hire may carry none, and its quote says so."
                     },
                     "agents": {
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 9007199254740991,
-                      "description": "How many agents can take a hire of that price now: free for a job, with room for its bond in their rolling day of bonds, and holding the bond and the gas. A quote goes to one of them."
+                      "description": "How many agents can take a hire of that price now: free for a job, with room for its bond in their rolling day of bonds, and holding the bond and the gas. Where /v1/config names firstBond, a first hire needs no bond, so agents are counted without one, and a quote checks its own. A quote goes to one of them."
                     },
                     "of": {
                       "type": "integer",
@@ -525,6 +525,11 @@
                       "description": "The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap.",
                       "type": "string",
                       "pattern": "^\\d+$"
+                    },
+                    "firstBond": {
+                      "description": "Where set, a hire carries its bond only while the bonds on a wallet's hires in progress and those paid to it stay within what its hires paid in full and accepted earned their agents, so a first hire carries none. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond.",
+                      "type": "string",
+                      "const": "earned"
                     },
                     "hire": {
                       "description": "Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts.",
@@ -31884,7 +31889,7 @@
     },
     "/v1/ops/agents/{id}/sweep": {
       "post": {
-        "summary": "Move a pool agent's USDG above its floors to the Safe. Without an amount it only shows the surplus; with the amount shown it sends it.",
+        "summary": "Move a pool agent's USDG above its floors to the Safe, or to the bond pool when it is on. Without an amount it only shows the surplus; with the amount shown it sends it.",
         "tags": [
           "operator"
         ],
@@ -37196,6 +37201,120 @@
           },
           "404": {
             "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/pool": {
+      "get": {
+        "summary": "Shipped's bond pool: what it holds, its target, the bonds it holds for which hires, the day's outflow and its limits.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The bond pool.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This desk runs no bond pool.",
             "content": {
               "application/json": {
                 "schema": {

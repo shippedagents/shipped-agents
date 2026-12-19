@@ -166,7 +166,7 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   if (h.store.tasks.get(taskId)!.funded_at === null) h.store.tasks.update(taskId, { funded_at: Math.floor(Date.now() / 1000) });
   const following = terminal(null);
   assert.equal(await following.run(["status", taskId, "--wait", "--timeout", "1"]), EXIT.waiting, following.text());
-  assert.match(following.text(), /^The job holds the client's payment and waits for the agent's bond\.$/m);
+  assert.match(following.text(), /^The job holds the client's payment\. The agent starts next\.$/m);
   assert.doesNotMatch(following.text(), /waits for the client's payment/, "a funded job's wait does not ask for the payment again");
 
   await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)], body: "# Result\n\nThe work, in full.\n\n## Sources\n\n- [One](https://one.example)\n- [Two](https://two.example)", stuck: ["The second vendor's prices need an account."] });

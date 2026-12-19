@@ -12,7 +12,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open" | "bond_pool";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -100,7 +100,7 @@ function fundingAlerts(needs: readonly Need[], since: (key: string) => number, m
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
-export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], board = () => [], trading = () => [], paused = () => null, model = () => [], holdings, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], board = () => [], trading = () => [], paused = () => null, model = () => [], holdings, bondPool = () => [], log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
   store: Store;
   till: Pick<Till, "stuck">;
@@ -125,6 +125,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   model?: () => KeyAlert[];
   /** Pinned holdings (src/pinned/holdings.ts): a wallet holding less than it bought, or a buy with no outcome. */
   holdings?: () => Promise<{ kind: "holding_short" | "holding_open"; key: string; detail: string; since: number }[]>;
+  /** The bond pool's own (src/pool/pool.ts): readers that keep disagreeing, a send with no outcome, floors it cannot fund. */
+  bondPool?: () => { key: string; detail: string; since: number }[];
   log: Logger;
   send?: typeof fetch;
   now?: () => number;
@@ -175,6 +177,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     for (const t of trading()) alerts.push(t);
     for (const m of model()) alerts.push(m);
     for (const h of (await holdings?.().catch((error: Error) => (log.warn("alerts: pinned holdings not read", { error }), []))) ?? []) alerts.push({ ...h, since: raised.get(h.key)?.since ?? h.since });
+    for (const b of bondPool()) alerts.push({ kind: "bond_pool", ...b });
     const lag = await indexer?.().catch(() => ({ ok: false, detail: "The indexer's lag could not be read." }));
     if (lag && !lag.ok) alerts.push({ kind: "indexer_lag", key: "indexer", detail: lag.detail, since: raised.get("indexer")?.since ?? at });
     for (const [agentId, c] of checkpoints) {
