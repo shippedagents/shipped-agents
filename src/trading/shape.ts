@@ -30,7 +30,7 @@ export const roomSchema = z.strictObject({
 
 export const actionSchema = z.strictObject({
   at,
-  by: by.describe("agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."),
+  by: by.describe("agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."),
   kind: z.enum(["order", "cancel", "margin"]).describe("margin: the market's margin setting, set to the mandate's multiple of the account's value before the agent's first position there."),
   market: nullable(text),
   side: nullable(z.enum(["buy", "sell"])),
@@ -52,7 +52,15 @@ export const tradingRecordSchema = z
   .strictObject({
     mandate: nullable(mandateSchema.extend({ words: z.array(z.strictObject({ label: text, text })) })).describe("The month's mandate now, or the seat's latest one once no month carries it."),
     key: nullable(text).describe("The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends."),
-    stopped: nullable(z.strictObject({ at, by })).describe("Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."),
+    stopped: nullable(
+      z.strictObject({
+        at,
+        by,
+        flatAt: nullable(at).describe("When a run of the stop ended with nothing left open; null while the desk is still closing."),
+        runs: z.number().int().describe("How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."),
+        error: nullable(text).describe("What the last run left open, or why it failed."),
+      }),
+    ).describe("Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."),
     actions: z.array(actionSchema),
     fills: z.array(fillSchema).describe("Fills of the orders the agent placed."),
     resting: z
@@ -62,7 +70,7 @@ export const tradingRecordSchema = z
     live: nullable(
       z.strictObject({
         approved: z.boolean().describe("Whether the agent's key is still approved for the account on the venue."),
-        value: nullable(text).describe("What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued."),
+        value: nullable(text).describe("What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued."),
         unvalued: nullable(text).describe("Why the account could not be valued, when it could not."),
         positions: z.array(position),
         orders: z.array(order),

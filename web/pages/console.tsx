@@ -10,7 +10,7 @@ import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsew
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
+import { chainName, dateTime, jobMinimum, jobPrice, plural, relative, short, usdg } from "../format.ts";
 import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, partsAllowed, presetDeadline, saved as savedIn, spread, together, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
 import type { Capacity } from "../../src/shapes.ts";
 import { href, type Product } from "../routes.ts";
@@ -92,7 +92,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const now = useNow(30_000);
   const [arrived] = useState(() => startBuild(renew, fragment));
   const [draftBuild, setBuild] = useState<Build>(arrived.build);
-  const build = useMemo(() => withFixedPrice(draftBuild, config.prices), [draftBuild, config.prices]);
+  const build = useMemo(() => withFixedPrice(draftBuild, config), [draftBuild, config]);
   const [offer, setOffer] = useState<Offer>(arrived.offer);
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
   const [phase, setPhase] = useState<Phase>("terms");
@@ -203,7 +203,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   usePage(title);
 
   function update(patch: Partial<Build>) {
-    setBuild((b) => ({ ...withFixedPrice(b, config.prices), ...patch }));
+    setBuild((b) => ({ ...withFixedPrice(b, config), ...patch }));
   }
 
   const confirm = (key: StepKey) => {
@@ -241,7 +241,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     try {
       const request = { ...draft, ...(session ? { client: session.account } : {}) };
       const answer = session ? await session.reader.checkBrief(request, { sign }) : await anon.checkBrief(request);
-      setBuild((b) => (JSON.stringify(draftOf(withFixedPrice(b, config.prices))) === key ? { ...b, check: { for: draft, advice: answer } } : b));
+      setBuild((b) => (JSON.stringify(draftOf(withFixedPrice(b, config))) === key ? { ...b, check: { for: draft, advice: answer } } : b));
       return answer;
     } catch (e) {
       // A signature the client turned down leaves the answer the desk already gave.
@@ -716,7 +716,7 @@ function EntryNotice({ build }: { build: Build }) {
 function EngagementStep({ build, update, locked, err }: StepProps) {
   const { config } = useApp();
   const options: { product: Product; body: string; price: string; paid: string }[] = [
-    { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: jobPrice(config.prices), paid: "On acceptance" },
+    { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: jobPrice(config), paid: "On acceptance" },
     { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: usdg(config.prices.run), paid: "Up front, held until delivery" },
     { product: "seat", body: "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can export.", price: `${usdg(config.prices.seat)} a month`, paid: "Up front, for the month" },
   ];
@@ -821,11 +821,13 @@ function FoldedParts({ n, children }: { n: number; children: ComponentChildren }
  * agent delivers one report with a section for each. The line under it says how many agents can take it now.
  */
 function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; most: number; atOnce: number | null; partMin: string }) {
-  const { anon } = useApp();
+  const { anon, config } = useApp();
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const amount = job.amount.trim();
+  const total = unitsOf(amount);
+  const inRange = total !== null && total >= BigInt(jobMinimum(config)) && total <= BigInt(config.prices.jobMax);
   useEffect(() => {
-    if (!/^\d+(\.\d{1,6})?$/.test(amount)) return setCapacity(null);
+    if (!inRange) return setCapacity(null);
     let live = true;
     const timer = setTimeout(() => {
       anon.capacity(amount).then(
@@ -837,7 +839,7 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
       live = false;
       clearTimeout(timer);
     };
-  }, [anon, amount]);
+  }, [anon, amount, inRange]);
   const n = job.parts.length;
   const sizes = (atOnce === null ? [1, 2, 3, 5, 10] : [1, 2, 5, 10, 25, 50, 100]).filter((k) => k <= most);
   return (
@@ -899,7 +901,7 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
           </FoldedParts>
         </>
       )}
-      {capacity && (
+      {inRange && capacity && capacity.amount === String(total) && (
         <p class="field-hint" aria-live="polite">
           {capacity.agents === 0
             ? `None of this desk's ${capacity.of} agents can take a hire of ${usdg(capacity.amount)} now. Nothing is queued: ask again later, or for a smaller price.`
@@ -1156,16 +1158,16 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
   const set = (patch: Partial<Build["job"]>) => update({ job: spread({ ...job, ...patch }) });
   // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
   const amountError = err("amount") ?? councilShort(job, config);
-  const fixed = config.prices.jobMin === config.prices.jobMax;
-  const from = config.hire && BigInt(config.hire.min) > BigInt(config.prices.jobMin) ? config.hire.min : config.prices.jobMin;
-  const range = jobPrice({ jobMin: from, jobMax: config.prices.jobMax });
-  const priceNote = fixed ? `The fixed price is ${range}.` : config.hire ? `A hire on this desk is at least ${usdg(config.hire.min)}, whether one agent works it or it is split into parts. Choose a price from ${range}.` : `Choose a price from ${range}.`;
+  const min = jobMinimum(config);
+  const fixed = min === config.prices.jobMax;
+  const range = jobPrice(config);
+  const priceNote = fixed ? `The fixed price is ${range}.` : config.hire ? `Choose a total price from ${range} for the whole hire, including all parts.` : `Choose a price from ${range}.`;
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
       <Field id="c-amount" label="Price" hint={`${priceNote} You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. ${bondLine(job.amount, config)}`} error={amountError}>
         <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(config.prices.jobMin)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder={config.hire ? usdgPlain(config.hire.min) : "10"} autoComplete="off" />
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(min)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder={usdgPlain(min)} autoComplete="off" />
           <span>USDG</span>
         </div>
       </Field>

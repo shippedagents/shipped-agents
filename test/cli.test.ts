@@ -249,6 +249,18 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const declined = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"] });
   assert.equal(await declined.run(["hire", "job"]), EXIT.declined, declined.text());
   assert.equal(declined.asked.length, 7, "five fields, one retry, one confirmation");
+  assert.equal(declined.asked[2], "Price in USDG, from 1 to 10, such as 1: ", "the example starts at the least the desk takes");
+  // A desk with a hire minimum asks from that minimum.
+  const desk = h.fetcher();
+  const withMin = (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await desk(input, init);
+    if (new URL(input instanceof Request ? input.url : input.toString()).pathname !== "/v1/config") return res;
+    const config = (await res.json()) as Record<string, unknown>;
+    return Response.json({ ...config, hire: { min: "5000000", partsPerAgent: 10 } });
+  }) as typeof fetch;
+  const minimum = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"], fetch: withMin });
+  assert.equal(await minimum.run(["hire", "job"]), EXIT.declined, minimum.text());
+  assert.equal(minimum.asked[2], "Price in USDG, from 5 to 10, such as 5: ");
   assert.match(declined.text(), /Give the price in USDG with at most six decimals/);
   assert.match(declined.text(), /Nothing was signed or paid/);
 
@@ -341,15 +353,22 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
 test("hire job and hire run send --notify-email with the quote, and a seat takes none", async () => {
   const key = generatePrivateKey();
   const bodies: Record<string, unknown>[] = [];
+  const answers: string[] = [];
+  // An address of its own: the file's other tests share the default one, and a request past its limit is answered 429,
+  // which the CLI waits out and sends again.
+  const desk = h.fetcher("198.51.100.26");
   const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
-    if (request.method === "POST" && new URL(request.url).pathname === "/v1/quotes") bodies.push((await request.clone().json()) as Record<string, unknown>);
-    return h.fetcher()(request);
+    const quoting = request.method === "POST" && new URL(request.url).pathname === "/v1/quotes";
+    if (quoting) bodies.push((await request.clone().json()) as Record<string, unknown>);
+    const answer = await desk(request);
+    if (quoting) answers.push(`${answer.status} ${answer.headers.get("retry-after") ?? "-"} ${(await answer.clone().text()).slice(0, 160)}`);
+    return answer;
   }) as typeof globalThis.fetch;
   const t = terminal(key, { fetch });
   // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
   assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", "--notify-email", "ana@example.com"]), EXIT.refused, t.text());
-  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]]);
+  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]], `the desk answered: ${JSON.stringify(answers)}`);
   assert.match(t.text(), /This desk sends no email updates\./);
   const seat = terminal(key, { fetch });
   assert.equal(await seat.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--yes", "--max", "5", "--notify-email", "ana@example.com"]), EXIT.usage);

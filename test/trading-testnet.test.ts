@@ -34,7 +34,7 @@ test("the runner places and cancels one post-only order through the guard, and e
   assert.match(out, /Proof complete\./);
   assert.deepEqual(hl.resting(client.address), []);
   const sent = hl.exchanged().map((s) => (s.body.action as { type: string }).type);
-  assert.deepEqual(sent, ["approveAgent", "updateLeverage", "order", "cancel"], "only the order, its leverage and the cancel reached the venue");
+  assert.deepEqual(sent, ["approveAgent", "updateLeverage", "order", "cancelByCloid"], "only the order, its leverage and the cancel reached the venue");
   assert.ok(hl.exchanged().slice(1).every((s) => (s.body.expiresAfter as number) > 0 && s.body.vaultAddress === null));
 });
 

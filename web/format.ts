@@ -1,4 +1,4 @@
-import { usdgText } from "../src/client/checks.ts";
+import { usdgText, type DeskConfig } from "../src/client/checks.ts";
 
 /** USDG base units (6 decimals), as a string or bigint, in words a reader expects: "12.5 USDG", "1,500 USDG". */
 export const usdg = (units: string | bigint | null | undefined) => {
@@ -6,8 +6,17 @@ export const usdg = (units: string | bigint | null | undefined) => {
   return `${usdgText(BigInt(units))} USDG`;
 };
 
-export const jobPrice = ({ jobMin, jobMax }: { jobMin: string; jobMax: string }) =>
-  jobMin === jobMax ? usdg(jobMin) : `${usdg(jobMin)} to ${usdg(jobMax)}`;
+type JobPricing = Pick<DeskConfig, "prices" | "hire">;
+
+// The minimum for one part can be lower than the minimum for the whole hire.
+export const jobMinimum = ({ prices, hire }: JobPricing) =>
+  hire && BigInt(hire.min) > BigInt(prices.jobMin) ? hire.min : prices.jobMin;
+
+export function jobPrice(config: JobPricing) {
+  const min = jobMinimum(config);
+  const max = config.prices.jobMax;
+  return min === max ? usdg(min) : `${usdg(min)} to ${usdg(max)}`;
+}
 
 export const short = (address: string | null | undefined) => (address && address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : (address ?? ""));
 

@@ -1427,13 +1427,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                           }
                         },
                         "required": [
@@ -9221,13 +9221,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                           }
                         },
                         "required": [
@@ -19525,11 +19525,40 @@
                                         "client",
                                         "desk"
                                       ]
+                                    },
+                                    "flatAt": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                    },
+                                    "runs": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                    },
+                                    "error": {
+                                      "description": "What the last run left open, or why it failed.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     }
                                   },
                                   "required": [
                                     "at",
-                                    "by"
+                                    "by",
+                                    "flatAt",
+                                    "runs",
+                                    "error"
                                   ],
                                   "additionalProperties": false
                                 },
@@ -19537,7 +19566,7 @@
                                   "type": "null"
                                 }
                               ],
-                              "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                              "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                             },
                             "actions": {
                               "type": "array",
@@ -19556,7 +19585,7 @@
                                       "client",
                                       "desk"
                                     ],
-                                    "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                    "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                                   },
                                   "kind": {
                                     "type": "string",
@@ -19842,7 +19871,7 @@
                                       "description": "Whether the agent's key is still approved for the account on the venue."
                                     },
                                     "value": {
-                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                       "type": [
                                         "string",
                                         "null"
@@ -21631,11 +21660,40 @@
                                 "client",
                                 "desk"
                               ]
+                            },
+                            "flatAt": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                            },
+                            "runs": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                            },
+                            "error": {
+                              "description": "What the last run left open, or why it failed.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
                             "at",
-                            "by"
+                            "by",
+                            "flatAt",
+                            "runs",
+                            "error"
                           ],
                           "additionalProperties": false
                         },
@@ -21643,7 +21701,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                      "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                     },
                     "actions": {
                       "type": "array",
@@ -21662,7 +21720,7 @@
                               "client",
                               "desk"
                             ],
-                            "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                            "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                           },
                           "kind": {
                             "type": "string",
@@ -21948,7 +22006,7 @@
                               "description": "Whether the agent's key is still approved for the account on the venue."
                             },
                             "value": {
-                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                               "type": [
                                 "string",
                                 "null"
@@ -22509,6 +22567,15 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "order",
+                              "unanswered",
+                              "position"
+                            ],
+                            "description": "order: one of the agent's orders still resting; unanswered: an order of the agent's whose answer was lost and that may still land until its action expires, about a minute after it was signed; position: a position in the mandate's markets."
+                          },
                           "market": {
                             "type": "string"
                           },
@@ -22523,7 +22590,14 @@
                                 "type": "null"
                               }
                             ],
-                            "description": "An order of the agent's still resting, or null for a position."
+                            "description": "The resting order's id; null for the others."
+                          },
+                          "cloid": {
+                            "description": "The client order id an order of the agent's was placed with.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "size": {
                             "type": [
@@ -22539,12 +22613,14 @@
                           },
                           "small": {
                             "type": "boolean",
-                            "description": "Worth under $10, which Hyperliquid takes no order for."
+                            "description": "Worth under $10 at the market's price, which Hyperliquid takes no order for."
                           }
                         },
                         "required": [
+                          "kind",
                           "market",
                           "oid",
+                          "cloid",
                           "size",
                           "value",
                           "small"
@@ -22554,7 +22630,7 @@
                       "description": "What that read showed still open."
                     },
                     "error": {
-                      "description": "Why it is not flat, when it is not.",
+                      "description": "Why it is not flat, when it is not. The desk runs the stop again until it is, unless the seat's key is no longer approved.",
                       "type": [
                         "string",
                         "null"
@@ -22721,11 +22797,40 @@
                                     "client",
                                     "desk"
                                   ]
+                                },
+                                "flatAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                },
+                                "runs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                },
+                                "error": {
+                                  "description": "What the last run left open, or why it failed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
                                 "at",
-                                "by"
+                                "by",
+                                "flatAt",
+                                "runs",
+                                "error"
                               ],
                               "additionalProperties": false
                             },
@@ -22733,7 +22838,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                          "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                         },
                         "actions": {
                           "type": "array",
@@ -22752,7 +22857,7 @@
                                   "client",
                                   "desk"
                                 ],
-                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                               },
                               "kind": {
                                 "type": "string",
@@ -23038,7 +23143,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -23703,11 +23808,40 @@
                                     "client",
                                     "desk"
                                   ]
+                                },
+                                "flatAt": {
+                                  "anyOf": [
+                                    {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                                },
+                                "runs": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                                },
+                                "error": {
+                                  "description": "What the last run left open, or why it failed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
                                 "at",
-                                "by"
+                                "by",
+                                "flatAt",
+                                "runs",
+                                "error"
                               ],
                               "additionalProperties": false
                             },
@@ -23715,7 +23849,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                          "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                         },
                         "actions": {
                           "type": "array",
@@ -23734,7 +23868,7 @@
                                   "client",
                                   "desk"
                                 ],
-                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                               },
                               "kind": {
                                 "type": "string",
@@ -24020,7 +24154,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -40045,13 +40179,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 600,
-                    "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
+                    "description": "The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted."
                   },
                   "ends": {
                     "type": "integer",
                     "minimum": -9007199254740991,
                     "maximum": 9007199254740991,
-                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
+                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders."
                   }
                 },
                 "required": [
@@ -41267,11 +41401,40 @@
                               "client",
                               "desk"
                             ]
+                          },
+                          "flatAt": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "When a run of the stop ended with nothing left open; null while the desk is still closing."
+                          },
+                          "runs": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991,
+                            "description": "How many times the stop has run: once when the client stopped, with up to three rounds, then one round at a time until it ends flat, a minute after the last at first and twice as long each time nothing changed, up to 16 minutes."
+                          },
+                          "error": {
+                            "description": "What the last run left open, or why it failed.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
                           "at",
-                          "by"
+                          "by",
+                          "flatAt",
+                          "runs",
+                          "error"
                         ],
                         "additionalProperties": false
                       },
@@ -41279,7 +41442,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                    "description": "Since when the client has stopped the seat's trading, and how closing has gone. It holds through renewals until the client resumes."
                   },
                   "actions": {
                     "type": "array",
@@ -41298,7 +41461,7 @@
                             "client",
                             "desk"
                           ],
-                          "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                          "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live, and Stop trading run again until it ends flat."
                         },
                         "kind": {
                           "type": "string",
@@ -41584,7 +41747,7 @@
                             "description": "Whether the agent's key is still approved for the account on the venue."
                           },
                           "value": {
-                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
+                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at what selling them into the book would fetch, the account's own bids left out. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                             "type": [
                               "string",
                               "null"

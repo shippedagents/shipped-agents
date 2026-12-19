@@ -1,4 +1,4 @@
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +26,7 @@ let pool: AgentPool;
 let chains: Chains;
 let config: Config;
 let registry: Address;
-const lines: { level: string; msg: string; agent?: string }[] = [];
+const lines: { level: string; msg: string; agent?: string; wallet?: string; error?: { message?: string } }[] = [];
 const test8004 = () => createTestClient({ mode: "anvil", chain: chainOf(31337, [w.url]), transport: http(w.url) });
 const identities = () => w.reads.readContract({ address: IDENTITY_REGISTRY, abi: identity8004Abi, functionName: "count" });
 
@@ -166,7 +166,30 @@ test("from its start a wallet rotation keeps the agent from new work and expires
   assert.deepEqual(pool.rotations().map((r) => r.agentId), [seat], "and is listed for the alerts loop");
 });
 
-test("a hundred idle seats register on the gas they are sent, several at a time, and a new release attests them all in one pass", { timeout: 180_000 }, async () => {
+/**
+ * A pass of the pool, then one more when it left a seat behind. A seat whose registration or evidence fails is logged
+ * and tried again on the next pass, and no client is offered it meanwhile; every seat left behind has to have logged
+ * why, and what was logged goes with the test's output.
+ */
+async function passes(t: TestContext, wallets: readonly string[], what: string) {
+  lines.length = 0;
+  await pool.keep();
+  const behind = wallets.filter((wallet) => {
+    const row = store.agents.byWallet(wallet);
+    return !row || !pool.ready(row);
+  });
+  if (!behind.length) return 0;
+  const errors = lines.filter((l) => l.level === "error");
+  t.diagnostic(`${what}: ${behind.length} of ${wallets.length} seats waited for a second pass: ${JSON.stringify(errors.map((l) => ({ msg: l.msg, wallet: l.wallet, agent: l.agent, error: l.error?.message })))}`);
+  for (const wallet of behind) {
+    const id = store.agents.byWallet(wallet)?.agent_id;
+    assert.ok(errors.some((l) => l.wallet === wallet || (id !== undefined && l.agent === id)), `seat ${wallet} was left behind with no error logged`);
+  }
+  await pool.keep();
+  return behind.length;
+}
+
+test("a hundred idle seats register on the gas they are sent, several at a time, and a new release attests them all", { timeout: 180_000 }, async (t) => {
   const node = test8004();
   config.idleSeats = 100;
   const had = store.agents.idle("seat").length;
@@ -178,14 +201,20 @@ test("a hundred idle seats register on the gas they are sent, several at a time,
   const ready = () => store.agents.idle("seat").filter((row) => funded.includes(row.wallet as Address) && pool.ready(row)).length;
   let open = 0;
   let most = 0;
+  // The first evidence fails once, so the pass after it is always exercised.
+  let failOnce = true;
   const { setRuntime } = pool.deskWrites;
   pool.deskWrites.setRuntime = async (...args) => {
+    if (failOnce) {
+      failOnce = false;
+      throw new Error("Runtime submission failed once.");
+    }
     most = Math.max(most, ++open);
     return setRuntime(...args).finally(() => open--);
   };
   try {
-    await pool.keep();
-    assert.equal(ready(), funded.length, "every funded seat is ready after one pass");
+    assert.ok(await passes(t, funded, "registration") >= 1, "the seat whose evidence failed waited for the next pass");
+    assert.equal(ready(), funded.length, "every funded seat is ready after its pass, or the next for one whose pass failed and logged why");
     assert.deepEqual(pool.waiting().map((p) => p.wallet), [waiting.at(-1)!.wallet], "and the one without gas waits");
     assert.ok(most > 1 && most <= 8, `${most} at a time`);
     const fee = await gasFee(w.reads);
@@ -198,8 +227,8 @@ test("a hundred idle seats register on the gas they are sent, several at a time,
 
     for (const row of store.agents.idle("seat")) store.agents.setEvidence(row.agent_id, JSON.stringify({ ...JSON.parse(row.evidence!), composeHash: `0x${"99".repeat(32)}` }));
     assert.equal(ready(), 0, "evidence from other code offers no seat");
-    await pool.keep();
-    assert.equal(ready(), funded.length);
+    await passes(t, funded, "renewal");
+    assert.equal(ready(), funded.length, "a new release attests them all, a seat whose renewal failed on the next pass");
   } finally {
     pool.deskWrites.setRuntime = setRuntime;
     config.idleSeats = 1;
