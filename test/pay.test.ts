@@ -90,6 +90,32 @@ test("a failed run's payment goes back to the wallet that paid, from the till, o
   assert.ok(!/refund owed/i.test(task.error!));
 });
 
+test("a payment the desk could not check because the chain did not answer is a 503 to try again: nothing is charged or held, and the same payment goes through after", async () => {
+  const buyer = await d.client(10_000_000n);
+  const q = await d.quote(run(buyer.address));
+  const signature = await d.sign(buyer, q);
+  const before = await d.balance(buyer.address);
+  const pay = () => d.payer(buyer)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
+  d.chainDown.payer = true;
+  let res: Response;
+  try {
+    res = await pay();
+  } finally {
+    d.chainDown.payer = false;
+  }
+  const body = (await res.json()) as { error: string; detail: string };
+  assert.equal(res.status, 503, JSON.stringify(body));
+  assert.deepEqual(body, { error: "chain_unavailable", detail: "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a minute." });
+  assert.equal(res.headers.get("retry-after"), "60");
+  assert.equal(res.headers.get("payment-required"), null, "no longer an x402 refusal");
+  assert.equal(await d.balance(buyer.address), before);
+  assert.equal(d.store.tasks.forQuote(q.quoteId), undefined, "nothing was recorded for it");
+
+  const again = await pay();
+  assert.equal(again.status, 202, await again.clone().text());
+  assert.equal(before - (await d.balance(buyer.address)), RUN);
+});
+
 test("paying again with the same signature returns the same task and charges nothing", async () => {
   const { buyer, q, signature, taskId } = await paidRun();
   const balance = await d.balance(buyer.address);

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount, type PublicClient } from "viem";
+import { createTestClient, createWalletClient, custom, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
@@ -79,6 +79,27 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const chains: Chains = { chain, urls: [w.url], reads: w.reads, writer: (account) => createWalletClient({ account, chain, transport, pollingInterval: 20 }) };
   const desk = w.accounts.desk;
   const deskWrites = chains.writer(desk);
+  /**
+   * While `payer` is set, the chain does not answer the facilitator's read of a payer's code, its first read in the x402
+   * check, as an RPC that has gone away would not.
+   */
+  const chainDown = { payer: false };
+  const rpc = http(w.url)({ chain, retryCount: 0 });
+  const facilitatorChains: Chains = {
+    ...chains,
+    writer: (account) =>
+      createWalletClient({
+        account,
+        chain,
+        pollingInterval: 20,
+        transport: custom({
+          request: async ({ method, params }) => {
+            if (method === "eth_getCode" && chainDown.payer) throw new Error("HTTP request failed: the RPC did not answer.");
+            return rpc.request({ method, params });
+          },
+        }),
+      }),
+  };
 
   const mint = async (to: Address, units: bigint) => {
     const hash = await deskWrites.writeContract({ account: desk, chain, address: USDG, abi: usdg3009Abi, functionName: "mint", args: [to, units] });
@@ -236,7 +257,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     staged,
     mail,
     notices,
-    facilitator: facilitator(localFacilitator(chains, desk)),
+    facilitator: facilitator(localFacilitator(facilitatorChains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
     advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
     limits,
@@ -294,6 +315,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const opsHeaders = (method: string, path: string, body = "", signer: LocalAccount = operator) => signOperator(signer, { desk: config.publicUrl, method, path, body });
 
   return {
+    chainDown,
     trading,
     keys,
     files,

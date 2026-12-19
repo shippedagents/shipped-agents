@@ -689,6 +689,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A payment the desk could not check because the chain did not answer its read of the payer is answered 503
+  `chain_unavailable`, "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a
+  minute.", with `Retry-After: 60`, on `/v1/quotes/:id/pay`, `/v1/bundles/:id/pay` and the seat top-up route. x402
+  answered it 402 with `invalid_exact_evm_failed_to_verify_signature`, as if the signature were bad. The library counts
+  such a payment against no limit, the CLI and the MCP server name the command or call that pays the same hire again,
+  and the web shows it as a refusal to try again.
 - The client reads the chain's latest block afresh when it checks a job's evidence, so evidence posted in the last few
   seconds is found rather than missed for a cached block number.
 - A card's number that a merchant sends back is removed from everything a task records or shows, for every card the

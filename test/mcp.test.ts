@@ -16,6 +16,7 @@ import { createMcpServer, mountMcp, MCP_VERSION, NO_KEYS, type McpOptions, type 
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
 import { fakeDesk, recording } from "./fake-desk.ts";
+import { hireWorld } from "./hire-world.ts";
 
 type Result = { content: { type: string; text: string }[]; isError?: boolean };
 
@@ -275,6 +276,38 @@ test("with a key and a limit it hires and pays, and every signing tool names the
   assert.match(text(refused), /^over_limit: This seat costs 3 USDG and this client has 2 USDG of its 14 USDG limit left/);
   const { spending: _, ...status } = body(await call(mcp, "wallet_status", {}));
   assert.deepEqual(status, { wallet: signer.address, limit: "14", spent: "12", left: "2" });
+});
+
+test("a payment the desk could not check because the chain did not answer comes back as one to try again, with the call that resumes it, and costs nothing of the limit", async () => {
+  const h = await hireWorld();
+  try {
+    const buyer = await h.client(10_000_000n);
+    const shipped = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: h.fetcher(), limit: "14", maxWait: 1 });
+    const mcp = await connected({ client: shipped, signing: { address: buyer.address, limit: 14_000_000n }, hiring: remoteHiring("http://desk.test", h.fetcher()) });
+    const before = await h.balance(buyer.address);
+    const run = { docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call, noting every place you got stuck.", maxPrice: "2" };
+    h.chainDown.payer = true;
+    let refused: Result;
+    try {
+      refused = await call(mcp, "commission_run", run);
+    } finally {
+      h.chainDown.payer = false;
+    }
+    assert.equal(refused.isError, true);
+    const quoteId = /To pay again, call commission_run with resumeQuoteId ([0-9a-f-]{36})\.$/.exec(text(refused))?.[1];
+    assert.ok(quoteId, text(refused));
+    assert.match(text(refused), /^chain_unavailable: The desk could not reach the chain to check your payment\. Nothing was charged\. Try again in a minute\. /);
+    assert.doesNotMatch(text(refused), /signature|refused the payment/i);
+    assert.equal(await h.balance(buyer.address), before, "nothing was paid");
+    const { spending: _, ...status } = body(await call(mcp, "wallet_status", {}));
+    assert.deepEqual(status, { wallet: buyer.address, limit: "14", spent: "0", left: "14" });
+
+    const paid = body(await call(mcp, "commission_run", { ...run, resumeQuoteId: quoteId }));
+    assert.equal(paid.quoteId, quoteId);
+    assert.equal(before - (await h.balance(buyer.address)), 2_000_000n);
+  } finally {
+    await h.stop();
+  }
 });
 
 test("your own server verifies a report on this machine without a key, and needs a read signature only to fetch a parties report", async () => {

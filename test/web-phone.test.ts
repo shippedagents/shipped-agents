@@ -145,6 +145,39 @@ it("a team whose payment is still settling is followed on the page, with paying 
   await context.close();
 });
 
+it("a team payment the desk could not check, because the chain did not answer, is one to try again: nothing is charged and no signature is blamed", async () => {
+  for (let i = world.store.agents.idle("seat").length; i < 2; i++) await world.addAgent("seat");
+  const price = Number(world.config.prices.seat) / 1e6;
+  const wallet = await world.wallet({ usdgUnits: world.config.prices.seat * 2n });
+  const before = await world.balance(wallet.account.address);
+  const { page, context, problems } = await world.open({ ...PHONES[0]!, wallet });
+  await page.goto(`${DESK}/seats#take-seats`);
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByText(`Choose 2 to 100 seats at ${price} USDG each for a month.`).waitFor();
+  const pay = page.getByRole("button", { name: "Sign and pay for 2 seats" });
+  await pay.waitFor({ timeout: 20_000 });
+  const brief = page.getByLabel("What every seat works on", { exact: true });
+  await until(async () => {
+    if ((await brief.inputValue()) === "") await brief.fill("Answer our partner inbox and keep notes on every thread.");
+    return !(await pay.isDisabled());
+  }, "the form to take the hire", 20_000);
+  world.chainDown.payer = true;
+  try {
+    await pay.click();
+    await page.locator(".notice").filter({ hasText: "The desk could not reach the chain" }).first().waitFor({ timeout: 30_000 });
+  } finally {
+    world.chainDown.payer = false;
+  }
+  const notice = await page.locator(".notice").filter({ hasText: "The desk could not reach the chain" }).first().innerText();
+  assert.match(notice, /Nothing was charged\. Try again in a minute\./);
+  assert.doesNotMatch(notice, /signature|refused/i);
+  assert.doesNotMatch(await page.locator("main").innerText(), /refused the payment|The desk said no/i);
+  assert.equal(await world.balance(wallet.account.address), before, "nothing was charged");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("on a phone the wallet prompt opens in reach, and the task page fits after signing", async () => {
   const found: string[] = [];
   for (const phone of PHONES) {
