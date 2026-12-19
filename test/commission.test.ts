@@ -17,7 +17,7 @@ const skillHash = keccak256(stringToBytes("example research bundle"));
 const skill = { id: "sample-forecast", version: 1, skillVersion: "2.0.0", hash: skillHash };
 const hosts = ["api.example.test"];
 const domain = { name: "Example Forecast", version: "1" };
-const type = "PayoutLines(address holder,string week,PayoutLine[] lines,uint64 time,uint64 nonce)PayoutLine(uint32 outcome,string market,string side,uint16 probabilityBps)";
+const type = "Estimates(address holder,string week,Estimate[] lines,uint64 time,uint64 nonce)Estimate(uint32 outcome,string market,string side,uint16 probabilityBps)";
 const fields = {
   holder: { is: "signer" }, week: { is: "utcWeek" }, lines: { items: [1, 20] },
   "lines[].outcome": { range: ["0", "4294967295"], distinct: true },
@@ -26,7 +26,7 @@ const fields = {
   time: { is: "now", within: 120 }, nonce: { is: "fresh" },
 };
 const config = loadConfig({
-  ...DEV_PRICES, SA_CHAIN_ID: "4663", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100",
+  ...DEV_PRICES, SA_CHAIN_ID: "4663", SA_PRICE_JOB_MIN: "4", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100",
   ...sealed({
     SA_INVITED_SINGLE_JOBS: "1",
     SA_PINNED_HOLDINGS: JSON.stringify([holdingPin]),
@@ -44,8 +44,8 @@ const disclosure = {
   weeks: ["2028-01-10", "2028-01-17"], wallets: [{ id: "7", wallet: WALLET }],
 };
 const request = quoteRequest.parse({
-  product: "job", agent: "7", client: PAYER, reviewer: "0x0000000000000000000000000000000000003003", amount: "5",
-  title: "One probability report", brief: `Commissioned research. See ${page}. Check receipt ${tx}. Submit one PayoutLines batch only if eligible.`,
+  product: "job", agent: "7", client: PAYER, reviewer: "0x0000000000000000000000000000000000003003", amount: "4",
+  title: "One probability report", brief: `Commissioned research. See ${page}. Check receipt ${tx}. Submit one Estimates batch only if eligible.`,
   visibility: "parties", deadline: now + 14 * 86400, skills: [skill.id],
 });
 const quote = buildQuote(request, {

@@ -23,16 +23,17 @@ const disclosure = z.strictObject({
 const readRoster = (url: string) => fetchDocument(url, { limits: { maxBytes: 8192, timeoutMs: 5000, idleMs: 3000 } });
 
 /** After the desk verifies the signed quote and its live skill. No brief text or remote content enters the system prompt. */
-export async function verifiedForecast(terms: Terms, config: Pick<Config, "pinnedSigning" | "pinnedHoldings" | "invitedSingleJobs">, held: (agentId: string) => HoldingView | undefined, now: number, read = readRoster): Promise<boolean> {
+export async function verifiedForecast(terms: Terms, config: Pick<Config, "pinnedSigning" | "pinnedHoldings" | "invitedSingleJobs" | "prices">, held: (agentId: string) => HoldingView | undefined, now: number, read = readRoster): Promise<boolean> {
   const { signs, agentId, agentWallet, catalog, deadline, brief } = terms;
   if (!signs?.skillHash) return false;
   const pin = config.pinnedSigning.find((p) => p.agentId === agentId);
-  if (!pin?.skill || signs.skillHash.toLowerCase() !== pin.skill.hash || pin.primaryType !== "PayoutLines") return false;
+  if (!pin?.skill || signs.skillHash.toLowerCase() !== pin.skill.hash) return false;
+  if (!pin.fields.some((f) => f.path === "lines[].probabilityBps")) return false;
   const hold = config.pinnedHoldings.find((p) => p.agentId === agentId);
   const skill = catalog?.[0];
   const mismatch = () => new DeskError(409, "commission_mismatch", "The signed job, pinned wallet and disclosed commission must agree. Nothing was charged.");
   if (terms.product !== "job" || !privateHire(terms) || !config.invitedSingleJobs || !terms.invitedSingle || terms.parts || terms.subagents || terms.workroom || terms.trading) throw mismatch();
-  if (terms.payment !== "shipped-job" || terms.price.amount !== "5000000" || terms.price.asset !== caip10(USDG, 4663)) throw mismatch();
+  if (terms.payment !== "shipped-job" || terms.price.amount !== config.prices.jobMin.toString() || terms.price.asset !== caip10(USDG, 4663)) throw mismatch();
   if (terms.skills.length !== 1 || catalog?.length !== 1 || !skill || skill.id !== terms.skills[0] || !skill.skillVersion || skill.hash.toLowerCase() !== pin.skill.hash) throw mismatch();
   if (!isAddressEqual(pin.wallet, agentWallet) || !pin.payers.some((payer) => isAddressEqual(payer, terms.client)) || !isAddressEqual(signs.signer, agentWallet)) throw mismatch();
   if (signs.domain !== domainSeparator({ domain: pin.domain }) || signs.type !== keccak256(stringToBytes(pin.encodeType)) || signs.perWeek !== 1 || pin.perWeek !== 1) throw mismatch();

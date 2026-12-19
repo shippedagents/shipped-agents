@@ -1419,7 +1419,7 @@ request that does not load that skill goes to another free agent; one that names
 `skill_unavailable`) with the catalog skill to name in `skills`. A quote whose message changed before it was accepted
 is refused at accept (409 `signer_changed`). Nothing is recorded or charged either way.
 
-For a private 5 USDG invitation using a skill pinned for `PayoutLines`, the desk checks the worker's recorded
+For a private invitation at the configured job minimum with a pinned forecast skill, the desk checks the worker's recorded
 purchase, signing terms, approved host and public commission disclosure
 before reviewing the signed brief. The brief must cite the receipt, the word `Commissioned` and the public link. The roster
 must cover the two UTC weeks ending at the holding deadline. With a sole pinned host of `api.example.com`, the desk reads
