@@ -483,6 +483,9 @@ export function openStore(dataDir: string) {
       paidBefore: (client: string) => !!one("select 1 from tasks where lower(client) = lower(?) and product = 'job' and earned = 1 limit 1", client),
       /** Whether any client has. */
       anyPaid: () => !!one("select 1 from tasks where product = 'job' and earned = 1 limit 1"),
+      /** Runner hires recorded since `since`, of one client's or of every client's: what the test machine's daily limits count. */
+      runnerSince: (since: number, client?: string) =>
+        Number(one<{ n: number }>(`select count(*) as n from tasks t join quotes q on q.id = t.quote_id where t.parent is null and t.created_at >= ? and json_extract(q.terms, '$.runner') = 1${client ? " and lower(t.client) = lower(?)" : ""}`, since, ...(client ? [client] : []))!.n),
       /** How many job hires were accepted from `since` on. */
       jobsSince: (since: number) => Number(one<{ n: number }>("select count(*) as n from tasks where product = 'job' and parent is null and created_at >= ?", since)!.n),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */

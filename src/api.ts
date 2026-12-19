@@ -23,6 +23,9 @@ import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import type { LauncherRoutes } from "./workroom/launcher.ts";
+import type { RunnerOffers } from "./quote.ts";
+import { mountSecrets as mountTestSecrets } from "./runner/secrets.ts";
+import { CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -159,6 +162,8 @@ export interface ApiDeps {
   files?: WorkroomFiles | null;
   /** The routes the runner polls, on a desk whose workrooms run on the runner's machine. */
   runnerRoutes?: LauncherRoutes | null;
+  /** What that desk offers of its test machine, and whether a runner checked in lately. */
+  runner?: (RunnerOffers & { proof: boolean; steps: number; live: () => boolean }) | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
@@ -167,7 +172,7 @@ export interface ApiDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, runnerRoutes = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, runnerRoutes = null, runner = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -330,6 +335,13 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
+  // A runner hire's test secrets are a few KiB each, under the limit every request has.
+  mountTestSecrets(app, files?.secrets ?? null, async (quote, signature) => {
+    const row = store.quotes.get(quote);
+    if (!row) return false;
+    const message = messageFromJson(row.message);
+    return signedEngagement(reads, message.client, engagementTypedData(config.chainId, desk.registry, message), signature as Hex);
+  });
 
   // A bundle is checked whole before x402 is asked for anything: its signatures, its seats and its total. A bundle that
   // is already paid answers with its seats, so a retry never pays twice.
@@ -496,7 +508,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       seats: "/v1/seats",
       sessionHoursMax: SESSION_HOURS,
     };
-    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, proof: runner.proof, steps: runner.steps, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every

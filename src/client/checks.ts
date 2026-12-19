@@ -116,6 +116,8 @@ export interface Words {
   signs?: { signer: string; domain: string; type: string; perWeek: number; skillHash?: string };
   /** The desk priced this private job under its hire minimum for an invited client. */
   invitedSingle?: true;
+  /** A runner hire's test machine: its sites, hosts, browser and the names of its test secrets. */
+  runner?: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] };
 }
 
 /**
@@ -128,10 +130,10 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [], inputs: [], checks: [] };
   const part = quote.private ?? fail("terms", "The quote holds no private part, so the brief and title it was made for cannot be checked. Nothing was signed; ask for a new quote.");
   const parsed = privateTermsSchema.safeParse(part);
-  if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
+  if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true, (terms as { runner?: unknown }).runner === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
   if (parsed.data!.signs && parsed.data!.signs.signer.toLowerCase() !== terms.agentWallet.toLowerCase()) fail("terms", "The quote's signer is not the agent's own wallet. Nothing was signed.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}), ...(parsed.data!.invitedSingle ? { invitedSingle: true as const } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}), ...(parsed.data!.invitedSingle ? { invitedSingle: true as const } : {}), ...(parsed.data!.runner ? { runner: parsed.data!.runner } : {}) };
 }
 
 /**
@@ -189,6 +191,9 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (files(words.inputs) !== files(request.inputs)) fail("request", "The files in the quote are not the ones you listed. Nothing was signed.");
     const tests = (list: readonly { command: string; timeoutSeconds: number }[] | undefined) => canonical((list ?? []).map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })));
     if (tests(words.checks) !== tests(request.product === "job" ? request.checks : undefined)) fail("request", "The acceptance checks in the quote are not the ones you wrote. Nothing was signed.");
+    // The test machine as asked: the same sites, hosts and secret names in the same order, and the browser or not.
+    const machine = (r: { sites?: readonly string[]; hosts?: readonly string[]; browser?: boolean; secrets?: readonly string[] } | undefined) => (r ? canonical({ sites: r.sites ?? [], hosts: r.hosts ?? [], browser: r.browser === true, secrets: r.secrets ?? [] }) : null);
+    if (machine(words.runner) !== machine(request.runner)) fail("request", request.runner ? "The test machine in the quote is not the one you asked for: its sites, hosts, browser or secrets differ. Nothing was signed." : "The quote runs the work on a test machine, which you did not ask for. Nothing was signed.");
   }
   const visibility = request.visibility ?? "parties";
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);

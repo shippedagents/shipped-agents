@@ -66,6 +66,7 @@ const termsFields = {
   renews: nullable(decimal).optional().describe("For a renewal: the engagement of the seat month it continues."),
   figure: z.strictObject({ seed: uuid, version: z.number().int() }).optional().describe("The picture of the order as the client's build drew it: the draft's id that seeds it and the version of the picture the order is pinned to. The web app draws the same picture from these on the task page."),
   workroom: z.literal(true).optional().describe("The agent works in a workroom with no network, and every tool that reaches outside the desk closes at its first command. Always private to the parties."),
+  runner: z.literal(true).optional().describe("With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names."),
   issuedAt: z.number().int(),
   validUntil: z.number().int(),
 };
@@ -152,6 +153,15 @@ export const privateTermsSchema = z
     inputs: inputsSchema.optional().describe("A workroom hire's files, each by name, size and sha256: the client uploads each before accepting, and the agent reads them in /in. Absent when it brings none."),
     checks: checksSchema.optional().describe("A workroom job's acceptance checks, each a command and its timeout: once the agent delivers, the desk runs each on the delivered files in a fresh workroom, and records whether it passed. Absent when the job names none."),
     evidence: z.literal(EVIDENCE).optional().describe("With checks, and only then: what they decide."),
+    runner: z
+      .strictObject({
+        sites: z.array(z.string().max(253)).max(50).describe("Hosts the agent opens as pages and tests, each proven by its proof file."),
+        hosts: z.array(z.string().max(253)).max(50).describe("Other hosts the pages or the commands may reach."),
+        browser: z.boolean().describe("Whether the agent has a browser on the sites."),
+        secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/)).max(50).describe("The names of the client's sealed test secrets: never a value, nor a hash of one."),
+      })
+      .optional()
+      .describe("A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire."),
     parts: z
       .array(z.strictObject({
         amount: units.describe("The part's share of the price."),
@@ -185,10 +195,12 @@ export const privateTermsSchema = z
 
 /**
  * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills, caps and a trading
- * mandate for a seat alone, parts for a job alone, files for a workroom hire alone, and acceptance checks, with what
- * they decide, for a workroom job alone.
+ * mandate for a seat alone, parts for a job alone, files for a workroom hire alone, acceptance checks, with what
+ * they decide, for a workroom job alone, and a test machine for a runner hire alone, which is a workroom hire.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; signs?: unknown; invitedSingle?: true }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; signs?: unknown; invitedSingle?: true; runner?: unknown }, workroom = false, runner = false) =>
+  runner === (part.runner !== undefined) &&
+  (!runner || (workroom && product !== "seat")) &&
   (part.subagents === undefined || part.parts !== undefined) &&
   (part.signs === undefined || (product === "job" && part.parts === undefined)) &&
   (part.invitedSingle === undefined || (product === "job" && part.parts === undefined)) &&

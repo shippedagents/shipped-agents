@@ -1,0 +1,220 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keccak256, stringToBytes, zeroAddress } from "viem";
+import { canonical } from "@shippedcalls/sdk";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { openEnclave } from "../src/enclave.ts";
+import { buildQuote, privateHash, QuoteError, quoteRequest, termsOf, type PrivateTerms, type RunnerOffers } from "../src/quote.ts";
+import { privateFits, privateTermsSchema, termsV2Schema } from "../src/terms-shape.ts";
+import { wordsOf } from "../src/client/checks.ts";
+import { proofRefusal } from "../src/runner/proof.ts";
+import { testSecrets } from "../src/runner/secrets.ts";
+import { CODE_HOSTS, SECRET_BYTES_MAX } from "../src/runner/wire.ts";
+import { openStore } from "../src/store.ts";
+import { SIGNATURE_HEADER } from "../src/workroom/wording.ts";
+import { deskWorld, type DeskWorld } from "./desk-world.ts";
+import { publicDns } from "./tool-world.ts";
+
+const CLIENT = "0x00000000000000000000000000000000000C1E07";
+const now = () => Math.floor(Date.now() / 1000);
+const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.test" });
+const ctx = { config, provider: zeroAddress, agentId: 7n, agentWallet: "0x00000000000000000000000000000000000A9E17" as const, now: now(), registry: zeroAddress, shell: true, runner: { browser: true, network: true, secrets: true } as RunnerOffers | null };
+const job = (runner: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) =>
+  quoteRequest.parse({ product: "job", client: CLIENT, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "5", deadline: now() + 86_400, reviewer: "0x000000000000000000000000000000000000BEEF", workroom: true, ...(runner ? { runner } : {}), ...extra });
+const refused = (request: ReturnType<typeof job>, code: string, options: Partial<typeof ctx> = {}) => assert.throws(() => buildQuote(request, { ...ctx, ...options }), (e: QuoteError) => e.code === code || assert.fail(`${e.code}: ${e.message}`));
+
+test("a runner hire is a workroom job or run that names its test machine; anything else is refused with what to change", () => {
+  const site = { sites: ["app.example.com"], browser: true };
+  refused(job(site, { workroom: undefined }), "workroom_needed");
+  refused(job(site), "runner_unavailable", { runner: null });
+  refused(job({ sites: ["a.example.com", "b.example.com", "c.example.com", "d.example.com", "e.example.com", "f.example.com"] }), "bad_runner");
+  refused(job({ hosts: Array.from({ length: 21 }, (_, n) => `h${n}.example.com`) }), "bad_runner");
+  for (const host of ["127.0.0.1", "localhost", "printer.local", "App.Example.com", "staging.internal"]) refused(job({ sites: [host] }), "bad_runner");
+  refused(job({ sites: ["app.example.com"], hosts: ["app.example.com"] }), "bad_runner");
+  refused(job({ secrets: ["deployer_key"] }), "bad_runner");
+  refused(job({ secrets: ["PATH"] }), "bad_runner");
+  refused(job({ secrets: ["A", "A"] }), "bad_runner");
+  refused(job({ secrets: Array.from({ length: 11 }, (_, n) => `KEY_${n}`) }), "bad_runner");
+  refused(job({ browser: true }), "bad_runner");
+  refused(job(site), "runner_browser_off", { runner: { browser: false, network: true, secrets: true } });
+  refused(job({ hosts: ["rpc.example.org"] }), "runner_network_off", { runner: { browser: true, network: false, secrets: true } });
+  refused(job({ secrets: ["DEPLOYER_KEY"] }), "runner_secrets_off", { runner: { browser: true, network: true, secrets: false } });
+  // A shell with the code hosts alone needs none of the three.
+  assert.equal(buildQuote(job({}), { ...ctx, runner: { browser: false, network: false, secrets: false } }).terms.runner, true);
+  const message = (() => {
+    try {
+      buildQuote(job({ sites: ["10.0.0.1"] }), ctx);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return "";
+  })();
+  assert.match(message, /is not a host name in lowercase/);
+});
+
+test("a runner quote's public terms say runner and nothing more; its private part names the sites, hosts and secrets by name", () => {
+  const q = buildQuote(job({ sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] }), ctx);
+  assert.deepEqual([q.terms.workroom, q.terms.runner, q.terms.visibility], [true, true, "parties"]);
+  assert.doesNotMatch(q.document, /example\.com|DEPLOYER_KEY/, "nothing of the machine in the public terms");
+  assert.equal(termsV2Schema.safeParse(JSON.parse(q.document)).success, true);
+  assert.deepEqual(q.private.runner, { sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.equal(q.terms.private, privateHash(q.private));
+  const row = { terms: q.document, private: canonical(q.private) };
+  assert.deepEqual(termsOf(row).runner, q.private.runner);
+  assert.deepEqual(wordsOf({ terms: JSON.parse(q.document), private: q.private } as never).runner, q.private.runner);
+  // The two halves agree or neither is read: a runner part on terms without runner, or runner terms without the part.
+  const { runner: _, ...without } = q.private;
+  const parsed = privateTermsSchema.parse(q.private);
+  assert.equal(privateFits("job", parsed, true, true), true);
+  assert.equal(privateFits("job", parsed, true, false), false);
+  assert.equal(privateFits("job", privateTermsSchema.parse(without), true, true), false);
+  assert.equal(privateFits("job", parsed, false, true), false, "a test machine goes with a workroom");
+  assert.throws(() => termsOf({ terms: canonical({ ...JSON.parse(q.document), runner: undefined }), private: canonical(q.private) }), /does not fit/);
+});
+
+test("terms without a runner read and hash exactly as before it", () => {
+  const recorded = JSON.parse(readFileSync(new URL("./fixtures/workroom-terms-before-runner.json", import.meta.url), "utf8")) as { terms: string; private: string; termsHash: string };
+  assert.equal(keccak256(stringToBytes(recorded.terms)), recorded.termsHash);
+  const terms = termsOf(recorded);
+  assert.equal(terms.runner, undefined);
+  assert.equal(privateHash(JSON.parse(recorded.private) as PrivateTerms), terms.private);
+  assert.equal(privateFits("job", privateTermsSchema.parse(JSON.parse(recorded.private)), true), true);
+  // A workroom quote made now, without a runner, has the same fields as one made before.
+  const fresh = buildQuote(job(undefined, { inputs: [{ name: "rows.csv", size: 1843211, sha256: "9f".repeat(32) }], checks: [{ command: "test -s /work/out/rows.csv", timeoutSeconds: 10 }] }), ctx);
+  assert.deepEqual(Object.keys(JSON.parse(fresh.document)).sort(), Object.keys(JSON.parse(recorded.terms)).sort());
+  assert.deepEqual(Object.keys(fresh.private).sort(), Object.keys(JSON.parse(recorded.private)).sort());
+  assert.doesNotMatch(fresh.document + canonical(fresh.private), /runner/);
+});
+
+test("a site's proof file has to name the client, read once over https through the desk's net guard", async () => {
+  const asked: string[] = [];
+  const serve = (text: string, status = 200) => ({ resolve: publicDns, transport: async (request: Request) => (asked.push(request.url), new Response(text, { status })) });
+  assert.equal(await proofRefusal(["app.example.com"], CLIENT, serve(`# who may test this site\n ${CLIENT.toLowerCase()} \n`)), null);
+  assert.deepEqual(asked, ["https://app.example.com/.well-known/shipped-agents.txt"]);
+  assert.match((await proofRefusal(["app.example.com"], CLIENT, serve("0x000000000000000000000000000000000000dead\n")))!, /^https:\/\/app\.example\.com\/\.well-known\/shipped-agents\.txt does not name your wallet\. Add a line with 0x00000000000000000000000000000000000C1E07 alone to that file, then ask again\.$/);
+  assert.match((await proofRefusal(["app.example.com"], CLIENT, serve("not here", 404)))!, /could not read https:\/\/app\.example\.com\/\.well-known\/shipped-agents\.txt \(The server answered 404\)/);
+  // A site whose name resolves inside a private network is never reached.
+  let reached = false;
+  const inside = await proofRefusal(["app.example.com"], CLIENT, { resolve: async () => [{ address: "10.1.2.3", family: 4 }], transport: async () => ((reached = true), new Response(CLIENT)) });
+  assert.match(inside!, /could not read/);
+  assert.equal(reached, false);
+});
+
+test("test secrets are sealed by name, replaced until the hire is accepted, revealed only for the names the terms carry, and dropped when the quote lapses", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-secrets-"));
+  try {
+    const store = openStore(dir);
+    const { sealer } = await openEnclave({ dataDir: dir, dev: true });
+    const secrets = testSecrets({ db: store.db, sealer, store });
+    const q = buildQuote(job({ secrets: ["DEPLOYER_KEY", "STAGING_PASSWORD"] }), ctx);
+    const id = q.terms.quoteId;
+    store.quotes.add({ id, product: "job", agent_id: "7", client: CLIENT, caller: null, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: "{}", price: "5000000", private: canonical(q.private), expires_at: now() + 3_600 });
+    assert.match(secrets.unsent(id, "accept")!, /^The desk has not received your test secrets DEPLOYER_KEY and STAGING_PASSWORD, which this hire's terms name\. Nothing was signed or recorded\./);
+    secrets.put(id, "DEPLOYER_KEY", Buffer.from("0xold"));
+    secrets.put(id, "DEPLOYER_KEY", Buffer.from("0x" + "11".repeat(32)));
+    assert.deepEqual(secrets.held(id), [{ name: "DEPLOYER_KEY", received: true }, { name: "STAGING_PASSWORD", received: false }]);
+    assert.match(secrets.unsent(id, "pay")!, /your test secret STAGING_PASSWORD.*Nothing was charged/);
+    assert.throws(() => secrets.put(id, "OTHER", Buffer.from("x")), { code: "not_in_terms" });
+    assert.throws(() => secrets.put(id, "STAGING_PASSWORD", Buffer.alloc(SECRET_BYTES_MAX + 1, 0x61)), { code: "secret_too_large" });
+    assert.throws(() => secrets.put(id, "STAGING_PASSWORD", Buffer.alloc(0)), { code: "empty_secret" });
+    assert.throws(() => secrets.put(id, "STAGING_PASSWORD", Buffer.from([0xff, 0xfe])), { code: "bad_secret" });
+    secrets.put(id, "STAGING_PASSWORD", Buffer.from("hunter22"));
+    assert.equal(secrets.unsent(id, "accept"), null);
+    assert.deepEqual(secrets.reveal(id), { DEPLOYER_KEY: "0x" + "11".repeat(32), STAGING_PASSWORD: "hunter22" });
+    const raw = JSON.stringify(store.db.prepare("select * from runner_secrets").all());
+    assert.doesNotMatch(raw, /hunter22|1111111111/, "sealed at rest");
+    assert.equal(secrets.sweep(), 0, "kept while the quote is open");
+    store.db.prepare("update quotes set expires_at = ? where id = ?").run(now() - 1, id);
+    assert.throws(() => secrets.put(id, "STAGING_PASSWORD", Buffer.from("again")), { code: "quote_expired" });
+    assert.equal(secrets.sweep(), 1);
+    assert.deepEqual(secrets.reveal(id), {});
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+let d: DeskWorld;
+let live = true;
+const proofs: string[] = [];
+before(async () => {
+  d = await deskWorld({
+    env: { SA_SHELL: "1" },
+    runner: {
+      live: () => live,
+      proof: (sites, client) => proofRefusal(sites, client, { resolve: publicDns, transport: async (request) => (proofs.push(request.url), new Response(new URL(request.url).host === "app.example.com" ? `${client}\n` : "nobody\n")) }),
+    },
+  });
+  const agent = await d.addAgent("pool");
+  await d.mint(d.store.agents.get(agent)!.wallet as `0x${string}`, 50_000_000n);
+});
+after(() => d.stop());
+
+const runnerJob = (client: string, reviewer: string, runner: Record<string, unknown>) => ({ product: "job", client, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "10", deadline: now() + 7 * 86_400, reviewer, workroom: true, runner });
+const errorOf = async (res: Response) => [res.status, ((await res.json()) as { error?: string }).error ?? null] as const;
+
+test("the desk says what its test machine offers in /v1/config, and offers workrooms only while the machine is checked in", async () => {
+  const config = async () => (await (await d.request("/v1/config")).json()) as { workroom: boolean; runner: Record<string, unknown> };
+  live = true;
+  const on = await config();
+  assert.equal(on.workroom, true);
+  assert.deepEqual(on.runner, { live: true, browser: true, network: true, secrets: true, proof: true, steps: 300, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: [...CODE_HOSTS] });
+  live = false;
+  const off = await config();
+  assert.deepEqual([off.workroom, off.runner.live], [false, false]);
+  live = true;
+});
+
+test("a runner quote is refused while the machine is offline, past the day's limits, and for a site that does not name the client", async () => {
+  const client = await d.client(10_000_000n);
+  const reviewer = await d.client();
+  live = false;
+  const offline = await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["app.example.com"], browser: true }));
+  assert.equal(offline.status, 503);
+  assert.equal(offline.headers.get("retry-after"), "300");
+  assert.equal(((await offline.json()) as { error: string }).error, "runner_unavailable");
+  live = true;
+  proofs.length = 0;
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["app.example.com", "other.example.net"], browser: true }))), [400, "site_unproven"]);
+  assert.deepEqual(proofs, ["https://app.example.com/.well-known/shipped-agents.txt", "https://other.example.net/.well-known/shipped-agents.txt"]);
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["127.0.0.1"] }))), [400, "bad_runner"]);
+  const quote = await d.quote(runnerJob(client.address, reviewer.address, { sites: ["app.example.com"], browser: true }));
+  assert.equal((quote as unknown as { terms: { runner: boolean } }).terms.runner, true);
+  // Three runner hires of this wallet in the last day: a fourth is not quoted.
+  for (let n = 0; n < 3; n++) {
+    const q = await d.quote(runnerJob(client.address, reviewer.address, {}));
+    d.store.tasks.add({ id: crypto.randomUUID(), product: "job", quote_id: q.quoteId, engagement_id: null, agent_id: d.store.quotes.get(q.quoteId)!.agent_id, client: client.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "ended" });
+  }
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, {}))), [429, "runner_client_limit"]);
+  const other = await d.client();
+  assert.equal((await d.post("/v1/quotes", runnerJob(other.address, reviewer.address, {}))).status, 201, "another wallet still has its own");
+});
+
+test("test secrets go in with the client's signature, are listed by name and never answered, and the hire waits for every one", async () => {
+  const client = await d.client(10_000_000n);
+  const reviewer = await d.client();
+  const quote = await d.quote(runnerJob(client.address, reviewer.address, { secrets: ["DEPLOYER_KEY"] }));
+  const quoteId = quote.quoteId;
+  const signature = await d.sign(client, quote as never);
+  const put = (value: string, sig: string | null = signature, name = "DEPLOYER_KEY") => d.request(`/v1/quotes/${quoteId}/secrets/${name}`, { method: "PUT", body: value, headers: sig ? { [SIGNATURE_HEADER]: sig } : {} });
+  assert.deepEqual(await errorOf(await put("0xabc", null)), [404, "not_found"], "without the signature, the same 404 as for any quote");
+  const early = await d.post(`/v1/quotes/${quoteId}/accept`, { signature });
+  assert.equal(early.status, 409);
+  assert.deepEqual(await early.json(), { error: "secrets_missing", detail: `The desk has not received your test secret DEPLOYER_KEY, which this hire's terms name. Nothing was signed or recorded. Send it to PUT /v1/quotes/${quoteId}/secrets/{name} with the signature you made over the quote in x-engagement-signature, then accept again.` });
+  const stored = await put("0x" + "22".repeat(32));
+  assert.equal(stored.status, 201);
+  const text = await stored.text();
+  assert.deepEqual(JSON.parse(text), { name: "DEPLOYER_KEY", stored: true });
+  assert.doesNotMatch(text, /2222/);
+  const listed = await d.request(`/v1/quotes/${quoteId}/secrets`, { headers: { [SIGNATURE_HEADER]: signature } });
+  assert.deepEqual(await listed.json(), { secrets: [{ name: "DEPLOYER_KEY", received: true }] });
+  assert.equal(listed.headers.get("cache-control"), "private, no-store");
+  assert.deepEqual(await errorOf(await put("x", signature, "OTHER")), [404, "not_in_terms"]);
+  const accepted = await d.post(`/v1/quotes/${quoteId}/accept`, { signature });
+  assert.ok([201, 202].includes(accepted.status), await accepted.clone().text());
+  assert.deepEqual(await errorOf(await put("0xnew")), [409, "quote_used"]);
+  assert.deepEqual(d.files!.secrets!.reveal(quoteId), { DEPLOYER_KEY: "0x" + "22".repeat(32) });
+});

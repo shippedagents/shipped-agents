@@ -254,6 +254,7 @@ const ROUTES: Record<string, string> = {
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
+  "src/runner/secrets.ts": "`/v1/quotes/{quoteId}/secrets`",
   "src/seats.ts": "`/v1/seats`",
   "src/sessions.ts": "`/v1/seats` reads and messages on a read session or a session over your seats",
   "src/secrets.ts": "`/v1/seats/{agentId}/secrets`",

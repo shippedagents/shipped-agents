@@ -55,6 +55,20 @@ const workroom = z
 const inputs = inputsSchema
   .optional()
   .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+/**
+ * A runner hire: the workroom runs on Shipped's test machine, with a browser on the client's own sites, the hosts the
+ * pages and commands need, and the client's sealed test secrets. The exact limits are the desk's (`/v1/config` runner);
+ * these bounds only keep the request small.
+ */
+const runner = z
+  .strictObject({
+    sites: z.array(z.string().max(253)).max(50).default([]).describe("Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes."),
+    hosts: z.array(z.string().max(253)).max(50).default([]).describe("Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable."),
+    browser: z.boolean().default(false).describe("Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site."),
+    secrets: z.array(z.string().max(64)).max(50).default([]).describe("Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only."),
+  })
+  .optional()
+  .describe("Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.");
 /** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
 const checks = checksSchema
   .optional()
@@ -141,6 +155,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     workroom,
     inputs,
     checks,
+    runner,
     parts,
     notifyEmail,
     subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
@@ -160,6 +175,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     inputs,
     // Named here only to be refused with the reason: a run has no reviewer to weigh them.
     checks,
+    runner,
     modelKey,
     notifyEmail,
   }),

@@ -318,7 +318,22 @@ export const configSchema = z.strictObject({
   work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
-  workroom: z.boolean().optional().describe("Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote."),
+  workroom: z.boolean().optional().describe("Whether this desk offers workrooms now: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote. On a desk whose workrooms run on its test machine, true only while that machine is checked in."),
+  runner: z
+    .strictObject({
+      live: z.boolean().describe("Whether the test machine checked in lately. While it is offline, a quote with runner is refused with runner_unavailable."),
+      browser: z.boolean().describe("Whether a hire may ask for the browser."),
+      network: z.boolean().describe("Whether a hire may name sites and hosts of its own."),
+      secrets: z.boolean().describe("Whether a hire may name test secrets."),
+      proof: z.boolean().describe("Whether each site must serve /.well-known/shipped-agents.txt naming the client's wallet before the desk quotes."),
+      steps: z.number().int().describe("The most browser steps one run may take."),
+      sitesMax: z.number().int(),
+      hostsMax: z.number().int(),
+      secretsMax: z.number().int(),
+      codeHosts: z.array(z.string()).describe("The public code hosts every runner workroom may reach, whatever the hire names."),
+    })
+    .optional()
+    .describe("On a desk whose workrooms run on Shipped's test machine: what a hire may ask of it with runner. The machine is outside the attested enclave."),
   workroomArchiveMax: z.number().int().optional().describe("On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier."),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units, modelReserve: units.optional().describe("The least allowance left under a seat's model cap and any cap across seats to start one model request, including the handling fee. Only metered use is billed.") }),
   trading: z

@@ -61,6 +61,10 @@ import { partsNow } from "./subagents/table.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
+import { proofRefusal } from "./runner/proof.ts";
+import { testSecrets } from "./runner/secrets.ts";
+import { runnerSettings } from "./runner/settings.ts";
+import type { RunnerDesk } from "./desk.ts";
 import { INPUT_BYTES_MAX, uploadSeconds } from "./workroom/wording.ts";
 import type { Server as HttpServer } from "node:http";
 import { DSTACK_SOCKET, shellRefusal, shellSettings, workrooms, type Launcher } from "./workroom/launcher.ts";
@@ -136,6 +140,8 @@ export interface BootOptions {
   scripted?: boolean;
   /** Starts the workrooms of hires that ask for one. Without it, SA_SHELL=1 is refused. */
   launcher?: Launcher;
+  /** How a runner hire's sites are proven at its quote: each site's proof file, read through the net guard, unless given. */
+  runnerProof?: RunnerDesk["proof"];
   /** Where a dstack CVM serves its socket; a desk that finds it refuses SA_SHELL=1. Tests point it elsewhere. */
   dstackSocket?: string;
   /** The chain readers whose agreement the bond pool's sends wait for: one per RPC host unless given. Tests only. */
@@ -342,7 +348,18 @@ export async function boot(config: Config, options: BootOptions) {
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
-  const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
+  // A runner hire's test secrets are sealed in the store until its workroom closes.
+  const runnerSet = runnerSettings(env);
+  const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store, secrets: runnerSet ? testSecrets({ db: store.db, sealer: enclave.sealer, store }) : null }) : null;
+  const runner: RunnerDesk | null =
+    runnerSet && files?.secrets
+      ? {
+          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, proof: runnerSet.proof, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
+          live: () => !options.launcher?.offline?.(),
+          proof: options.runnerProof ?? ((sites, client) => proofRefusal(sites, client, { env })),
+          unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route),
+        }
+      : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue, store.db), log });
   wipers.push(trading.wiper);
   // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
@@ -371,7 +388,7 @@ export async function boot(config: Config, options: BootOptions) {
     const forgotten = forgetNotices(store.db);
     if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
   }
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, runner, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -487,6 +504,7 @@ export async function boot(config: Config, options: BootOptions) {
     trading: config.trading.on ? trading : null,
     files,
     runnerRoutes: options.launcher?.routes ?? null,
+    runner: runner && runnerSet ? { ...runner.offers, steps: runnerSet.steps, live: runner.live } : null,
     modelKeys: clientKeys,
     config,
     chains,

@@ -19,11 +19,12 @@ import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
 import { createNotices } from "../src/notices.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { createDesk, type DeskDeps, type Pool, type Screening } from "../src/desk.ts";
+import { createDesk, type DeskDeps, type Pool, type RunnerDesk, type Screening } from "../src/desk.ts";
 import type { Advise } from "../src/briefs.ts";
 import { createScreen } from "../src/screen.ts";
 import { stagedSkills } from "../src/skills/staged.ts";
 import { workroomFiles } from "../src/workroom/files.ts";
+import { testSecrets } from "../src/runner/secrets.ts";
 import { shellSettings } from "../src/workroom/launcher.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { keystore } from "../src/keystore.ts";
@@ -70,7 +71,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck, bondPool = null, quick }: { facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
+export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck, bondPool = null, quick }: { runner?: { offers?: Partial<RunnerDesk["offers"]>; live?: () => boolean; proof?: RunnerDesk["proof"] }; facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -207,7 +208,12 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   // A desk that offers workrooms keeps their files in a folder of their own, outside the data folder.
   const shell = shellSettings(config.env);
   const shellDir = shell.on ? (shell.dir ?? mkdtempSync(join(tmpdir(), "sa-shell-"))) : null;
-  const files = shellDir ? workroomFiles({ settings: { ...shell, dir: shellDir }, sealer: enclave.sealer, store }) : null;
+  const files = shellDir ? workroomFiles({ settings: { ...shell, dir: shellDir }, sealer: enclave.sealer, store, secrets: runner ? testSecrets({ db: store.db, sealer: enclave.sealer, store }) : null }) : null;
+  // A desk whose workrooms run on the test machine, as boot wires it, with the machine's state and the proof check the test's.
+  const runnerDesk: RunnerDesk | null =
+    runner && files?.secrets
+      ? { offers: { browser: true, network: true, secrets: true, proof: true, perClientDay: 3, perDay: 20, ...runner.offers }, live: runner.live ?? (() => true), proof: runner.proof ?? (async () => null), unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route) }
+      : null;
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
   if (trading) wipers.push(trading.wiper);
@@ -227,7 +233,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     },
   });
   const notices = config.notices && createNotices({ db: store.db, sealer: enclave.sealer, provider: mailProvider, mail: mail.senders, perDay: config.notices.perDay, publicUrl: config.publicUrl, tasks: store.tasks, payments: (taskId) => till.forTask(taskId), now: () => Math.floor(Date.now() / 1000) });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}), listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, runner: runnerDesk, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}), listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
@@ -241,6 +247,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const featured = openFeatured({ db: store.db, store, terms: (task) => deskApi.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: featuredCheck ?? readerCheck({ fetch: (input, init) => fetcher()(input, init), publicUrl: config.publicUrl, chainId: 31337, rpc: w.url, registry: w.registry }) });
   const app = createApi({
     files,
+    runner: runnerDesk ? { ...runnerDesk.offers, steps: 300, live: runnerDesk.live } : null,
     modelKeys,
     config,
     chains,
