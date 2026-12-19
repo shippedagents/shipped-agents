@@ -29,11 +29,15 @@ const AGAIN = "Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet
 /** What anvil passes on when its RPC no longer serves the state of the block the fork started from. */
 const STALE = /historical state \S* ?is not available|missing trie node/i;
 const LOCAL_TIMEOUT = /The request took too long to respond\.[\s\S]{0,40}URL: http:\/\/(127\.0\.0\.1|localhost)/;
+/** What anvil passes on, often as a revert reason, when its RPC failed a read of state the fork had not read yet. */
+const FETCH_FAILED = /failed to get (account|storage) for 0x/;
+/** What Shipped's SDK says when no endpoint it was given answered; the fork scripts point it at the fork. */
+const SDK_UNANSWERED = /Robinhood Chain did not answer on any RPC endpoint/;
 /**
  * The lines a fork script prints when its fork is the trouble: `ForkError`'s when the fork could not start or its RPC
  * failed it, and `forkTrouble`'s own lines, which a script prints in place of what anvil said.
  */
-const FORK_STOPPED = /Every Robinhood Chain RPC endpoint tried turned this machine away|anvil stopped before the fork started|The fork's RPC did not answer within|The fork has gone stale:|The fork's RPC refused a request with HTTP|The fork's RPC could not be reached\.|A request to the fork did not answer in time/;
+const FORK_STOPPED = /Every Robinhood Chain RPC endpoint tried turned this machine away|anvil stopped before the fork started|The fork's RPC did not answer within|The fork has gone stale:|The fork's RPC refused a request with HTTP|The fork's RPC could not be reached\.|A request to the fork did not answer in time|The fork could not fetch state it had not read yet|The fork did not answer a read by Shipped's SDK/;
 
 /** The fork did not start: the message is the one line a script prints. `reason` is set when the RPC turned it away. */
 class ForkError extends Error {
@@ -82,6 +86,8 @@ function troubleOf(text: string): { line: string; reason: string } | null {
   const status = /HTTP error (\d{3}) with body/.exec(text)?.[1];
   if (status) return { reason: `HTTP ${status}`, line: `The fork's RPC refused a request with HTTP ${status} instead of a JSON-RPC answer. ${AGAIN}` };
   if (/error sending request/.test(text)) return { reason: "no connection", line: `The fork's RPC could not be reached. ${AGAIN}` };
+  if (FETCH_FAILED.test(text)) return { reason: "a read it could not fetch", line: `The fork could not fetch state it had not read yet from its RPC. ${AGAIN}` };
+  if (SDK_UNANSWERED.test(text)) return { reason: "no answer to the SDK", line: `The fork did not answer a read by Shipped's SDK, while it waited on its RPC. ${AGAIN}` };
   return null;
 }
 
