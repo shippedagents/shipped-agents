@@ -6,9 +6,11 @@
 // the secrets is literal, so the compose hash dstack measures fixes the image and every setting. The script refuses an
 // image that is not pinned by digest, a setting that is a secret or not one the desk reads, a setting the template
 // writes itself, values the desk's own config loader or spending policy rejects, a data directory off the volume the
-// template mounts and a port the template does not route to. Values are written double-quoted, or single-quoted when
-// they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
-// `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
+// template mounts and a port the template does not route to. A release runs workrooms only on the runner, with
+// SA_SHELL=1, SA_SHELL_LAUNCHER=runner and SA_RUNNER_KEYS: without them it refuses every workroom and runner setting,
+// and with them the docker launcher's. Values are written double-quoted, or single-quoted when they hold a double
+// quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one `phala deploy
+// --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
 import { autoSettings } from "../src/board/auto.ts";
 import { boardSettings, dedicatedBoard } from "../src/board/chain.ts";
 import { boardFleet } from "../src/board/fleet.ts";
@@ -22,15 +24,28 @@ import { poolSettings } from "../src/pool/settings.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
 import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
+import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
+import { workerSettings } from "../src/worker.ts";
+import { shellRefusal, shellSettings } from "../src/workroom/launcher.ts";
 
 const IMAGE = /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:\/[a-z0-9][a-z0-9._-]*)+(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$/;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 // Printable ASCII but a single quote, a dollar sign and a backslash, so a value is one YAML scalar with no escapes.
 const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
+/** Where the template mounts the workroom hires' files with the runner on. */
+const FILES = "/files";
+// The runner's secret arrives encrypted, never in the release file, so the checks that read it take a well-formed stand-in.
+const SECRET_STAND_IN = "00".repeat(32);
 
-/** Every setting the desk reads that a release may write: all but SA_DEV and the secrets. The tests keep it in step with src/. */
-export const SETTINGS: ReadonlySet<string> = new Set(
-  `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
+/** The docker launcher's settings. It runs workrooms beside the desk, so no release names them. */
+export const DOCKER_SETTINGS: readonly string[] = ["SA_SHELL_IMAGE", "SA_SHELL_SLOTS", "SA_SHELL_UID_BASE"];
+
+/**
+ * Every setting the desk reads that a release may write: all but SA_DEV, the docker launcher's and the secrets. It
+ * writes the workroom and runner settings only with the runner on. The tests keep it in step with src/.
+ */
+export const SETTINGS: ReadonlySet<string> = new Set([
+  ...`SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
    SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
     SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_HIRE_MIN SA_HIRE_BOND_CAP SA_HIRE_PARTS_PER_AGENT SA_SUBAGENTS SA_SUBAGENT_PARTS SA_SUBAGENT_OUTPUT_TOKENS SA_HIRE_MODEL_CAP SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS SA_POOL_AGENTS SA_MAX_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
@@ -49,8 +64,10 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
    SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
    SA_BOND_POOL SA_POOL_BOND_MAX SA_POOL_OPEN_BONDS SA_POOL_DAY_OUT SA_POOL_DAY_ETH SA_POOL_HEADROOM SA_POOL_SWAP_USDG SA_POOL_CLIENT_OPEN SA_POOL_FIRST_WAITING
-   SA_REPORT_BOARD SA_BOARD_PARALLEL SA_BOARD_RESERVE_USDG SA_BOARD_AUTO SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR`.split(/\s+/),
-);
+   SA_REPORT_BOARD SA_BOARD_PARALLEL SA_BOARD_RESERVE_USDG SA_BOARD_AUTO SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR
+   SA_SHELL SA_SHELL_LAUNCHER SA_SHELL_DIR SA_SHELL_COMMANDS SA_SHELL_MAX_SECONDS SA_SHELL_ARCHIVE_MAX SA_SHELL_ARCHIVE_QUOTA SA_SHELL_INPUT_QUOTA`.split(/\s+/),
+  ...RUNNER_SETTINGS,
+]);
 
 export interface Release {
   release: string;
@@ -69,12 +86,16 @@ export function renderCompose(template: string, release: Release): string {
   // The template writes the settings that go with what it builds itself, such as the proxies the desk trusts.
   const fixed = Object.fromEntries([...template.matchAll(/^ {6}(SA_[A-Z0-9_]+): "([^"]*)"$/gm)].map((m) => [m[1]!, m[2]!]));
   const settings = Object.entries(release.settings).filter(([, value]) => value !== "").sort(([a], [b]) => a.localeCompare(b));
+  const values = Object.fromEntries(settings);
+  // The runner runs workrooms on its own machine, never beside the desk in its CVM.
+  const runner = values.SA_SHELL === "1" && values.SA_SHELL_LAUNCHER === "runner" && Boolean(values.SA_RUNNER_KEYS);
   for (const [name, value] of settings) {
     if (name in fixed) throw new Error(`${name} is set by the template, for the ingress it puts in front of the desk.`);
     if (isSecretSetting(name)) throw new Error(`${name} is a secret: pass it as an encrypted variable, never in the release file.`);
     if (name === "SA_DEV") throw new Error("SA_DEV has no place in a release.");
-    // A workroom never runs beside the desk in its CVM, so a release names none of the shell's settings, off included.
-    if (name.startsWith("SA_SHELL")) throw new Error(`${name} has no place in a release: a release never runs workrooms.`);
+    // Without the runner a release runs no workrooms, so it names none of their settings, off included.
+    if (!runner && (name.startsWith("SA_SHELL") || RUNNER_SETTINGS.includes(name))) throw new Error(`${name} has no place in a release without the runner: a release runs workrooms only on the runner, with SA_SHELL=1, SA_SHELL_LAUNCHER=runner and SA_RUNNER_KEYS.`);
+    if (DOCKER_SETTINGS.includes(name)) throw new Error(`${name} belongs to the docker launcher, which no release runs: a release runs workrooms on the runner.`);
     // Mainnet trading waits on its own review, so no release file can turn it on.
     if (name === "SA_TRADING_MAINNET") throw new Error("SA_TRADING_MAINNET has no place in a release: a release trades on Hyperliquid's testnet at most.");
     // The pinned settings name the targets of a commission: the release measures their hash alone.
@@ -82,11 +103,11 @@ export function renderCompose(template: string, release: Release): string {
     if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }
-  const values = Object.fromEntries(settings);
   // The mail key and webhook secret arrive encrypted, beside the settings. Loaded as the desk will receive them, a release
-  // that turns on report-ready emails with mail's provider and domain renders.
+  // that turns on report-ready emails with mail's provider and domain renders. The runner's secret arrives the same way.
   const mail = values.SA_EMAIL_PROVIDER && values.SA_EMAIL_DOMAIN ? { SA_EMAIL_API_KEY: "encrypted", SA_EMAIL_WEBHOOK_SECRET: "encrypted" } : {};
-  const config = loadConfig({ ...values, ...mail, ...fixed });
+  const runnerSecret = runner ? { SA_RUNNER_SECRET: SECRET_STAND_IN } : {};
+  const config = loadConfig({ ...values, ...mail, ...runnerSecret, ...fixed });
   dedicatedBoard(values);
   poolSettings(values, config);
   if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
@@ -113,6 +134,12 @@ export function renderCompose(template: string, release: Release): string {
   if (backupDir !== "/data" && !backupDir.startsWith("/data/")) throw new Error(`SA_BACKUP_DIR must be on the volume mounted at /data, not ${config.backups.dir}: anywhere else the scheduled backups are gone after a restart.`);
   if (config.port !== 8080) throw new Error("SA_PORT must be 8080, the port the template routes to and health-checks.");
   if (values.SA_HOST) throw new Error("SA_HOST is left out of a release: the desk listens on every interface, so the ingress reaches it.");
+  if (runner) {
+    if (values.SA_SHELL_DIR !== FILES) throw new Error(`SA_SHELL_DIR must be ${FILES} with the runner on, the volume the template mounts for the workroom hires' files${values.SA_SHELL_DIR ? `, not ${values.SA_SHELL_DIR}` : ""}.`);
+    runnerSettings({ ...values, ...runnerSecret });
+    const refusal = shellRefusal({ settings: shellSettings(values), dev: false, cvm: true, launcher: true, dataDir: config.dataDir, margin: workerSettings(values).margin });
+    if (refusal) throw new Error(refusal);
+  }
   screenSettings(values);
   const chains = chainRegistry(values);
   policyOf(config.caps, [], { ...capSettings(values), registry: chains });
@@ -123,11 +150,17 @@ export function renderCompose(template: string, release: Release): string {
   const rpcs = [...chains.chains.keys()].filter((id) => id !== config.chainId).sort((a, b) => a - b).map((id) => `      SA_RPC_URL_${id}: \${SA_RPC_URL_${id}}\n`).join("");
   // The sealed pinned settings arrive encrypted, and only in a release that measures their hash.
   const pinned = values.SA_PINNED_SHA256 ? "      SA_PINNED: ${SA_PINNED}\n" : "";
+  // With the runner on, the hires' files get their own volume, and the desk's answers to the runner their key.
+  const only = (line: string) => (runner ? `${line}\n` : "");
   const out = template
+    .replace(/^##.*\n/gm, "")
     .replace("{{IMAGE}}", release.image)
     .replace("{{SETTINGS}}", block)
+    .replace("{{FILES_MOUNT}}\n", only(`      - shipped-agents-files:${FILES}`))
+    .replace("{{RUNNER_SECRET}}\n", only("      SA_RUNNER_SECRET: ${SA_RUNNER_SECRET?set it to the 32-byte secret the runner holds, in hex}"))
     .replace("{{PINNED}}\n", pinned)
     .replace("{{CHAIN_RPCS}}\n", rpcs)
+    .replace("{{FILES_VOLUME}}\n", only("  shipped-agents-files:"))
     .replace("{{DOMAIN}}", release.domain)
     .replace("{{GATEWAY_DOMAIN}}", release.gatewayDomain);
   if (/\{\{[A-Z_]+\}\}/.test(out)) throw new Error("The template has a placeholder this script does not fill.");

@@ -29,6 +29,7 @@ import { openapi } from "../src/openapi.ts";
 import { RULES as BOARD_RULES } from "../src/board/rules.ts";
 import { RULES } from "../src/skills/rules.ts";
 import { cell as tableCell, DESK } from "./api-docs.ts";
+import { DOCKER_SETTINGS } from "./release-compose.ts";
 
 export const ROOT = join(import.meta.dirname, "..");
 const at = (...parts: string[]) => join(ROOT, ...parts);
@@ -172,7 +173,8 @@ function kindOf(s: Setting): string {
   if (s.name.startsWith("SHIPPED_AGENTS_") || s.name === "SA_OPERATOR_KEY") return s.secret ? "Client, secret" : "Client";
   if (!s.name.startsWith("SA_") && s.name !== "BLOCKED_PAYEES") return s.secret ? "Tooling, secret" : "Tooling";
   if (s.name === "SA_FORK_TEST") return "Tooling";
-  if (s.name === "SA_DEV" || s.name.startsWith("SA_SHELL")) return "Development only";
+  // The other workroom settings are measured in a release that runs workrooms on the runner.
+  if (s.name === "SA_DEV" || DOCKER_SETTINGS.includes(s.name)) return "Development only";
   if (isSecretSetting(s.name)) return "Desk, secret";
   if ((SEALED_SETTINGS as readonly string[]).includes(s.name)) return "Desk, sealed";
   return "Desk, measured";
