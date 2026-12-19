@@ -13,6 +13,14 @@
 
 export type Intent = "credentials" | "address" | "links" | "software";
 
+/** A zero-width joiner or non-joiner between two Latin, Cyrillic or Greek letters, which only hides a word there. */
+const HIDDEN = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]\p{M}*[\u200c\u200d]+[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}]/u;
+/**
+ * The text without the zero-width joiners that Persian, some Hindi and emoji are written with, so a rule reads what a
+ * person sees. A text that hides one inside a Latin, Cyrillic or Greek word keeps them all, and CODE refuses it.
+ */
+export const unjoined = (text: string) => (HIDDEN.test(text) ? text : text.replace(/[\u200c\u200d]/g, ""));
+
 /** Scripts whose letters pass for Latin ones, and the Greek letters that do. */
 const LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Lisu}]/u;
 const GREEK = /[a-z][ΑΒΕΖΗΙΚΜΝΟΡΤΥΧαικνορτυχ]|[ΑΒΕΖΗΙΚΜΝΟΡΤΥΧαικνορτυχ][a-z]/u;
