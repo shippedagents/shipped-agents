@@ -699,6 +699,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A release file that turns on report-ready emails (`SA_CLIENT_NOTICES=1`) renders: the renderer now loads its settings
+  with the mail key and webhook secret present, as the desk receives them encrypted, when the file names mail's provider
+  and domain. It refused every such release before.
 - A payment the desk could not check because the chain did not answer its read of the payer is answered 503
   `chain_unavailable`, "The desk could not reach the chain to check your payment. Nothing was charged. Try again in a
   minute.", with `Retry-After: 60`, on `/v1/quotes/:id/pay`, `/v1/bundles/:id/pay` and the seat top-up route. x402

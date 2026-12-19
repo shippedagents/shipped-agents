@@ -83,7 +83,10 @@ export function renderCompose(template: string, release: Release): string {
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }
   const values = Object.fromEntries(settings);
-  const config = loadConfig({ ...values, ...fixed });
+  // The mail key and webhook secret arrive encrypted, beside the settings. Loaded as the desk will receive them, a release
+  // that turns on report-ready emails with mail's provider and domain renders.
+  const mail = values.SA_EMAIL_PROVIDER && values.SA_EMAIL_DOMAIN ? { SA_EMAIL_API_KEY: "encrypted", SA_EMAIL_WEBHOOK_SECRET: "encrypted" } : {};
+  const config = loadConfig({ ...values, ...mail, ...fixed });
   dedicatedBoard(values);
   poolSettings(values, config);
   if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
