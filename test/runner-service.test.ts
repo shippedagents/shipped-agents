@@ -20,7 +20,7 @@ import type { RoomTimes } from "../runner/room.ts";
 import { runnerService } from "../runner/service.ts";
 import { readState } from "../runner/state.ts";
 import { scriptedDesk } from "./runner-desk.ts";
-import { scriptedLauncher, type Behaviour } from "./runner-guest.ts";
+import { scriptedLauncher, type Behaviour } from "./runner-vm.ts";
 
 /**
  * The runner service against a scripted desk and scripted VMs: the real service, desk client, relay and egress proxy,
