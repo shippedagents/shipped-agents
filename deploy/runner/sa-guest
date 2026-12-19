@@ -41,4 +41,5 @@ prepare
 # The egress forwarder: the job's and the browser's proxy on 127.0.0.1:3128, as a uid of its own.
 setpriv --reuid="$EGRESS" --regid="$EGRESS" --clear-groups --no-new-privs -- \
   socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr "VSOCK-CONNECT:2:$EGRESS_PORT" &
-exec socat "VSOCK-CONNECT:2:$STREAM_PORT" "EXEC:$SUPERVISOR"
+# The runner listens before it boots the VM; the connection is tried for ten seconds all the same.
+exec socat "VSOCK-CONNECT:2:$STREAM_PORT,retry=100,interval=0.1" "EXEC:$SUPERVISOR"

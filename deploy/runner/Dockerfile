@@ -140,3 +140,11 @@ RUN DEBIAN_SNAPSHOT="${DEBIAN_SNAPSHOT}" BUN_RELEASE="${BUN_RELEASE}" FOUNDRY_RE
 
 FROM scratch AS image
 COPY --from=disk /out/ /
+
+# Not part of the image: QEMU and socat, for CI's check that the image boots as the runner boots it
+# (deploy/runner/boot-check, test/runner-boot.ts).
+FROM debian AS boot
+RUN apt-install qemu-system-arm socat \
+ && apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY deploy/runner/boot-check /usr/local/bin/boot-check
+ENTRYPOINT ["/usr/local/bin/boot-check"]

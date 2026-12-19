@@ -1,0 +1,26 @@
+#!/bin/bash
+# Boots the runner's VM image under QEMU the way the runner boots it under Apple's Virtualization framework: the kernel
+# and initrd given directly, the root disk and a blank work disk on virtio, the console on hvc0, vsock for the stream,
+# no network device. The workroom's stream, vsock port 1024 on the host side, is this script's stdin and stdout, so a
+# test can say what the runner says. CI runs it in the boot stage's container (deploy/runner/Dockerfile):
+#
+#   docker run -i --device /dev/vhost-vsock -v IMAGE:/image:ro -v LOGS:/logs shipped-agents-runner-boot
+#
+# With /dev/kvm passed too, the VM runs on KVM; without it, emulated, which is slower but boots the same.
+set -euo pipefail
+
+accel=tcg
+cpu=max
+if [ -c /dev/kvm ]; then
+  accel=kvm
+  cpu=host
+fi
+truncate -s 6G /tmp/work.img
+qemu-system-aarch64 -machine virt,gic-version=max -accel "$accel" -cpu "$cpu" -smp 2 -m 3072 \
+  -nodefaults -no-user-config -display none \
+  -kernel /image/vmlinux -initrd /image/initrd.img -append "console=hvc0 root=/dev/vda rw quiet" \
+  -drive if=none,id=root,file=/image/rootfs.img,format=raw,snapshot=on -device virtio-blk-pci,drive=root \
+  -drive if=none,id=work,file=/tmp/work.img,format=raw -device virtio-blk-pci,drive=work \
+  -device virtio-serial-pci -chardev file,id=console,path=/logs/console.log -device virtconsole,chardev=console \
+  -device "vhost-vsock-pci,guest-cid=${GUEST_CID:-3}" -nic none > /logs/qemu.log 2>&1 &
+exec socat VSOCK-LISTEN:1024 STDIO

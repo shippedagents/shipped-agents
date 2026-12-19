@@ -284,6 +284,7 @@ jobs:
           id=$(deploy/runner/build.sh "$RUNNER_TEMP/image")
           echo "RUNNER_IMAGE=$id" >> "$GITHUB_ENV"
           ls -l "$RUNNER_TEMP/image"
+          df -h / "$RUNNER_TEMP"
           { echo "runner image $id"; echo '```'; cat "$RUNNER_TEMP/image/SHA256SUMS" "$RUNNER_TEMP/image/image.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       # Chromium's sandbox makes user namespaces. The VM's kernel allows them; Ubuntu's AppArmor holds them back from a
       # container unless told otherwise.
@@ -294,6 +295,13 @@ jobs:
             --tmpfs /work:rw,exec,nosuid,nodev,size=3g --tmpfs /in:rw,noexec,nosuid,nodev,size=256m \
             -v "$PWD:/repo:ro" -w /repo -e RUNNER_GUEST=vm shipped-agents-runner \
             node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-guest.ts
+      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
+      # formatted at boot, Chromium sandboxed, and the supervisor over vsock. On KVM where the machine offers it.
+      - name: Boot the image and speak to its supervisor
+        run: |
+          sudo modprobe vhost_vsock
+          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
+          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
       - name: Compress the image
         run: |
           mkdir "$RUNNER_TEMP/artifact"

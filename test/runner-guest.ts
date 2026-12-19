@@ -78,8 +78,23 @@ async function prepared() {
   return { dir: "/", args: ["--vm"], work: "/work", evidence: "/evidence" };
 }
 
+/**
+ * Waits for the guests before this one to end, killing any still there after 20 s. In the image every guest has the
+ * same uids, and one still finishing kills every process of the browser's uid, the next guest's browser included.
+ */
+async function earlierEnded() {
+  for (const c of children) {
+    if (c.exitCode !== null || c.signalCode !== null) continue;
+    const ended = once(c, "exit");
+    const timer = setTimeout(() => c.kill("SIGKILL"), 20_000);
+    await ended;
+    clearTimeout(timer);
+  }
+}
+
 /** A guest given its setup: the hello it sent, the answer to the setup, and the workroom said hello to at protocol 2. */
 async function guest({ browser = false, network = true, secrets = SECRETS as Record<string, string>, kind = "build" as "build" | "acceptance" } = {}) {
+  await earlierEnded();
   const where = await prepared();
   const instance = randomBytes(16).toString("hex");
   const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", SUPERVISOR, "serve", ...where.args, "--browser", BROWSER], { stdio: ["pipe", "pipe", "pipe"] });
@@ -150,8 +165,12 @@ test("commands get the proxy and the secrets, and what they print of a secret is
   assert.equal(slow.out, "[secret:DEPLOYER_KEY]\n");
   const fetched = await run(g.room, `curl -fsS http://${SITE}/app.js; echo; curl -sS -o /dev/null -w '%{http_code}\\n' http://${ELSEWHERE}/`);
   assert.equal(fetched.out, "window.fromCdn = true;\n403\n", fetched.err);
-  // The image's Node, as the job runs it, takes the proxy from the environment.
-  if (VM) assert.equal((await run(g.room, `node -e 'fetch("http://${CDN}/app.js").then((r) => r.text()).then(console.log)'`)).out, "window.fromCdn = true;\n");
+  // The image's Node, as the job runs it, takes the proxy from the environment. Its fetch() reaches even a plain http
+  // host through CONNECT, which the runner's proxy takes only to port 443, so the plain http module is what is shown.
+  if (VM) {
+    const fromNode = await run(g.room, `node -e 'require("node:http").get("http://${CDN}/app.js", (r) => r.pipe(process.stdout))'`);
+    assert.equal(fromNode.out, "window.fromCdn = true;", fromNode.err);
+  }
   await g.room.close();
   const none = await guest({ network: false, secrets: {} });
   assert.equal((await run(none.room, `env | grep -ci proxy || true`)).out.trim(), "0");
