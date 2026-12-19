@@ -301,10 +301,10 @@ test("an open waits while the runner is full or holds work back, and is taken on
   const held = await h.desk.waitBeat((b) => b.rooms.length === 0);
   assert.deepEqual([held.accepting, held.why, held.free], [false, "vfkit is not installed at /opt/homebrew/bin/vfkit.", 1]);
   h.vms.refuse(null);
-  assert.equal((await h.desk.waitBeat(() => true)).why, "The kernel reports memory pressure.");
+  assert.equal((await h.desk.waitBeat(() => true)).why, "The kernel reports memory pressure (level 2).");
   h.machine.level = 1;
   h.machine.swap = 9 * 2 ** 30;
-  assert.equal((await h.desk.waitBeat((b) => b.why !== "The kernel reports memory pressure.")).why, "Swap in use is 9 GiB, at or over 8 GiB.");
+  assert.equal((await h.desk.waitBeat((b) => b.why !== "The kernel reports memory pressure (level 2).")).why, "Swap in use is 9 GiB, at or over 8 GiB.");
   h.machine.swap = 0;
   h.machine.free = 12 * 2 ** 30;
   assert.equal((await h.desk.waitBeat((b) => !b.why?.startsWith("Swap"))).why, "Only 12 GiB of disk is free, under the 20 GiB floor.");

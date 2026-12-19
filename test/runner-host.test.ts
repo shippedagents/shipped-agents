@@ -40,7 +40,7 @@ const MAC = { cores: 12, memory: 24 * 2 ** 30 };
 test("the settings take an https desk origin, at most two slots, and no VM bigger than half the cores or a quarter of the memory", () => {
   const dir = scratch();
   const path = join(dir, "config.json");
-  assert.deepEqual(loadConfig(path, MAC), { desk: "https://desk.shippedagents.com", image: null, slots: 1, cpus: 2, memoryMiB: 3072, workDiskMiB: 6144, rootDiskMiB: 4096, diskFloorGiB: 20, vfkit: "/opt/homebrew/bin/vfkit" });
+  assert.deepEqual(loadConfig(path, MAC), { desk: "https://desk.shippedagents.com", image: null, slots: 1, cpus: 2, memoryMiB: 3072, workDiskMiB: 6144, rootDiskMiB: 4096, diskFloorGiB: 20, pressureLevel: 2, vfkit: "/opt/homebrew/bin/vfkit" });
   const refused = (value: unknown, pattern: RegExp, options = {}) => {
     writeFileSync(path, JSON.stringify(value));
     assert.throws(() => loadConfig(path, MAC, options), pattern);
