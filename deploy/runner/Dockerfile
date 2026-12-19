@@ -52,16 +52,20 @@ ARG SOLC_BUILD=solc-linux-arm64-v0.8.36+commit.8a079791
 ARG SOLC_SHA256=3907c0ad4e33650ced040473d7bd7d9837a7675bd40628236f9d97f9ab3657c5
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Debian's cloud kernel boots the VM directly, its initrd carrying the virtio drivers for the disks. Then systemd, socat
-# for vsock, e2fsprogs for the work disk, the job's tools, fonts, and the libraries Playwright lists for Chromium on
-# Debian 12. initramfs-tools honours SOURCE_DATE_EPOCH, so the initrd comes out the same each build.
+# Debian's cloud kernel boots the VM directly, its initrd carrying the virtio drivers for the disks and the console:
+# under Apple's framework hvc0 is the guest's one console, and its driver is a module, so the initrd loads it before
+# anything else and the boot's messages reach the runner's console log. Then systemd, socat for vsock, e2fsprogs for
+# the work disk, the job's tools, fonts, and the libraries Playwright lists for Chromium on Debian 12.
+# initramfs-tools honours SOURCE_DATE_EPOCH, so the initrd comes out the same each build.
 RUN apt-install systemd systemd-sysv udev kmod initramfs-tools linux-image-cloud-arm64 \
       socat e2fsprogs procps python3 git curl ca-certificates jq xz-utils bzip2 \
       fontconfig fonts-liberation fonts-noto-core fonts-noto-color-emoji \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 \
       libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 \
       libxrandr2 libfontconfig1 libfreetype6 \
- && apt-get clean
+ && apt-get clean \
+ && printf '%s\n' virtio_pci virtio_console >> /etc/initramfs-tools/modules \
+ && update-initramfs -u -k all
 
 # Bun, Foundry's forge, cast and anvil, and the solc the Foundry check builds with, each checked by its SHA-256. solc
 # sits where svm keeps compilers; the boot copies it into the job's HOME, so forge finds it without a network.

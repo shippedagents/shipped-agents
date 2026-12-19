@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { access, constants, open, stat } from "node:fs/promises";
+import { access, chmod, constants, open, stat } from "node:fs/promises";
 import { chmodSync, closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
@@ -76,7 +76,12 @@ export async function jobSockets(dir: string, egress: (socket: Socket) => void):
 }
 
 /** The guest kernel's command line: the console on the first virtio console, root on the first disk. */
-export const CMDLINE = "console=hvc0 root=/dev/vda rw quiet";
+/**
+ * The guest's kernel command line. Apple's framework gives a Linux guest no console but the virtio one, whose driver
+ * loads only from the initrd: with hvc0 alone named, the kernel finds no console at all and the boot stalls before the
+ * initrd runs. tty0 is built in, so the boot goes on, and hvc0 takes over the console once its driver loads.
+ */
+export const CMDLINE = "console=tty0 console=hvc0 root=/dev/vda rw quiet";
 const MIB = 1 << 20;
 
 /**
@@ -145,6 +150,8 @@ export function vfkitLauncher(options: VfkitOptions): VmLauncher {
       try {
         const root = join(job.dir, "root.img");
         await promisify(execFile)("/bin/cp", ["-c", join(options.image, "rootfs.img"), root], { timeout: 60_000 });
+        // The clone keeps the installed image's read-only mode; the VM writes to its own copy.
+        await chmod(root, 0o600);
         const rootBytes = options.rootDiskMiB * MIB;
         if ((await stat(root)).size > rootBytes) throw new Error(`The image's root file system is larger than rootDiskMiB (${options.rootDiskMiB}).`);
         for (const [name, bytes, mode] of [["root.img", rootBytes, "r+"], ["work.img", options.workDiskMiB * MIB, "wx"]] as const) {
