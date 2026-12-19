@@ -45,6 +45,7 @@ import { watched } from "./model-gate.ts";
 import { anthropicKeyCheck, formOnlyCheck, modelKeys as openModelKeys, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
+import { verifiedForecast } from "./pinned/commission.ts";
 import { openPinnedHoldings } from "./pinned/holdings.ts";
 import { deskPolicy, type Policy } from "./policy.ts";
 import { memorySettings, openMemory, openRuns, openUsage } from "./runs.ts";
@@ -336,7 +337,7 @@ export async function boot(config: Config, options: BootOptions) {
   const running = workerSettings(env);
   const { margin, maxSeconds } = running;
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  const screening = createScreen({ db: store.db, verifyForecast: (terms) => verifiedForecast(terms, config, pinned.view, Math.floor(Date.now() / 1000)), api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.

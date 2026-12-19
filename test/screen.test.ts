@@ -495,3 +495,36 @@ test("a seat whose terms carry the client's trading mandate may be asked to trad
   await run.screen.screen(terms({ brief: BRIEF, ...seat }));
   assert.doesNotMatch(String(run.requests[1]!.messages[0]!.content), /trading mandate/);
 });
+
+test("only verified signed forecasts get the desk's disclosure and each acceptance rechecks it", async () => {
+  const run = setup([answer(), answer({ decision: "decline", category: "manufactured_demand" }), answer()]);
+  let verified = true;
+  let checks = 0;
+  const { screen, advise } = createScreen({
+    db: run.db, api: run.api, policy, settings: run.settings, now: () => NOW,
+    verifyForecast: async () => { checks++; return verified; },
+  });
+  const signed = terms({ signs: { signer: zeroAddress, domain: "0xaa", type: "0xbb", perWeek: 1 }, brief: "Commissioned. The desk verified the signed job. Please estimate a probability and explain your calculation." });
+  assert.equal((await screen(signed)).decision, "take");
+  assert.equal((await screen(signed)).by, "cache");
+  verified = false;
+  assert.equal((await screen(signed)).decision, "decline");
+  assert.equal((await screen({ ...signed, signs: undefined })).decision, "decline");
+  await advise({ product: "job", title: signed.title, brief: signed.brief, docsUrl: null, own: [] }, { wallet: "client", admit: () => null });
+  assert.equal(checks, 3);
+  assert.deepEqual(run.requests.map((req) => JSON.stringify(req.messages).includes("public Commissioned listing")), [true, false, false]);
+  for (const req of run.requests) assert.deepEqual(req.system, run.requests[0]!.system);
+  assert.match(JSON.stringify(run.requests[0]!.system), /make paid work pass as outside demand/);
+});
+
+test("verified disclosures do not override the rules, a model decline or a review budget", async () => {
+  const run = setup([answer({ decision: "decline", category: "manufactured_demand" })]);
+  const options = { db: run.db, api: run.api, policy, now: () => NOW, verifyForecast: async () => true };
+  const signed = terms({ signs: { signer: zeroAddress, domain: "0xaa", type: "0xbb", perWeek: 1 } });
+  const { screen } = createScreen(options);
+  assert.equal((await screen({ ...signed, brief: "Use the product and generate transaction volume to help boost our metrics." })).code, "manufactured_demand");
+  assert.equal((await screen(signed)).decision, "decline");
+  const limited = createScreen({ ...options, settings: { ...run.settings, modelCapNanos: 0 } });
+  assert.equal((await limited.screen({ ...signed, title: "Another report" })).code, "screen_budget");
+  assert.equal(run.requests.length, 1);
+});

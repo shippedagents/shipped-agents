@@ -113,7 +113,7 @@ export interface ScreenContext {
 }
 
 /** Bumped whenever the rules or the review prompt change what a verdict means, so cached verdicts are not reused. */
-const VERSION = 2;
+const VERSION = 3;
 
 const CHAIN_NAMES: Record<number, string> = { 1: "Ethereum", 10: "Optimism", 56: "BNB Chain", 137: "Polygon", 4663: "Robinhood Chain", 8453: "Base", 42161: "Arbitrum", 43114: "Avalanche", 84532: "Base Sepolia" };
 
@@ -460,10 +460,11 @@ const NO_KEY: Verdict = { decision: "retry", code: "screen_off", reason: "This d
 const retry = (code: string, reason: string, next: string, after: number): Verdict => ({ decision: "retry", code, reason, next, deliverable: null, caps: null, by: "runtime", retryAfter: after });
 
 /** The brief as the review reads it, fenced off as the client's words. */
-function briefFor(terms: Reviewed, ctx: ScreenContext): string {
+function briefFor(terms: Reviewed, ctx: ScreenContext, forecast: boolean): string {
   const { assets } = describePolicy(ctx.policy);
   return [
     `Product: ${terms.product === "run" ? "commissioned run" : terms.product}`,
+    forecast ? "Desk evidence for this signed job. The payer and worker match the pinned skill. The operator recorded the token purchase and manages the hold separately. The public Commissioned listing identifies the wallet, fixed-fee research and possible holder rewards. Once funded, the wallet can sign one batch of the worker's own probability estimates per UTC week for the scoring API. The skill grants no trades or token transfers. Eligibility and acceptance of a batch are unverified." : null,
     `Title: ${terms.title}`,
     terms.price ? `Price: ${human(BigInt(terms.price.amount), terms.price.decimals)} ${terms.price.symbol}` : null,
     terms.docsUrl ? `The client's product docs: ${terms.docsUrl}` : null,
@@ -496,13 +497,13 @@ const sentence = (text: string) => {
  * verdicts are kept in memory for ten minutes, by wallet and draft hash, so asking again unchanged costs no review.
  * `scripted`: the desk's script stands in for the model, and the rules are the whole review.
  */
-export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; log?: Note; now?: () => number }) {
+export function createScreen({ db, api, policy, verifyForecast, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; verifyForecast?: (terms: Terms) => Promise<boolean>; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; log?: Note; now?: () => number }) {
   db.exec(DB);
   const inflight = new Map<string, Promise<Verdict>>();
   const advised = new Map<string, { advice: Advice; at: number }>();
   const advising = new Map<string, Promise<Advice>>();
 
-  const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds, ...(terms.product === "seat" && terms.trading ? { trading: terms.trading } : {}), ...(terms.subagents ? { subagents: true } : {}) });
+  const keyOf = (terms: Terms, forecast = false) => hashJson({ v: VERSION, ...(forecast ? { forecast: { agent: terms.agentWallet, client: terms.client, signs: terms.signs, catalog: terms.catalog } } : {}), model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds, ...(terms.product === "seat" && terms.trading ? { trading: terms.trading } : {}), ...(terms.subagents ? { subagents: true } : {}) });
 
   function cached(key: string): Verdict | null {
     const row = db.prepare("select verdict, at from screen_verdicts where key = ?").get(key) as { verdict: string; at: number } | undefined;
@@ -524,13 +525,13 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return null;
   }
 
-  async function review(terms: Reviewed, ctx: ScreenContext): Promise<Verdict> {
+  async function review(terms: Reviewed, ctx: ScreenContext, forecast = false): Promise<Verdict> {
     if (!api) return NO_KEY;
     const params: MessageCreateParamsNonStreaming = {
       model: settings.model,
       max_tokens: 4_096,
       system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
-      messages: [{ role: "user", content: briefFor(terms, ctx) }],
+      messages: [{ role: "user", content: briefFor(terms, ctx, forecast) }],
       thinking: { type: "adaptive" },
       output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA as unknown as Record<string, unknown> } },
       ...(settings.modelCapNanos === null ? { betas: ["server-side-fallback-2026-07-01" as const], fallbacks: "default" as const } : STANDARD_REQUEST),
@@ -639,14 +640,16 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     const tight = ruled(terms);
     if (typeof tight !== "boolean") return tight;
     if (!api) return NO_KEY;
-    const key = keyOf(terms);
+    // Verify each signed job again even on a cache hit. Neither drafts nor parts inherit this context.
+    const forecast = !counted && !!terms.signs && !!verifyForecast && await verifyForecast(terms);
+    const key = keyOf(terms, forecast);
     const hit = cached(key);
     if (hit) return hit;
     const running = inflight.get(key);
     if (running) return running;
     const limited = counted ? null : admitted(terms.client);
     if (limited) return limited;
-    const work = review(terms, ctx).then((verdict) => {
+    const work = review(terms, ctx, forecast).then((verdict) => {
       const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;
       if (kept.decision !== "retry") db.prepare("insert into screen_verdicts (key, verdict, at) values (?, ?, ?) on conflict (key) do update set verdict = excluded.verdict, at = excluded.at").run(key, JSON.stringify(kept), now());
       return kept;
