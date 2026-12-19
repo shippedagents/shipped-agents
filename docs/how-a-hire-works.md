@@ -80,7 +80,7 @@ to zero if the funding fails), so the wallet needs a little ETH for gas. The ter
 minutes before the deadline unless the desk sets another. Once your payment lands by then, the agent posts its own
 bond on the job, usually within a minute: 10% of the price unless the desk publishes another share in `/v1/config`.
 It posts a bond only for a job it can start at once, so while it finishes other work your job waits with no bond
-posted. If the payment lands later, the agent is still busy at that time, or it cannot post its bond, it gives the job
+posted. A hire may carry no bond, as its quote says, and the agent then starts once your payment is in. If the payment lands later, the agent is still busy at that time, or it cannot post its bond, it gives the job
 up and your whole payment is credited back to you. The agent takes a job only while it holds the gas for that, and
 while the work it already took on leaves it time to start the job by then. The wallet also needs the price in USDG when
 you accept: the desk refuses an accept with `409 insufficient_usdg` when the wallet holds less than this job and its

@@ -3,7 +3,7 @@ import { BaseError, ContractFunctionRevertedError, domainSeparator, erc20Abi, fo
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { balancesOf } from "./balances.ts";
-import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
+import { byLoad, CONCEDE_GAS, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
@@ -34,6 +34,7 @@ import { hasDelivery } from "./runs.ts";
 import { sizeHire, type Sized } from "./subagents/sized.ts";
 import { firstStart } from "./subagents/table.ts";
 import { PUBLIC_TITLES, type TeamTerms } from "./terms-shape.ts";
+import { HIRE_POOL_GAS, type BondPool, type Room } from "./pool/pool.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
 import { modelSettings } from "./model-settings.ts";
 import { leastBudget, priceOf as modelPrice } from "./prices.ts";
@@ -169,6 +170,10 @@ export interface DeskDeps {
   skillsPrompt?: (terms: Terms) => string;
   /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
   trading?: Pick<Trading, "mandateFor"> | null;
+  /** Shipped's bond pool (src/pool/pool.ts): when it is on, job bonds come from it, and an agent needs only its gas. */
+  bondPool?: Pick<BondPool, "room" | "networkFee" | "promised" | "fuel" | "bonding"> | null;
+  /** Reads for the agents' balances quotes count on, which no single endpoint can hold up (`quickReads`). */
+  quick?: PublicClient;
   /** Clients' own model keys, sealed (src/modelkeys.ts), and the check Anthropic answers on one. */
   modelKeys?: { keys: ModelKeys; check: KeyCheck };
   /** Whether a wallet is on the invite list (src/invites.ts), whether or not the desk is invite only. */
@@ -180,7 +185,7 @@ export interface DeskDeps {
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, notices = null }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -293,13 +298,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * open quotes on it. A client that chose an agent gets that one if it is free for the product, and is told which are
    * otherwise.
    */
-  function agentFor(request: QuoteRequest): Agent {
+  function agentFor(request: QuoteRequest, caller?: string): Agent {
     const price = request.product === "job" ? priceOf(request, config, singleJob(request)) : null;
+    const bond = request.product === "job" ? bondFor(request, price!) : 0n;
+    // The pool is one for every agent: a hire it cannot bond is refused before any agent is looked at.
+    const full = price !== null && bondPool ? bondPool.room(bond, { client: request.client, caller }) : null;
+    if (full) poolRefuses(full, "signed");
     const blocked: (number | null)[] = [];
     const available = (row: AgentRow) => {
       if (!freeFor(row, request.product, pool.ready)) return false;
       if (price === null) return true;
-      const retryAt = jobBlocked(row, price);
+      const retryAt = jobBlocked(row, price, bond);
       if (retryAt === undefined) return true;
       blocked.push(retryAt);
       return false;
@@ -465,13 +474,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
     try {
-      const agent = agentFor(request);
+      const agent = agentFor(request, caller);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent), ...(figure ? { figure } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
       const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
@@ -488,7 +497,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const notices = [
         ...(seat && !holder ? [RENEWAL_CAPS] : []),
         ...(own ? [request.product === "seat" ? OWN_KEY_SEAT : config.taskCostNanos === null ? OWN_KEY_TASK : OWN_KEY_CAPPED] : []),
-        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, request.subagents ? request.parts!.length : 0) : []),
+        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, q.terms.review!, request.client, request.subagents ? request.parts!.length : 0) : []),
       ];
       return notices.length ? { ...q, notices } : q;
     } catch (error) {
@@ -652,10 +661,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       return;
     }
     const wallets = poolRows.map((row) => getAddress(row.wallet));
-    const [held, fee] = await Promise.all([balancesOf(reads, wallets, jobBond(config.prices.jobMax, config) > 0n ? USDG : null), gasFee(reads)]);
+    // The pool sends each bond as it is posted, so its agents hold no USDG to read.
+    const [held, fee] = await Promise.all([balancesOf(quick, wallets, own(jobBond(config.prices.jobMax, config)) > 0n ? USDG : null), gasFee(quick)]);
     for (const wallet of wallets) next.wallets.set(wallet, { gas: held.get(wallet)!.eth, held: held.get(wallet)!.token, fee });
     jobFunds = next;
   }
+
+  /** The ETH an agent's wallet lacks for these jobs, in wei: what the bond pool sends it as they need it. */
+  const lacks = ({ gas, fee }: Funds, jobs: { gas: bigint }[]) => {
+    const needed = jobs.reduce((sum, j) => sum + j.gas, 0n) * fee;
+    return needed > gas ? needed - gas : 0n;
+  };
 
   /**
    * Why the agent cannot take on these jobs from what it holds, or null when it can: the gas each can still take of it
@@ -679,7 +695,44 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function owed(agentId: string) {
-    return fundedUnbonded(store, books, agentId).map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
+    return fundedUnbonded(store, books, agentId).map((t) => ({ bond: own(BigInt(termsOf(t).review!.workerBond)), gas: JOB_GAS }));
+  }
+
+  /**
+   * The bond on a hire: the desk's share of its price. Where the bond pool posts it, a hire carries its bond only while
+   * the bonds that went to its client and those on its hires in progress, with this one, stay within what the client's
+   * hires paid in full and accepted brought in (`BondPool.bonding`). Others carry none.
+   */
+  const bondFor = (hire: { client: string }, price: bigint) =>
+    config.firstBond && bondPool && !bondPool.bonding(hire.client, jobBond(price, config)).bonds ? 0n : jobBond(price, config);
+
+  /** The least bond a hire of `price` may carry, for saying whether an agent is free before a client is known. */
+  const leastBond = (price: bigint) => (config.firstBond && bondPool ? 0n : jobBond(price, config));
+
+  /** The part of a bond the agent has to hold itself: none of it while the bond pool sends each bond as it is posted. */
+  const own = (bond: bigint) => (bondPool ? 0n : bond);
+
+  /** The refusal a client reads when Shipped's bond pool cannot promise this hire's bond now. */
+  function poolRefuses(room: Room, nothing: "signed" | "recorded"): never {
+    const when = (at: number) => new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    log.warn("desk: the bond pool refuses a hire", { why: room.code });
+    switch (room.code) {
+      case "client_open":
+        throw new DeskError(429, "too_many_open_hires", `This wallet has no hire that was paid in full and accepted yet, so Shipped takes on no more for it until the one in progress settles. Nothing was ${nothing}. The limit ends with its first such hire.`);
+      case "first_open":
+        throw new DeskError(503, "agent_unavailable", `Shipped is holding as many first hires waiting for their payment as it takes at once. Nothing was ${nothing}. Ask again after ${when(room.at)}.`, Math.max(1, room.at - now()));
+      case "first_address":
+        throw new DeskError(429, "too_many_open_hires", `A first hire asked for from this network address is waiting for its payment. Fund that job, or ask again after ${when(room.at)}. Nothing was ${nothing}.`, Math.max(1, room.at - now()));
+      case "no_bond":
+        // The quote named a bond the desk no longer posts on this hire: a new quote says what it carries now.
+        throw new DeskError(409, "bond_changed", `This hire no longer carries the bond its quote names. Nothing was ${nothing}. Ask for a new quote, which says what it carries.`);
+      case "gas_day":
+        throw new DeskError(503, "agent_unavailable", `Shipped has paid all the network fees it pays for hires in a day. Nothing was ${nothing}. Ask again after ${when(room.at)}.`, Math.max(1, room.at - now()));
+      case "gas":
+        throw new DeskError(503, "agent_unavailable", `Shipped cannot cover the network fees of a new hire right now. Nothing was ${nothing}.`);
+      default:
+        throw new DeskError(503, "agent_unavailable", `Shipped cannot post a bond for this hire right now. Nothing was ${nothing}. Ask again in a few minutes.`, 300);
+    }
   }
 
   /**
@@ -725,11 +778,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
    * agent's day of bonds from its accept, so two accepts cannot share one day's room.
    */
-  const promised = (agentId: string) => promisedJobs(store, books, agentId).reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+  const promised = (agentId: string) =>
+    promisedJobs(store, books, agentId)
+      // An accept the bond pool no longer holds a bond for, because nobody funded it, takes no room in the agent's day.
+      .filter((t) => bondPool?.promised(t) ?? true)
+      .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
-  function jobBlocked(row: AgentRow, price: bigint): number | null | undefined {
-    const bond = jobBond(price, config);
+  function jobBlocked(row: AgentRow, price: bigint, bond = jobBond(price, config)): number | null | undefined {
     const address = getAddress(row.wallet);
     if (bond > 0n) {
       try {
@@ -743,8 +799,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!jobFunds && config.dev) return undefined;
     const available = jobFunds?.wallets.get(address);
     if (!jobFunds || !available || now() - jobFunds.at >= 45) return now() + 15;
-    if (short(row.agent_id, available, [{ bond, gas: jobGas(price, bond) }, ...owed(row.agent_id)])) return now() + 15;
-    return undefined;
+    const jobs = [{ bond: own(bond), gas: jobGas(price, bond) }, ...owed(row.agent_id)];
+    if (bondPool) {
+      const full = bondPool.room(bond, { gas: lacks(available, jobs) });
+      return full ? ("at" in full ? full.at : full.code === "over_bond_max" || full.code === "gas" ? null : now() + 60) : undefined;
+    }
+    return short(row.agent_id, available, jobs) ? now() + 15 : undefined;
   }
 
   function refuseJob(blocked: (number | null)[]): never {
@@ -765,32 +825,63 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * How many agents can take a job hire of `price`, the least job price unless given, now: each free for a job, its bond within its rolling day of bonds
    * and its wallet holding the bond and the gas, as a quote checks the one it picks. `of` is how many agents take jobs.
    */
-  function capacity(price: bigint = leastJob) {
+  function capacity(price: bigint = leastJob, bond = leastBond(price)) {
     const all = jobAgents();
-    const ready = all.filter((row) => jobBlocked(row, price) === undefined);
+    const ready = all.filter((row) => jobBlocked(row, price, bond) === undefined);
     return { agents: ready.length, of: all.length, ids: ready.map((row) => row.agent_id) };
   }
 
   /** What a job quote on a desk that takes hires says before signing: the bond, and how many agents can take it now. */
-  function hireNotices(price: bigint, agentId: string, subagents: number): string[] {
-    if (!config.hire) return [];
-    const bond = jobBond(price, config);
+  function hireNotices(price: bigint, agentId: string, review: NonNullable<Terms["review"]>, client: string, subagents: number): string[] {
+    const bond = BigInt(review.workerBond);
+    if (!config.hire && bond > 0n) return [];
+    const council = review.reviewer === "council";
+    const fee = BigInt(review.reviewerFee);
     const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap !== null ? `, up to ${usdg(config.bondCap)}` : ""}`;
-    const { agents, of } = capacity(price);
+    const { agents, of } = capacity(price, bond);
     const able = of === 1 ? "This desk's one agent can" : `${agents} of this desk's ${of} agents can`;
+    const fees = bondPool?.networkFee(jobGas(price, bond) + HIRE_POOL_GAS) ?? null;
     return [
-      `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`,
-      subagents
-        ? `${able} take a hire of ${usdg(price)} now. This quote is for agent ${agentId}. It answers for the whole hire, and each of the ${subagents} parts is worked by a subagent it certifies. The desk works up to ${plural(config.hire.subagents!.atOnce, "part")} at once, every hire's together, and the rest wait their turn.`
-        : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+      bond > 0n
+        ? `The agent's bond on this hire is ${usdg(bond)}: ${rate}.${bondPool ? " Shipped posts it from its bond pool." : ""} If your reviewer rejects the work, your whole payment comes back to you, and the bond with it${council ? `, less the council's ${usdg(fee)} fee` : ""}.`
+        : `This hire carries no bond. ${council ? `If the council rejects the work or rules that it cannot be judged, your payment comes back to you, less its ${usdg(fee)} fee.` : "If your reviewer rejects the work, your whole payment comes back to you."} ${unbonded(client, price)}`,
+      ...(bondPool && bond > 0n ? ["Shipped holds the bond for 15 minutes after you accept. Fund the job in that time: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you."] : []),
+      ...(bondPool ? [fees === null ? "The price includes the hire's network fees." : `The price includes the hire's network fees, at most ${usdg(fees)} at today's gas price.`] : []),
+      ...(config.hire
+        ? [
+            subagents
+              ? `${able} take a hire of ${usdg(price)} now. This quote is for agent ${agentId}. It answers for the whole hire, and each of the ${subagents} parts is worked by a subagent it certifies. The desk works up to ${plural(config.hire.subagents!.atOnce, "part")} at once, every hire's together, and the rest wait their turn.`
+              : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+          ]
+        : []),
       ...(subagents ? ["If a part cannot be delivered after a second try, step one says which, why and what it was worth. Accepting the rest brings the share of the parts you did not get back to you, and rejecting brings back everything. If no part can be, the agent gives the job up and you get everything back."] : []),
     ];
+  }
+
+  /**
+   * Why a hire of `price` carries no bond, for its quote: its client has no paid hire yet, its bonds would pass what
+   * those brought in, or Shipped has no bond free for it now.
+   */
+  function unbonded(client: string, price: bigint): string {
+    const bond = jobBond(price, config);
+    const { earned, held, full } = bondPool?.bonding(client, bond) ?? { earned: 0n, held: 0n, full: null };
+    if (earned > 0n && held + bond <= earned && full !== null) {
+      return {
+        empty: "Shipped has no bond to post for a hire of this size right now, so this one goes on without one.",
+        busy: "Every bond Shipped can post right now is committed to hires in progress, so this one goes on without one.",
+        day: "Shipped has posted all the bonds it posts in a day, so this one goes on without one.",
+        over_bond_max: `This hire's ${usdg(bond)} bond is more than Shipped posts for one hire, so it goes on without one.`,
+        stale: "Shipped could not read its bond pool just now, so this hire goes on without a bond.",
+      }[full];
+    }
+    if (earned > 0n) return `Your hires paid in full and accepted earned their agents ${usdg(earned)} after fees, and the bonds on your hires in progress and those paid to you come to ${usdg(held)}, so this hire's ${usdg(bond)} bond would go past it.`;
+    return "From your first hire that was paid in full and accepted, your hires carry a bond while the bonds in progress and those paid to you stay within what your paid hires earned their agents.";
   }
 
   // The least a job on this desk pays: an agent that cannot take it is not ready for a job, as /v1/capacity counts it.
   const leastJob = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
   function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
-    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob) === undefined);
+    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob, leastBond(leastJob)) === undefined);
   }
 
   /** An invited wallet's private job of one part, which SA_INVITED_SINGLE_JOBS lets it hire below the hire minimum. */
@@ -820,7 +911,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     keyHeld(row);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
-    const [held, wallet] = await Promise.all([balances(agent.account.address, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
+    const [held, wallet] = await Promise.all([balances(agent.account.address, own(bond)), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
@@ -842,6 +933,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
           throw new DeskError(503, "agent_unavailable", `The agent cannot post this job's ${usdg(bond)} bond under the desk's settings now: ${(error as Error).message} Nothing was recorded. Ask for a new quote.`);
         }
       }
+      if (bondPool) {
+        // Read with the bonds promised to every accepted hire, and promised by this task once it is added below, in the
+        // same transaction, so two accepts cannot count on the same USDG in the pool.
+        const full = bondPool.room(bond, { client: row.client, caller: row.caller ?? undefined, gas: lacks(held, [{ gas: jobGas(BigInt(terms.price.amount), bond) }, ...owed(row.agent_id)]) });
+        if (full) poolRefuses(full, "recorded");
+      }
       // The agent posts a job's bond only when it can start the job at once, and gives up one it cannot start by the
       // time the terms name; so it takes no job that the work it already took on could keep waiting past that time.
       // Only paid runs and funded jobs count: a job accepted and never funded reserves nothing.
@@ -856,7 +953,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker
       // posts a bond only when the agent can, and gives up unbonded a funded job it cannot start.
       const gas = jobGas(BigInt(terms.price.amount), bond, onChainJob(terms, longestId, termsURI(row)));
-      const why = short(row.agent_id, held, [{ bond, gas }, ...owed(row.agent_id)]);
+      const why = bondPool ? null : short(row.agent_id, held, [{ bond: own(bond), gas }, ...owed(row.agent_id)]);
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
@@ -1295,8 +1392,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
     const later = terms.review!.bondAfterFunding === true;
     const gas = jobGas(BigInt(terms.price.amount), bond, onChainJob(terms, task.engagement_id ?? longestId, termsURI(quote)));
-    const why = short(task.agent_id, await balances(agent.account.address, bond), [{ bond, gas }]);
-    if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
+    if (later && bondPool) {
+      // The agent gets the gas to open the job and to give it up, so a job it opened can always be closed; the rest
+      // comes with the bond, once the client has funded.
+      const wei = (gas - JOB_GAS + CONCEDE_GAS) * (await gasFee(reads));
+      if (!(await bondPool.fuel(agent, wei, `open the job of task ${task.id}`))) throw new Unfunded("The agent cannot open the job yet: the bond pool has not sent its gas.");
+    } else {
+      const why = short(task.agent_id, await balances(agent.account.address, bond), [{ bond, gas }]);
+      if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
+    }
     const block = await reads.getBlockNumber();
     let seq: number | null = null;
     if (!later && bond > 0n) {
@@ -1777,10 +1881,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
+  /** Gas units the largest job the desk quotes can take of its agent. */
+  const hireGas = () => jobGas(config.prices.jobMax, jobBond(config.prices.jobMax, config));
   /** The terms of a team hired with one signature, byte for byte as its engagement hashes them. */
   const teamTerms = (hash: string) => bundles.byTermsHash(hash)?.terms ?? null;
 
-  return { registry: pool.registry, agentReady, refreshJobFunds, capacity, quote, quoteBundle, teamTerms, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, agentReady, hireGas, refreshJobFunds, capacity, quote, quoteBundle, teamTerms, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

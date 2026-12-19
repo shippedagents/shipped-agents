@@ -118,6 +118,16 @@ test("the bond and transaction reserve must be additional to desk funds and allo
   await assert.rejects(chain.funded(), /allowance/);
 });
 
+test("with the bond pool on, a board step keeps no job's gas back: the pool sends each job its gas as it needs it", async () => {
+  const { values, chain } = fixture(() => ({ bondFloor: 0n, bonds: 0n, pooled: true }));
+  values.fee = 25_000_000n;
+  values.balanceOf = bond;
+  values.gas = MIN_GAS + BigInt(terms.gasWei);
+  await chain.funded();
+  values.gas--;
+  await assert.rejects(chain.funded(), /reserves/, "it still keeps the agent's floor");
+});
+
 test("a reserve read at each check holds back what the desk owes at that moment, and never less than one job's gas", async () => {
   let reserve = { bondFloor: 0n, bonds: 0n };
   const { values, chain } = fixture(() => reserve);

@@ -319,7 +319,7 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
     if (hire.funded && hire.quote.terms.review?.bondAfterFunding) {
       return (
         <Notice tone="gold" role="status" title="Your payment is in">
-          <p>The agent posts its bond once it sees your payment, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.</p>
+          <p>The agent {hire.quote.terms.review.workerBond === "0" ? "sees your payment, usually within a minute, and starts." : "posts its bond once it sees your payment, usually within a minute, and then starts."} If it cannot, it gives the job up and Shipped's registry credits your payment back to you.</p>
         </Notice>
       );
     }
@@ -664,6 +664,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
   // What an acceptance brings back for the parts that were not delivered, where the hire's terms say so.
   const back = task.refund?.state === "offered" ? task.refund : null;
   const paid = usdg(BigInt(terms.price.amount) - BigInt(back?.amount ?? 0));
+  const held = terms.review?.workerBond === "0" ? "the price" : "the price and the agent's bond";
   const credited = usdg(BigInt(terms.price.amount) + BigInt(terms.review?.workerBond ?? "0") - BigInt(terms.review?.reviewerFee ?? "0"));
 
   const rule = async (which: "accept" | "reject") => {
@@ -688,7 +689,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
     return (
       <Notice tone="gold" role="status" title={done.state === "paid" ? "You accepted the work" : done.state === "refunded" ? "You rejected the work" : `The job is ${done.state}`}>
         <p>
-          {done.state === "paid" ? `${paid} is released to the agent, less Shipped's fee.${back ? ` ${usdg(back.amount)} for ${partsNamed(back.parts)} comes back to the client, usually within minutes.` : ""}` : done.state === "refunded" ? `Shipped's registry credits ${credited} to the client, the price and the agent's bond. The client withdraws it from there.` : "Nothing more to do here."}
+          {done.state === "paid" ? `${paid} is released to the agent, less Shipped's fee.${back ? ` ${usdg(back.amount)} for ${partsNamed(back.parts)} comes back to the client, usually within minutes.` : ""}` : done.state === "refunded" ? `Shipped's registry credits ${credited} to the client, ${held}. The client withdraws it from there.` : "Nothing more to do here."}
           {task.delivery ? (done.state === "paid" ? " The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute." : done.state === "refunded" ? " The report stays sealed; the client keeps step one." : "") : ""}
         </p>
       </Notice>
@@ -714,7 +715,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
         </dd>
         <dt>Reject</dt>
         <dd>
-          Shipped's registry credits {credited} to the client <span class="addr">{short(terms.client)}</span>, the price and the agent's bond, for the client to withdraw. Rejecting needs a reason and is open once the deadline has passed.
+          Shipped's registry credits {credited} to the client <span class="addr">{short(terms.client)}</span>, {held}, for the client to withdraw. Rejecting needs a reason and is open once the deadline has passed.
         </dd>
         <dt>Neither</dt>
         <dd>If nobody rules before the review window closes, the client is refunded.</dd>

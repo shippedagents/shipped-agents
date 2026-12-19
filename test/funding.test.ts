@@ -6,7 +6,7 @@ import type { AgentPool } from "../src/agents.ts";
 import { BUNDLE_MAX } from "../src/bundles.ts";
 import { USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { deskReserve, fundingNeeds, fundedUnbonded } from "../src/funding.ts";
+import { boardKeeps, boardWalletFloor, deskReserve, fundingNeeds, fundedUnbonded, poolFloor } from "../src/funding.ts";
 
 /** One pool agent holding `usdg` and plenty of gas, and the desk with gas too. */
 function world(usdg: bigint) {
@@ -78,6 +78,30 @@ test("with the board open to the pool, each pool agent keeps one board bond and 
   assert.deepEqual([deskGas!.amount, gas!.amount], ["0.00007791659088", "0.00010791659088"], "3,246,200 gas a job at 0.0240024 gwei");
   assert.match(usdg!.why, /one board bond/);
   assert.match(gas!.why, /board's gas budget/);
+});
+
+test("with the bond pool on, a pool agent keeps one task's purchases, and the bonds and gas its automatic board work keeps", async () => {
+  const settings = { ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30" };
+  const account = privateKeyToAccount(generatePrivateKey());
+  const agent = { id: 1n, row: { agent_id: "1", kind: "pool", status: "active", evidence: "{}" }, account };
+  const pool = { waiting: () => [], all: () => [agent] } as unknown as AgentPool;
+  const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: 24_002_400n }) } } as unknown as Chains;
+  const config = loadConfig(settings);
+  const needs = async (boardWork: Parameters<typeof fundingNeeds>[0]["boardWork"]) => (await fundingNeeds({ config, chains, pool, desk, bonded: true, boardWork })).filter((n) => n.address === account.address);
+  const [usdg, ...more] = await needs(null);
+  assert.deepEqual(more, [], "no gas at all: each job's comes from the pool as the job needs it, whatever SA_BOND_DAY is");
+  assert.equal(usdg!.amount, "20", "one task's purchases at the 20 USDG cap; job bonds come from the pool");
+  assert.doesNotMatch(usdg!.why, /board/);
+  const board = { keeps: (id: string) => (id === "1" ? 750_000n : 0n), gas: (id: string) => (id === "1" ? 100_000_000_000_000n : 0n) };
+  const [boardGas, boardUsdg] = await needs(board);
+  assert.equal(boardUsdg!.amount, "20.75", "and the 0.75 USDG of board bonds its automatic work keeps");
+  assert.equal(boardUsdg!.why, "agent 1: the bonds its automatic board work keeps and one task's purchases at its 20 USDG cap");
+  assert.equal(parseEther(boardGas!.amount!), 150_000_000_000_000n, "and the gas it keeps, above the 0.00005 ETH a board step leaves");
+  assert.match(boardGas!.why, /its automatic board work's gas/);
+  // A board step checks the wallet against the same floor, so the pool's top-ups are enough for it.
+  assert.equal(boardWalletFloor(loadConfig({ ...settings, SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk })).bondFloor, 20_000_000n);
+  assert.equal(boardWalletFloor(loadConfig({ ...settings, SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk })).bonds, 0n, "with no gas kept for jobs");
+  assert.deepEqual(boardWalletFloor(config), poolFloor(config), "without the pool, a day of job bonds as before");
 });
 
 test("a daily cap below one bond still asks for the one bond the next job needs, and a task's purchases beside it", async () => {
@@ -212,7 +236,7 @@ function deskJobs() {
   };
   const store = {
     tasks: { forAgent: (agentId: string) => tasks.filter((t) => t.agent_id === agentId) },
-    quotes: { get: (id: string) => ({ terms: JSON.stringify({ review: { workerBond: String(tasks.find((t) => t.quote_id === id)!.bond) } }), private: null }) },
+    quotes: { get: (id: string) => { const t = tasks.find((t) => t.quote_id === id)!; return { terms: JSON.stringify({ review: { workerBond: String(t.bond), bondAfterFunding: t.afterFunding ?? true } }), private: null }; } },
   } as never;
   const books = ((agentId: string) => ({
     payments: (filter: (e: object) => boolean) => [...posted].map(([task, status]) => ({ agentId, kind: "bond", scope: `task:${task}`, status })).filter(filter),
@@ -239,4 +263,21 @@ test("a pool agent keeps back from board work the bonds of every hire it accepte
   posted.set("funded", "settled");
   assert.deepEqual(deskReserve(store, books, "1"), { bondFloor: 12_000_000n, bonds: 3n }, "a bond in its job, or on its way there, is no longer held back");
   assert.deepEqual(fundedUnbonded(store, books, "1").map((t) => t.id), ["pending", "failed"], "the desk's own funded-and-waiting count is unchanged");
+});
+
+test("with the bond pool on, board work keeps back the bonds an agent holds or owes itself, and keeps no job's gas", () => {
+  const { job, posted, store, books } = deskJobs();
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30", SA_CAPS: "[]", SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk });
+  const floor = boardWalletFloor(config);
+  assert.deepEqual(boardKeeps(config, store, books, "1"), floor, "no hire accepted: one task's purchases, and no job's gas");
+  assert.equal(floor.pooled, true);
+  job("funded", 10_000_000n);
+  job("unfunded", 7_000_000n, { funded_at: null });
+  job("old terms", 3_000_000n, { funded_at: null, afterFunding: false });
+  job("posting", 5_000_000n);
+  posted.set("posting", "pending");
+  const kept = boardKeeps(config, store, books, "1");
+  // The funded hire's bond may already be in the wallet, sent by the pool for the agent to post; the hire on old terms
+  // is bonded from the agent's own USDG. The unfunded one's comes later, and the one being posted has left.
+  assert.deepEqual([kept.bondFloor, kept.bonds, kept.pooled], [floor.bondFloor + 13_000_000n, 0n, true]);
 });

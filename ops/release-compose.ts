@@ -18,6 +18,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
 import { loadConfig, SEALED_SETTINGS } from "../src/config.ts";
+import { poolSettings } from "../src/pool/settings.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
 import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
@@ -47,6 +48,7 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS SA_CLIENT_NOTICES SA_CLIENT_NOTICES_PER_DAY
    SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
    SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
+   SA_BOND_POOL SA_POOL_BOND_MAX SA_POOL_OPEN_BONDS SA_POOL_DAY_OUT SA_POOL_DAY_ETH SA_POOL_HEADROOM SA_POOL_SWAP_USDG SA_POOL_CLIENT_OPEN SA_POOL_FIRST_WAITING
    SA_REPORT_BOARD SA_BOARD_PARALLEL SA_BOARD_RESERVE_USDG SA_BOARD_AUTO SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR`.split(/\s+/),
 );
 
@@ -83,6 +85,7 @@ export function renderCompose(template: string, release: Release): string {
   const values = Object.fromEntries(settings);
   const config = loadConfig({ ...values, ...fixed });
   dedicatedBoard(values);
+  poolSettings(values, config);
   if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
     // The board open to the pool runs beside an open desk: each agent keeps the board's bond and gas apart from its desk floors.
     if (!config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD for the pool needs one operator and SA_PAUSED.");

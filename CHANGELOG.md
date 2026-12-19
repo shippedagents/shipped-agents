@@ -166,6 +166,46 @@ All notable changes to this project are recorded here. The format follows
   desk sets `SA_TRADING=1`. Not ready for mainnet, which takes `SA_TRADING_MAINNET=1` as well and which no release file
   may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet ([Trading on a
   seat](docs/hire/trading.md)).
+- Shipped's bond pool, behind `SA_BOND_POOL=1`. The desk generates and seals one more wallet, `bond-pool`, which sends
+  each job's bond to the job's agent just before the agent posts it, exactly the bond the client signed, and each job's
+  gas as the job needs it. At settlement the agent sends what it collected for the job, the bond back and the pay, to
+  the pool, and a bond that comes back without pay returns on its own while the agent works on. The pool keeps the bonds
+  of accepted hires not yet bonded plus `SA_POOL_HEADROOM`, and once an hour sends what is above that to
+  `SA_REVENUE_WALLET`, read at the newest and the safe block. It tops up the gas floors of the desk, its seat agents and
+  wallets waiting to register, and the board bonds and gas its pool agents keep. On Robinhood Chain it buys ETH with
+  USDG through Uniswap's ETH and USDG pool when its own runs low, bounded by Chainlink's price. Balances, prices and
+  quotes count only when two chain readers on different hosts agree on them.
+  - An accepted hire holds its bond for 15 minutes while its client funds the job. Funded later, it starts if a bond is
+    free, and otherwise the agent gives it up at once and the client is credited its whole payment.
+  - A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's
+    hires in progress and this one, stay within what the client's hires paid in full and accepted earned their agents,
+    after the registry's fee and anything paid back to the client. A first hire carries none, and a hire past the limit
+    goes on without one; nobody is refused for it. The quote's first notice, its terms, `/v1/config` (`firstBond`), the
+    hire page, the CLI and the MCP tools say which it is, and why, before anything is signed.
+  - A hire the pool has no bond for, because its bonds are all promised or out, its day of bonds is used or it holds
+    too little, is quoted without a bond, and its first notice says why. An accept of a quote that named a bond the pool
+    can no longer post is answered 409 `bond_changed`. Refused before anything is signed: 503 `agent_unavailable` while
+    the day's network fees are used or the pool's gas is short, naming when they clear where the pool knows, and 429
+    `too_many_open_hires` for a wallet with no paid hire yet while it has as many hires in progress as
+    `SA_POOL_CLIENT_OPEN` allows.
+  - First hires, from wallets with no paid hire, have their job opened at Shipped's gas before the client pays, since
+    the registry takes a payment only into an open job. At most `SA_POOL_FIRST_WAITING` of them wait for their payment
+    across the desk and one per network (an IPv4 address or an IPv6 /48), each for 15 minutes after its acceptance, and
+    they spend at most half of `SA_POOL_DAY_ETH`, so the rest stays for clients with a paid hire.
+  - Gas to finish a job is estimated as it is sent and goes out whatever `SA_POOL_DAY_ETH` has left. The pool keeps back
+    the ETH to finish every job in progress at four times today's gas, at what Robinhood Chain charges for each send, and
+    buys enough for as many jobs as were hired in the last day, at most ten.
+  - `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`, `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit what it
+    moves, and no operator request moves its money. Every send is journalled before it is signed and resolved from the
+    chain after a restart.
+  - `ops pool` (`GET /v1/ops/pool`) reads it, `ops funding` lists only what it does not cover and what it lacks for one
+    hire, `ops sweep` moves a pool agent's surplus into it, and the `bond_pool` alert names what needs a person. The
+    accounts book a job's pay as `revenue` and the bond that returns with it as `to_pool`.
+  - Before turning it on: publish the client library, the CLI and the MCP servers from this release. Version 0.1.0
+    refuses a quote with a bond of 0 and signs nothing, so it could not make a first hire. `SA_RPC_URL` names Robinhood
+    Chain endpoints on two hosts or more that serve balances at the safe block, or the desk refuses to start. The chain's public endpoint often does not. `SA_BOND_DAY` covers the bonds
+    each agent should post in a day: it still caps every agent's bonds, those the pool sends included, and the desk
+    refuses to start while it is below the bond on the largest hire.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a

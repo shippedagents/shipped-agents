@@ -8,6 +8,7 @@ import type { GasBook } from "./accounts.ts";
 import type { JobAlertKind } from "./alerts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
+import type { BondPool } from "./pool/pool.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
 import { KEYS_RETRY, keysOut, type DeskKeys } from "./deskkey.ts";
@@ -233,6 +234,10 @@ type Unowed = "replaced" | "ended" | "window";
  */
 const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
+/** An accepted job nobody funded in the 15 minutes the bond pool holds its bond. */
+const LAPSED = "Shipped held the bond for this hire for 15 minutes after you accepted, and that time has passed. You can still fund the job: the agent starts if a bond is free then, and otherwise gives the job up at once and your whole payment is credited back to you.";
+/** How long a funded job waits for a bond the pool cannot send before the agent gives it up. */
+const BOND_WAIT = 3_600;
 const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
 /** Why a bond's ledger entry failed when its transaction never landed: the bond may be posted again. */
 const DID_NOT_LAND = "The bond did not land.";
@@ -480,7 +485,7 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
   const now = clock;
   if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
   /** Tasks on a client's own key whose report waits for a desk key to read it. */
@@ -617,6 +622,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
   const owing = new Map<string, { amount: bigint; since: number; parts?: true }>();
+  /** Funded jobs the bond pool has not been able to bond, since when. */
+  const unbonded = new Map<string, number>();
   /** Agents holding too little ETH for the next step of a job, by agent. */
   const starved = new Map<string, { address: Address; need: bigint; since: number; what: string }>();
   const bonding = new Map<string, Promise<unknown>>();
@@ -656,10 +663,30 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       starved.delete(key);
       return true;
     }
+    // With the bond pool on, an agent holds gas only for the jobs it has, and the pool sends each step's as it comes.
+    // The pool's own alerts say when it cannot.
+    if (bondPool) return bondPool.fuel(agent, units * fee, what);
     if (!starved.has(key)) log(`task ${task.id}: agent ${key} holds too little ETH to ${what}`, "warn");
     starved.set(key, { address: agent.account.address, need: units * fee, since: starved.get(key)?.since ?? now(), what });
     return false;
   }
+
+  /**
+   * With the bond pool on, sees that the agent holds the gas to finish a job it has: to post its evidence, collect and
+   * send on its money, pay a client back or give the job up. What the send takes is estimated as it is made, so a price
+   * that rose since the bond is met, with a quarter on top for one still rising, and the pool sends it whatever the
+   * day's limit has left: the client's money waits on these. Without the pool, the agent's floor covers them.
+   */
+  async function gasToFinish(agent: Agent, task: TaskRow, to: Address, data: Hex, what: string): Promise<boolean> {
+    if (!bondPool) return true;
+    const units = sendGas(await chains.reads.estimateGas({ account: agent.account.address, to, data }));
+    const [held, fee] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), gasFee(chains.reads)]);
+    if (held >= units * fee) return true;
+    if (await bondPool.fuel(agent, (units * fee * 5n) / 4n, what, { finishing: true })) return true;
+    log(`task ${task.id}: agent ${agent.row.agent_id} waits for gas to ${what}`, "warn");
+    return false;
+  }
+  const concedeData = (task: TaskRow, reason: string) => encodeFunctionData({ abi: deedsAbi, functionName: "concede", args: [BigInt(task.job_id!), reason] });
 
   /**
    * A job opens with nothing locked. Once it holds the client's price, paid by the fund-by time in the terms (judged by
@@ -683,11 +710,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const price = BigInt(terms.price.amount);
     const priceIn = escrow >= price + (bonded ? bond : 0n);
     if (job.state === "partly_paid" || job.state === "refunded") return endedWaiting(task, agent, book, { escrow, priceIn, posted });
-    if (job.state === "in_progress" && bonded) {
+    const takeBy = takeByOf(terms);
+    // A job whose terms name no bond is ready once it holds its price, if the payment landed in time.
+    const late = bond === 0n && bondPool !== null && now() > takeBy && task.funded_at === null && !(await fundedBy(task.job_id!, price, takeBy));
+    if (job.state === "in_progress" && bonded && !late) {
+      if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
+      // The agent has the gas to give the job up since it opened it, and gets the rest here, as it would with a bond.
+      if (bondPool && bond === 0n && !(await hasGas(agent, JOB_GAS, task, `work job ${task.job_id}`))) {
+        if (bondOverdue(task)) return giveUp(task, agent, "The agent could not start the work.", { outcome: "conceded", error: "Shipped could not get the agent ready within an hour of your payment, so the agent gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
+        return;
+      }
       store.tasks.move(task.id, "awaiting_funds", "working", { intent_block: null });
       return;
     }
-    const takeBy = takeByOf(terms);
     if (now() > takeBy) {
       // A payment may have landed since the job was read: if it reads differently now, the next look decides.
       if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
@@ -699,8 +734,21 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (now() > takeBy + config.fundByGrace) return giveUp(task, agent, "The agent could not start the work in time.", { outcome: "conceded", error: `${task.notice === WAITING ? "The agent was still finishing other work when this job had to start" : "The agent could not start this job in time"}, so it posted no bond and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there.` });
       if (!(await fundedBy(task.job_id!, price, takeBy))) return giveUp(task, agent, "Funded too late for the work.", { outcome: "conceded", error: "The job was funded after the time by which the agent takes it, so the agent posted no bond and gave the job up. Shipped's registry credited the client's whole payment back to it, to withdraw from there." });
     }
-    if (!priceIn) return;
-    if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
+    if (!priceIn) {
+      if (bondPool && !bonded && !bondPool.promised(task) && task.notice !== LAPSED) store.tasks.update(task.id, { notice: LAPSED });
+      return;
+    }
+    if (bondPool && !bonded && escrow < price + bond) {
+      // Funded while the pool holds the bond, the job keeps it. Funded later it is bonded again if the pool can,
+      // and otherwise given up at once, so the client never waits on a bond that is not coming.
+      const why = bondPool.claim(task);
+      if (why && (why.code === "stale" || why.code === "gas") && !bondOverdue(task)) return;
+      if (why) {
+        log(`task ${task.id}: funded after its bond was let go, and the pool cannot hold another: ${why.code}`, "warn");
+        return giveUp(task, agent, "Shipped had no bond left for the job.", { outcome: "conceded", error: "You funded this job after the 15 minutes Shipped held its bond, and Shipped could not post a bond for it any more. The agent posted nothing and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
+      }
+    }
+    if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now(), ...(task.notice === LAPSED ? { notice: null } : {}) });
     const gone = skillsGone?.(terms) ?? null;
     if (gone) return giveUp(task, agent, "A catalog skill the job names is no longer offered.", { outcome: "conceded", error: gone });
     if (escrow >= price + bond) return startUnseen(task, agent, book);
@@ -712,6 +760,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // With no model key the work could not start, so the bond waits too. A job that runs out of time is given up unbonded.
     if (held(task)) return;
     await inTurn(agent, () => postBond(store.tasks.get(task.id)!, agent, book, bond));
+  }
+
+  /** Whether a funded job has waited BOND_WAIT, pass after pass, for a bond the pool cannot send. */
+  function bondOverdue(task: TaskRow) {
+    const since = unbonded.get(task.id) ?? now();
+    unbonded.set(task.id, since);
+    return now() - since >= BOND_WAIT;
   }
 
   /**
@@ -771,7 +826,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * paid, so the job is recorded as given up from what it held when it settled.
    */
   async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }, empty = false) {
-    if (!(await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
+    if (!(bondPool ? await gasToFinish(agent, task, DEEDS, concedeData(task, reason), `give job ${task.job_id} up`) : await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
     await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
     const held = empty ? (await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] })).balance : 0n;
     const ended = held > 0n ? { outcome: "conceded" as const, error: `A payment of ${usdg(held)} landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.` } : record;
@@ -849,7 +904,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [client, owe] });
       // Held to the gas the transfer goes out with, from its own estimate: on Robinhood Chain most of that pays for
       // posting it to the parent chain, which no figure measured on a fork holds, and a client at zero USDG costs more.
-      if (held < owe || !(await hasGas(agent, sendGas(await chains.reads.estimateGas({ account: agent.account.address, to: USDG, data })), task, `pay client ${client} back`))) {
+      if (held < owe || !(bondPool ? await gasToFinish(agent, task, USDG, data, `pay client ${client} back`) : await hasGas(agent, sendGas(await chains.reads.estimateGas({ account: agent.account.address, to: USDG, data })), task, `pay client ${client} back`))) {
         owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now() });
         store.tasks.update(task.id, { notice: `This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back ${usdg(owe)} as soon as it can.` });
         log(`task ${task.id}: owes the client ${usdg(owe)} for job ${task.job_id} and holds ${usdg(held)}`, "warn");
@@ -929,12 +984,32 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (task.notice !== WAITING) store.tasks.update(task.id, { notice: WAITING });
       return;
     }
-    if (!(await hasGas(agent, JOB_GAS, task, `post the bond of job ${task.job_id} and see it through`))) return;
+    const auth = { kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS };
+    const unsent = () => {
+      if (bondOverdue(task)) return giveUp(task, agent, "The agent's bond did not arrive.", { outcome: "conceded", error: "Shipped could not send the agent its bond within an hour of your payment, so the agent posted nothing and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
+    };
+    if (bondPool) {
+      // Read before the pool sends anything: a bond the agent's own caps refuse would only have to come back.
+      try {
+        book.previewBond(policy, agent.account.address, auth, 0n);
+      } catch (error) {
+        log(`task ${task.id}: the bond was not posted: ${(error as Error).message.slice(0, 200)}`, "error");
+        return cannotBond(task, agent);
+      }
+    }
+    if (!(await hasGas(agent, JOB_GAS, task, `post the bond of job ${task.job_id} and see it through`))) return bondPool ? unsent() : undefined;
     // The SDK posts no bond while a transaction of the agent's (evidence on another job, say) is still pending: the bond
     // waits for the next pass, with nothing booked.
     if (await pendingFrom(agent.account.address)) return;
+    // With the bond pool on, the pool sends this bond to the agent first. Until it has landed, or while a reader still
+    // shows the agent without it, the job waits, at most BOND_WAIT: then it is given up, and the client credited whole.
+    if (bondPool && (await bondPool.topUp(task, agent)) === "wait") return unsent();
     const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    const auth = { kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS };
+    if (bondPool && held < bond) {
+      log(`task ${task.id}: the bond pool's ${usdg(bond)} has not reached agent ${agent.row.agent_id} yet`, "warn");
+      return unsent();
+    }
+    unbonded.delete(task.id);
     let seq: number;
     try {
       if (held < bond) throw new Error(`the agent holds ${usdg(held)} for a ${usdg(bond)} bond`);
@@ -1367,6 +1442,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const bound = roomy ? runs.workroom(task.id) : null;
     if (bound && !rooms!.live(task.id, bound) && now() < until) {
       if (!tx.lines().some((l) => l.type === "workroom_closed" && l.instance === bound)) tx.add({ type: "workroom_closed", ...((await rooms!.close(task.id, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 }) });
+      // The workroom was opened by an earlier process of the desk, which a restart ended.
       return LOST;
     }
     let lostWhy: string | null = null;
@@ -1840,6 +1916,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const { state } = await agent.shipped.jobs.get(task.job_id);
       if (state !== "paid" && state !== "partly_paid" && state !== "refunded") {
         try {
+          if (!(await gasToFinish(agent, task, DEEDS, encodeFunctionData({ abi: deedsAbi, functionName: "postEvidence", args: [BigInt(task.job_id), evidence.uri, evidence.hash] }), `post the evidence of job ${task.job_id}`))) throw new Error("The bond pool has not sent the agent the gas to post its evidence yet.");
           const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
           runs.postedEvidence(task.id, tx.hash, evidence.uri);
         } catch (error) {
@@ -1916,7 +1993,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // A ruling while the agent works stops the round at its next step, so the money and the report move on.
       const watch = new AbortController();
       const timer = setInterval(() => void agent.shipped.jobs.get(task.job_id!).then((j: { state: string }) => j.state !== "in_progress" && watch.abort(), () => {}), POLL_EVERY);
-      let outcome: string;
+      let outcome: Awaited<ReturnType<typeof run>>;
       try {
         outcome = await run(task, agent, { n: rev.n, slot, signal: watch.signal, live: () => !watch.signal.aborted && store.tasks.get(task.id)?.state === "delivered", ...(saved ? {} : { note: noteFor(rev, cutoff) }) }, part);
       } finally {
@@ -2151,8 +2228,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     stuck.delete(task.id);
     if (pending > mined) return missed(task, await waitingOn(task, agent, mined), { job, open });
+    const reason = (clientModelOf(task) ? "The agent could not finish the job." : (task.error ?? "The agent could not finish the job.")).slice(0, 200);
     try {
-      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (clientModelOf(task) ? "The agent could not finish the job." : (task.error ?? "The agent could not finish the job.")).slice(0, 200)));
+      if (!(await gasToFinish(agent, task, DEEDS, concedeData(task, reason), `give job ${task.job_id} up`))) return missed(task, "the bond pool has not sent the agent the gas for it", { job, open });
+      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
     } catch (error) {
       return missed(task, (error as Error).message.slice(0, 200), { job, open });
     }
@@ -2220,9 +2299,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
-   * Once the client accepts, the agent collects what it is owed and sends this job's revenue to the revenue wallet.
-   * The sweep is in the ledger before it is signed, so a crash mid-sweep is resolved from the chain, never resent. On a
-   * job settled by silence the agent keeps its own bond and nothing else (`keepBond`), and nothing is revenue. A job its
+   * Once the client accepts, the agent collects what it is owed and sends this job's revenue to the revenue wallet, or,
+   * with the bond pool on, the revenue and the returned bond to the pool. The sweep is in the ledger before it is signed,
+   * so a crash mid-sweep is resolved from the chain, never resent. On a job settled by silence the agent keeps its own bond and nothing else (`keepBond`), and nothing is revenue. A job its
    * reviewer accepted before the bond was posted is settled the same way from where it waited.
    */
   async function settle(task: TaskRow, agent: Agent) {
@@ -2250,6 +2329,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       store.tasks.move(task.id, from, "refunded", { outcome: deed.ruling === INVALID_RULING ? "invalid" : "silence", notice: null, error: kept.owe > 0n ? `${how}, and the job held more than its price and the agent's bond, so its default split credited the agent more than its bond. The agent paid you back the difference, less Shipped's fee on what you paid beyond the price, ${usdg(kept.owe)}, in ${kept.tx}.` : null });
       return;
     }
+    // A job that held its whole price and the bond its terms name, accepted whole, and paid out below: what a client has
+    // to have had once for the limits on new clients to end. An acceptance alone shows none of that.
+    const price = BigInt(terms.price.amount);
+    const agreed = BigInt(terms.review?.workerBond ?? 0);
+    const earned = job.state === "paid" && deed.remainderBps === 10_000 && bond >= agreed && deed.balance >= price + agreed ? { earned: 1 } : {};
     await collect(task, agent, book);
     if (job.state === "partly_paid") {
       gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...payoutOf(deed, bond) });
@@ -2264,7 +2348,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const prior = book.payments((e) => e.scope === scope && e.kind === "sweep").at(-1);
     if (prior && prior.status !== "failed") {
       const outcome = prior.status === "settled" ? { status: "settled" } : await resolve(chains.reads, book, prior, agent.account.address);
-      if (outcome.status === "settled") store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+      if (outcome.status === "settled") store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
       if (outcome.status !== "failed") return;
     }
 
@@ -2272,17 +2356,22 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const partRefund = BigInt(owed?.amount ?? 0);
     const revenue = paid.revenue - partRefund;
     gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid, revenue, partRefund });
-    if (!config.revenueWallet || revenue <= 0n) {
-      store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+    // With the bond pool on, the returned bond goes back to the pool with what is left of the pay after the refund, and
+    // the pool sends on to revenue only what is above its target.
+    const to = bondPool ? bondPool.address : config.revenueWallet;
+    const amount = bondPool ? paid.credit - partRefund : revenue;
+    if (!to || amount <= 0n) {
+      store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
       return;
     }
     const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    if (balance < revenue) {
-      log(`task ${task.id}: waiting for ${revenue} USDG of revenue to arrive before sweeping`);
+    if (balance < amount) {
+      log(`task ${task.id}: waiting for ${amount} USDG to arrive before sweeping`);
       return;
     }
-    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount: revenue, to: config.revenueWallet });
-    const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.revenueWallet, revenue] });
+    const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, amount] });
+    if (!(await gasToFinish(agent, task, USDG, data, `send on job ${task.job_id}`))) return;
+    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: bondPool ? "Bond and pay back to the bond pool" : "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount, to });
     try {
       const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
       const receipt = await sends("sweep", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
@@ -2292,7 +2381,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (!unknown) book.fail(entry.seq, (error as Error).message.slice(0, 200));
       throw error;
     }
-    store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+    store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
     log(`task ${task.id}: paid and swept`);
   }
 
@@ -2376,9 +2465,21 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** Whether the agent's wallet holds the refund and the gas to send it; if not, the client and the log hear why. */
   async function canPay(task: TaskRow, agent: Agent, amount: bigint, client: Address, what: string): Promise<boolean> {
     const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    if (held >= amount && (await hasGas(agent, REFUND_GAS, task, `pay client ${client} back for failed parts`))) return true;
+    if (held >= amount && (await refundGas(agent, task, `pay client ${client} back for failed parts`))) return true;
     store.tasks.update(task.id, { notice: `The agent pays you back ${what}, as soon as it can.` });
     log(`task ${task.id}: owes the client ${what} and holds ${usdg(held)}`, "warn");
+    return false;
+  }
+
+  /**
+   * Whether the agent holds the gas to pay or cancel a refund order. With the bond pool on, the pool sends it as it sends
+   * the gas to finish a job, past the day's limit: the client's money waits on it.
+   */
+  async function refundGas(agent: Agent, task: TaskRow, what: string): Promise<boolean> {
+    if (!bondPool) return hasGas(agent, REFUND_GAS, task, what);
+    const [held, fee] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), gasFee(chains.reads)]);
+    if (held >= REFUND_GAS * fee || (await bondPool.fuel(agent, REFUND_GAS * fee, what, { finishing: true }))) return true;
+    log(`task ${task.id}: agent ${agent.row.agent_id} waits for gas to ${what}`, "warn");
     return false;
   }
 
@@ -2457,7 +2558,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       book.settle(entry.seq, fate.tx);
       return refunds.end(row.task_id, row.delivery, "taken", fate.tx, now());
     }
-    if (!(await hasGas(agent, REFUND_GAS, task, "cancel a refund order nobody is owed"))) return;
+    if (!(await refundGas(agent, task, "cancel a refund order nobody is owed"))) return;
     const data = encodeFunctionData({ abi: REFUND_ABI, functionName: "cancelAuthorization", args: await voidArgs(agent.account, config.chainId, order) });
     const onSigned = (tx: Hash) => refunds.voiding(row.task_id, row.delivery, tx);
     await sends("job", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
@@ -2516,6 +2617,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     await recoverWithdrawals(agent, book);
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
+    if (!(await gasToFinish(agent, task, DEEDS, encodeFunctionData({ abi: deedsAbi, functionName: "withdrawFor", args: [agent.account.address, USDG] }), `collect job ${task.job_id}`))) throw new Error("The bond pool has not sent the agent the gas to collect yet.");
     const intent = book.authorize(policy, agent.account.address, floatOf(task, agent, owed));
     let tx: Hash;
     try {

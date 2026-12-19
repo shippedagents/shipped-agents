@@ -247,7 +247,7 @@ const TERMINAL = new Set(["delivered", "paid", "refunded", "ended", "failed"]);
 const STATES: Record<string, string> = {
   paying: "The payment is being settled.",
   opening: "The engagement is being recorded and the job opened.",
-  awaiting_funds: "The job is open. It waits for the client's payment, then for the agent's bond.",
+  awaiting_funds: "The job is open. It waits for the client's payment.",
   working: "The agent is working.",
   delivered: "The report is delivered.",
   paid: "The reviewer accepted the work and the agent was paid.",
@@ -268,7 +268,7 @@ export const describeState = (task: Pick<TaskView, "state" | "error" | "product"
   const ending = endingLine(task);
   if (ending && !(task.state === "delivered" && task.notice)) return ending;
   if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
-  if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
+  if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment. The agent starts next.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";
   if (task.state === "working" && task.parts) return partsLine(task.parts);
   return (task.product === "job" ? undefined : PAID_STATES[task.state]) ?? STATES[task.state] ?? task.state;
@@ -503,9 +503,10 @@ export function createClient(options: ClientOptions = {}) {
     if (t.product === "job") {
       const review = t.review!;
       const reviewer = review.reviewer === "council" ? "Shipped's council" : review.reviewer;
+      const bonded = review.workerBond !== "0";
       lines.push(
         review.bondAfterFunding
-          ? `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it, and the agent then posts its ${usdgText(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you. This sends transactions and needs a little ETH for gas.`
+          ? `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it${bonded ? `, and the agent then posts its ${usdgText(BigInt(review.workerBond))} USDG bond` : ". This hire carries no bond"}. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment${bonded ? " and the agent's bond" : ""}; if nobody rules in time, ${bonded ? "the agent keeps only its own bond and the rest comes back to you" : "it comes back to you"}. This sends transactions and needs a little ETH for gas.`
           : `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
       );
     } else if (t.product === "run") {
@@ -703,7 +704,7 @@ export function createClient(options: ClientOptions = {}) {
       onProgress?.({ step: "funded", detail: `Job ${fund.jobId} was funded by another run while this one was sending, so this run funded nothing.`, hire });
       return { hire, task: await getTask(hire.taskId, signal) };
     }
-    onProgress?.({ step: "funded", detail: agreement.bondAfterFunding ? `Funded job ${fund.jobId}: ${hire.funded}. The agent posts its bond once it sees your payment, usually within a minute.` : `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
+    onProgress?.({ step: "funded", detail: agreement.bondAfterFunding ? `Funded job ${fund.jobId}: ${hire.funded}. The agent ${agreement.minWorkerBond === 0n ? "starts" : "posts its bond"} once it sees your payment, usually within a minute.` : `Funded job ${fund.jobId}: ${hire.funded}.`, hire });
     return { hire, task: await getTask(hire.taskId, signal) };
   }
 
@@ -1431,7 +1432,7 @@ export function createClient(options: ClientOptions = {}) {
           ? back
             ? `Accept the work on job ${jobId}: ${usdgText(BigInt(back.amount))} USDG comes back to the client ${terms.client} for ${partsNamed(back.parts)}, which ${back.parts.length === 1 ? "was" : "were"} not delivered, and the agent is paid the other ${usdgText(amount - BigInt(back.amount))} USDG, less Shipped's fee.`
             : `Accept the work on job ${jobId}: ${usdgText(amount)} USDG is released to the agent, less Shipped's fee.`
-          : `Reject the work on job ${jobId}: Shipped's registry credits ${usdgText(amount + bond - fee)} USDG to the client ${terms.client}, the price and the agent's bond${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
+          : `Reject the work on job ${jobId}: Shipped's registry credits ${usdgText(amount + bond - fee)} USDG to the client ${terms.client}, ${bond > 0n ? "the price and the agent's bond" : "the price"}${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
         ...(stepOne?.delivery ? [stepOneLine(stepOne.delivery), decision === "accept" ? "The desk releases the full report to you and the client once it sees the acceptance on chain." : "The report stays sealed: the client keeps step one."] : []),
         `Reason, on the record: ${reason || "none given"}`,
         ...(decision === "accept" && force && result.verdict.notChecked.length ? [`Accepted without these checks: ${result.verdict.notChecked.map((c) => `${c.name} (${c.detail})`).join("; ")}`] : []),
