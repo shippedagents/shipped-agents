@@ -244,6 +244,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `buy_pending` | The chain readers do not yet agree that the buy … reverted, so no other is sent. Run ops holding buy … again to read where it stands. (and 2 more) | `/v1/ops/holdings` |
 | `changed` | The stored bundle does not match its hash. (and 2 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |
 | `client_outdated` | This seat runs on your own model key, and version 0.1.0 of the Shipped Agents packages on npm cannot check a renewal that keeps it. Update yours and ask again, or renew on the desk's key with modelKey set to null. Nothing was signed. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `commission_mismatch` | The signed job, pinned wallet and disclosed commission must agree. Nothing was charged. | `POST /v1/quotes/{quoteId}/accept` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
@@ -383,6 +384,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 9 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews; the x402 pay routes, when the payment could not be checked |
+| `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. | `POST /v1/quotes/{quoteId}/accept` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |

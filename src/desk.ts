@@ -942,6 +942,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const agent = usable(row.agent_id);
     const terms = termsOfRow(row);
     keyHeld(row);
+    function checkSigner(current: Agent) {
+      if (terms.signs && canonical(terms.signs) !== canonical(signsFor(terms, current, terms.catalog ?? []))) throw new DeskError(409, "signer_changed", "The agent no longer signs the message this quote names. Nothing was recorded or charged. Ask for a new quote.");
+    }
+    checkSigner(agent);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
     const [held, wallet] = await Promise.all([balances(agent.account.address, own(bond)), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
@@ -950,7 +954,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!store.quotes.accept(quoteId)) return false;
       const current = usable(row.agent_id);
       // The message the client signed for is still the one the agent's wallet signs, with the same skill to send it.
-      if (terms.signs && canonical(terms.signs) !== canonical(signsFor(terms, current, terms.catalog ?? []))) throw new DeskError(409, "signer_changed", "The agent no longer signs the message this quote names. Nothing was recorded or charged. Ask for a new quote.");
+      checkSigner(current);
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
       // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of

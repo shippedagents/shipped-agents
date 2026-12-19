@@ -246,6 +246,7 @@ const ROUTES: Record<string, string> = {
   "src/notices.ts": "`POST /v1/quotes`, with notifyEmail",
   "src/modelkeys.ts": "`POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key",
   "src/operator.ts": "`/v1/ops`",
+  "src/pinned/commission.ts": "`POST /v1/quotes/{quoteId}/accept`",
   "src/pinned/holdings.ts": "`/v1/ops/holdings`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",

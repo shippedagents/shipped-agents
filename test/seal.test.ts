@@ -227,18 +227,20 @@ test("a backup restores into another data directory of the same app, also after 
   const old = sealer(root(1));
   const keys = keystore(dir, old);
   const address = keys.create("agent-b").address;
-  writeFileSync(join(dir, "store.sqlite"), "rows");
+  // A four-byte marker can also occur by chance in the multi-megabyte archive.
+  const rows = "private store fixture for the backup restore test";
+  writeFileSync(join(dir, "store.sqlite"), rows);
   writeFileSync(join(dir, "big.bin"), Buffer.alloc(3 * (1 << 20) + 5, 7));
   const frames = await archiveOf(filesOf(dir), old, 1_700_000_000);
   const archive = Buffer.concat(frames);
-  assert.ok(!archive.includes(Buffer.from("rows")), "the store is encrypted in the archive");
+  assert.ok(!archive.includes(Buffer.from(rows)), "the store is encrypted in the archive");
   assert.ok(frames.every((f) => f.length <= (1 << 20) + 4_096), "no frame holds more than a chunk");
   assert.ok(isEnd((await collect(backupBlobs([archive]))).at(-1)!), "the last frame is the end, readable without the key");
 
   const same = join(temp(), "data");
   assert.deepEqual(await restore([archive], same, old), { at: 1_700_000_000, files: ["big.bin", "keys/agent-b.sealed", "store.sqlite"] });
   assert.equal(keystore(same, old).load("agent-b").address, address);
-  assert.equal(readFileSync(join(same, "store.sqlite"), "utf8"), "rows");
+  assert.equal(readFileSync(join(same, "store.sqlite"), "utf8"), rows);
   assert.ok(readFileSync(join(same, "big.bin")).equals(Buffer.alloc(3 * (1 << 20) + 5, 7)));
   assert.equal(existsSync(join(same, RESTORING)), false);
 

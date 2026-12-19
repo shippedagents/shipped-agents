@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Signed invitations for commissioned forecasts now check the pinned skill, operator receipt and public wallet
+  disclosure before review. Drafts carry no verified commission. See [pinned messages](docs/operate/operations.md#sign-a-pinned-message).
 - A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the
   client signs for the invitation itself; the client library and the desk at accept take a quote under the minimum
   only with it. Where a pinned message names a skill, its `signs` carries `skillHash`. A payer's request that does
