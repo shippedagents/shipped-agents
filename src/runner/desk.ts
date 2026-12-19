@@ -438,7 +438,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         log(`runner workroom ${room.instance}: opened on image ${parsed.data.image}, not ${settings.image}`, "warn");
         room.state = "destroying";
         notify();
-        return answer(c, 409, s.nonce, { error: "wrong_image", detail: `The desk takes workrooms on image ${settings.image} only. Destroy this one.` });
+        return answer(c, 410, s.nonce, { error: "wrong_image", detail: `The desk takes workrooms on image ${settings.image} only. Destroy this one.` });
       }
       room.state = "opened";
       room.touched = now();

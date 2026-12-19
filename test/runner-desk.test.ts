@@ -225,7 +225,7 @@ test("a workroom taken and never opened, or opened on another image, fails its o
     const wrong = d.launcher.open("task-2", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
     const open = (await d.runner.work(5)).opens[0]!;
     const refused = await d.runner.opened(open.instance, { image: "cd".repeat(32) });
-    assert.equal(refused.status, 409);
+    assert.equal(refused.status, 410, "gone, so the runner destroys it");
     await assert.rejects(wrong, /could not open the workroom/);
     // A runner that refuses a workroom says so in its close, and the open says why.
     const turned = d.launcher.open("task-3", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
