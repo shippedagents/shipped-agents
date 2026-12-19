@@ -67,11 +67,11 @@ curl -s $DESK/v1/config | jq '{chainId, publicUrl, runtime, engagementRegistry, 
 
 ## Ask for a quote
 
-A job quote over HTTP. The amount is the lowest job price the desk publishes, read from `/v1/config`, and the reviewer
-is a second wallet of the client's:
+A job quote over HTTP. The amount is the lowest price the desk takes for a job, read from `/v1/config`: `hire.min`
+where the desk publishes it, else `prices.jobMin`. The reviewer is a second wallet of the client's:
 
 ```sh
-AMOUNT=$(curl -s $DESK/v1/config | jq -r '.prices.jobMin | tonumber / 1e6 | tostring')
+AMOUNT=$(curl -s $DESK/v1/config | jq -r '(.hire.min // .prices.jobMin) | tonumber / 1e6 | tostring')
 curl -s $DESK/v1/quotes -H 'content-type: application/json' -d @- <<JSON > quote.json
 {
   "product": "job",
@@ -436,7 +436,7 @@ try {
       client: await shipped.address(),
       title: "Weekly gas report",
       brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
-      amount: formatUnits(BigInt(config.prices.jobMin), 6), // the lowest price this desk takes for a job
+      amount: formatUnits(BigInt(config.hire?.min ?? config.prices.jobMin), 6), // the lowest price this desk takes for a job
       deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
       reviewer: process.env.REVIEWER as `0x${string}`,
     },

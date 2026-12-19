@@ -112,7 +112,8 @@ const quote = await (await post("/v1/quotes", {
   client: client.address,
   title: "Weekly gas report",
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
-  amount: formatUnits(BigInt(config.prices.jobMin), 6),
+  // The lowest price the desk takes for a job: hire.min where it publishes one, else prices.jobMin.
+  amount: formatUnits(BigInt(config.hire?.min ?? config.prices.jobMin), 6),
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
   reviewer: process.env.REVIEWER,
 })).json();
