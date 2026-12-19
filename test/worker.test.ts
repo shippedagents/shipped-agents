@@ -198,7 +198,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi; modelKeys?: { out: () => boolean }; clientKeys?: ModelKeys; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck } = {}) {
+function workerIn(w: World, driver: Driver, extra: { jobSkill?: (pins: readonly unknown[], hash: Hex) => boolean; workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi; modelKeys?: { out: () => boolean }; clientKeys?: ModelKeys; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -211,6 +211,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     enclave: extra.enclave ?? w.enclave,
     driver,
     skills: extra.skills ?? (() => ({ prompt: "", active: [] })),
+    ...(extra.jobSkill ? { jobSkill: extra.jobSkill } : {}),
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
@@ -2990,8 +2991,8 @@ test("two jobs of one agent settled in the same pass withdraw from Shipped's reg
 });
 
 /** A private, funded job for agent 1 whose terms name the message its wallet signs, under a pin with `skill`. */
-function signingJob(w: World, skill?: { hash: Hex; hosts: string[] }) {
-  const id = taskIn(w, "1", { product: "job", format: TERMS_V2, jobId: "22", bond: 1_000_000n });
+function signingJob(w: World, skill?: { hash: Hex; hosts: string[] }, { funded = true }: { funded?: boolean } = {}) {
+  const id = taskIn(w, "1", { product: "job", format: TERMS_V2, jobId: "22", bond: 1_000_000n, ...(funded ? {} : { state: "awaiting_funds" as const, deadline: Math.floor(Date.now() / 1000) + 86_400 }) });
   const task = w.store.tasks.get(id)!;
   const quote = w.store.quotes.get(task.quote_id)!;
   const wallet = w.agents.get("1")!.account.address;
@@ -2999,7 +3000,7 @@ function signingJob(w: World, skill?: { hash: Hex; hosts: string[] }) {
   const [parsed] = signingPins(JSON.stringify([pin]));
   const signs = { signer: wallet, domain: domainSeparator({ domain: parsed!.domain }), type: keccak256(stringToBytes(parsed!.encodeType)), perWeek: parsed!.perWeek, ...(skill ? { skillHash: skill.hash } : {}) };
   w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(quote.terms), visibility: "parties", signs }), quote.id);
-  w.store.tasks.update(id, { funded_at: Math.floor(Date.now() / 1000) - 60 });
+  if (funded) w.store.tasks.update(id, { funded_at: Math.floor(Date.now() / 1000) - 60 });
   return { id, pin };
 }
 
@@ -3021,6 +3022,54 @@ async function runJob(w: World, id: string, env: Record<string, string>) {
   deeds.delete("22");
   return { ran, task: w.store.tasks.get(id)! };
 }
+
+/** Agent 1 on a funded job waiting for its bond, recording each bond it posts and each concession. */
+function bondingAgent(w: World) {
+  const now = Math.floor(Date.now() / 1000);
+  const posted: string[] = [];
+  const conceded: string[] = [];
+  usdgHeld = 5_000_000n;
+  agentIn(w, "1", {
+    get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }),
+    postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"22".repeat(32)}` } }),
+    concede: async (job: string, reason: string) => void conceded.push(`${job}: ${reason}`),
+  });
+  return { posted, conceded };
+}
+
+test("a funded job whose signed message the desk no longer signs is given up before the bond: the client gets its whole payment back", async () => {
+  const w = await world();
+  const { posted, conceded } = bondingAgent(w);
+  const { id } = signingJob(w, undefined, { funded: false });
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(posted, [], "no bond was posted");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"]);
+  assert.match(task.error!, /^The job's terms name a message the agent's wallet signs, which this desk no longer signs as agreed\. The agent posted no bond and gave the job up\./);
+  assert.deepEqual(conceded, ["22: The job's signed message cannot be sent as agreed."]);
+});
+
+test("a funded job whose pinned skill would not load in full is given up before the bond, and one whose skill loads is bonded", async () => {
+  const skill = { hash: `0x${"cd".repeat(32)}` as Hex, hosts: ["api.example.test"] };
+  const run = async (loads: boolean) => {
+    const w = await world();
+    const { posted } = bondingAgent(w);
+    const { id, pin } = signingJob(w, skill, { funded: false });
+    const asked: string[] = [];
+    const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_DEV: "1", SA_PINNED_SIGNING: JSON.stringify([pin]) }, jobSkill: (_pins, hash) => (asked.push(hash), loads) });
+    await worker.tick();
+    await worker.stop();
+    return { posted, asked, task: w.store.tasks.get(id)! };
+  };
+  const missing = await run(false);
+  assert.deepEqual([missing.posted, missing.asked], [[], [skill.hash]]);
+  assert.deepEqual([missing.task.state, missing.task.outcome], ["refunded", "conceded"]);
+  assert.match(missing.task.error!, /^The skill that sends the job's signed message would not load at the version its terms pin\. The agent posted no bond/);
+  const loaded = await run(true);
+  assert.deepEqual(loaded.posted, ["22"], "the bond is posted once the skill loads");
+});
 
 test("a job whose terms name a message the desk no longer signs does no work: the agent gives it up", async () => {
   const w = await world();

@@ -1414,17 +1414,19 @@ skill's hosts has to be one the signature may go to.
 
 A job a payer quotes from the pinned agent carries `signs` in its private terms: the agent's own wallet as `signer`, the
 message's EIP-712 domain separator and type hash, the weekly limit, and `skillHash`, the hash of the skill that sends
-the signature, where the pin names one. The client reads them before it signs and can recompute both hashes. A pin
-whose skill the job would not load, in full, from the image or the catalog, is refused at the quote (409
-`skill_unavailable`), and a quote whose message changed before it was accepted is refused at accept (409
-`signer_changed`); nothing is recorded or charged either way. A job gets the message only when it is private (`visibility` `parties`), of one part, hired and
-funded by a named payer, worked by the pinned agent on the pinned wallet, and its signed terms carry exactly that
-`signs`. Its agent then has `sign_pinned_message` in place of `sign_typed_data`, and no MCP server: their answers reach
-the model before the desk reads them. Where the pin names a skill, the tool is there only while that skill is loaded in
-full, at the catalog version the job's terms pin, and only a request made under that skill sends the signature
-(`signature_skill` otherwise). A job whose terms name a message the desk no longer signs as agreed, or whose signature
-could not go out through its skill, is given up before the agent works, and the client's payment comes back as for any
-job its agent cannot do. A revision on the job may sign again within the weekly limit; nothing is bought.
+the signature, where the pin names one. The client reads them before it signs and can recompute both hashes. A payer's
+request that does not load that skill goes to another free agent; one that names the pinned agent is refused (409
+`skill_unavailable`) with the catalog skill to name in `skills`. A quote whose message changed before it was accepted
+is refused at accept (409 `signer_changed`). Nothing is recorded or charged either way.
+
+A job gets the message only when it is private (`visibility` `parties`), of one part, hired and funded by a named payer,
+worked by the pinned agent on the pinned wallet, and its signed terms carry exactly that `signs`. Its agent then has
+`sign_pinned_message` in place of `sign_typed_data`, and no MCP server: their answers reach the model before the desk
+reads them. Where the pin names a skill, the tool is there only while that skill is loaded in full, at the catalog
+version the job's terms pin, and only a request made under that skill sends the signature (`signature_skill`
+otherwise). A funded job whose terms name a message the desk no longer signs as agreed, or whose skill would not load,
+is given up before the agent posts its bond, so the client's whole payment comes back; the same checks run again when
+the work starts. A revision on the job may sign again within the weekly limit; nothing is bought.
 The model gives the message's fields alone. The desk builds the domain and the types, checks every field, and records
 the digest. One field outside its rule refuses the whole message:
 

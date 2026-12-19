@@ -151,7 +151,7 @@ export interface DeskDeps {
   limits: Limiter;
   holdings: Holdings;
   usage: SeatUsage;
-  catalog?: Pick<Catalog, "resolve" | "skillAt" | "secretsOf">;
+  catalog?: Pick<Catalog, "resolve" | "skillAt" | "secretsOf" | "live">;
   screen?: Screening;
   log?: Logger;
   /** A seat started or a top-up settled, so the seat's agent needs float from the treasury now. */
@@ -300,15 +300,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * open quotes on it. A client that chose an agent gets that one if it is free for the product, and is told which are
    * otherwise.
    */
-  function agentFor(request: QuoteRequest, caller?: string): Agent {
+  function agentFor(request: QuoteRequest, caller?: string, pins: readonly CatalogPin[] = []): Agent {
     const price = request.product === "job" ? priceOf(request, config, singleJob(request)) : null;
     const bond = request.product === "job" ? bondFor(request, price!) : 0n;
     // The pool is one for every agent: a hire it cannot bond is refused before any agent is looked at.
     const full = price !== null && bondPool ? bondPool.room(bond, { client: request.client, caller }) : null;
     if (full) poolRefuses(full, "signed");
     const blocked: (number | null)[] = [];
+    // An agent whose message for this client goes out through a skill the request does not load is passed over.
+    let unsendable: string | null = null;
     const available = (row: AgentRow) => {
       if (!freeFor(row, request.product, pool.ready)) return false;
+      const missing = signingSkillMissing(row, request, pins);
+      if (missing) {
+        unsendable = missing;
+        return false;
+      }
       if (price === null) return true;
       const retryAt = jobBlocked(row, price, bond);
       if (retryAt === undefined) return true;
@@ -319,6 +326,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (request.product === "seat" && request.agentId) throw new DeskError(400, "bad_request", "A renewal keeps its seat's agent. Leave agent out.");
       const chosen = pool.get(request.agent);
       if (chosen && available(chosen.row)) return chosen;
+      if (unsendable) throw new DeskError(409, "skill_unavailable", unsendable);
       const refusal = blocked[0];
       const free = store.agents.list().filter((row) => row.agent_id !== request.agent && available(row)).map((row) => row.agent_id);
       if (refusal !== undefined && !free.length) refuseJob([refusal]);
@@ -340,6 +348,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const row = byLoad(store, store.agents.list().filter(available))[0];
     if (!row && blocked.length) refuseJob(blocked);
+    if (!row && unsendable) throw new DeskError(409, "skill_unavailable", unsendable);
     const agent = row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);
     return agent;
@@ -476,7 +485,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
     try {
-      const agent = agentFor(request, caller);
+      const agent = agentFor(request, caller, pins);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
@@ -892,13 +901,31 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return config.invitedSingleJobs && request.product === "job" && request.parts === undefined && request.subagents !== true && visibilityOf(request) === "parties" && listed(request.client);
   }
 
+  /**
+   * Why `row` cannot take this job request: it signs a message for this client that goes out through a skill the
+   * request does not load. Null when it signs nothing for the client, or the request loads the skill.
+   */
+  function signingSkillMissing(row: AgentRow, request: QuoteRequest, pins: readonly CatalogPin[]) {
+    if (request.product !== "job" || request.parts !== undefined || visibilityOf(request) !== "parties") return null;
+    const pin = config.pinnedSigning.find((p) => p.agentId === row.agent_id && isAddressEqual(p.wallet, row.wallet as Address) && p.payers.some((payer) => isAddressEqual(payer, request.client)));
+    if (!pin?.skill || jobSkill?.(pins, pin.skill.hash)) return null;
+    return sendingSkill(row.agent_id, pin.skill.hash);
+  }
+
+  /** What a client's job request has to name for agent `agentId` to send its signed message through the skill with `hash`. */
+  function sendingSkill(agentId: string, hash: Hash) {
+    const listed = catalog?.live().find((s) => s.hash.toLowerCase() === hash.toLowerCase());
+    if (!listed) return `Agent ${agentId} sends the message it signs for this wallet through a skill the catalog does not list now, so it cannot take the job. Nothing was signed.`;
+    return `Agent ${agentId} sends the message it signs for this wallet through the catalog skill ${listed.product.id}. Name ${listed.product.id} in skills and ask again. Nothing was signed.`;
+  }
+
   /** What a job's terms say the agent signs for its client: its pinned message, when the client is one of its payers. */
   function signsFor(job: { product: string; client: Address; parts?: unknown; visibility?: "public" | "parties" }, agent: Agent, pins: readonly CatalogPin[]) {
     if (job.product !== "job" || job.parts !== undefined || (job.visibility ?? "parties") !== "parties") return null;
     const pin = config.pinnedSigning.find((p) => p.agentId === agent.row.agent_id && isAddressEqual(p.wallet, agent.account.address) && p.payers.some((payer) => isAddressEqual(payer, job.client)));
     if (!pin) return null;
     // The skill that sends the signature is part of what the client signs for, and the job has to load it.
-    if (pin.skill && !jobSkill?.(pins, pin.skill.hash)) throw new DeskError(409, "skill_unavailable", "The skill that sends this job's signed message is not in the catalog at the version the message names. Nothing was recorded or charged.");
+    if (pin.skill && !jobSkill?.(pins, pin.skill.hash)) throw new DeskError(409, "skill_unavailable", sendingSkill(agent.row.agent_id, pin.skill.hash));
     return { signer: agent.account.address, domain: domainSeparator({ domain: pin.domain }), type: keccak256(stringToBytes(pin.encodeType)), perWeek: pin.perWeek, ...(pin.skill ? { skillHash: pin.skill.hash } : {}) };
   }
 

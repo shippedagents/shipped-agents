@@ -307,7 +307,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `signer_changed` | The agent no longer signs the message this quote names. Nothing was recorded or charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skill_changed` | This quote names the catalog skill …, which the desk no longer offers. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `skill_unavailable` | The skill that sends this job's signed message is not in the catalog at the version the message names. Nothing was recorded or charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `skill_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skills_not_staged` | The desk has not received the files of your …, which this seat's terms name. Nothing was charged. Send … files, then pay again. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_late` | The desk takes notes until …, so the agent has time to work before the deadline, …. Rule on step one as it stands. | `POST /v1/tasks/{taskId}/revisions` |
 | `too_many` | A seat keeps at most … secrets. Delete one first. | `/v1/seats/{agentId}/secrets` |

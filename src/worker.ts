@@ -28,7 +28,7 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { DELIVERY_V1, DELIVERY_V2, deliveryOf, listsParts, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
-import { partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type Check, type PrivateTerms, type Terms } from "./quote.ts";
+import { partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type CatalogPin, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN, payArgs, REFUND_ABI, spendLogs, spentIn, usableNow, voidArgs, type Refund, type RefundJob, type RefundOrder } from "./refund.ts";
 import { openRefunds, refundOfTask, type RefundRow } from "./refunds.ts";
@@ -485,7 +485,7 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
   const now = clock;
   if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
   /** Tasks on a client's own key whose report waits for a desk key to read it. */
@@ -751,6 +751,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now(), ...(task.notice === LAPSED ? { notice: null } : {}) });
     const gone = skillsGone?.(terms) ?? null;
     if (gone) return giveUp(task, agent, "A catalog skill the job names is no longer offered.", { outcome: "conceded", error: gone });
+    const unsigned = signingGone(store.tasks.get(task.id)!, terms, agent);
+    if (unsigned) return giveUp(task, agent, "The job's signed message cannot be sent as agreed.", { outcome: "conceded", error: `${unsigned} The agent posted no bond and gave the job up. Shipped's registry credited your whole payment back to you, to withdraw from there.` });
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);
@@ -760,6 +762,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // With no model key the work could not start, so the bond waits too. A job that runs out of time is given up unbonded.
     if (held(task)) return;
     await inTurn(agent, () => postBond(store.tasks.get(task.id)!, agent, book, bond));
+  }
+
+  /**
+   * Why a job whose terms name a message the agent's wallet signs cannot sign it or send it as agreed, or null: the desk
+   * no longer signs that message for this job, or the skill that sends it would not load in full at the version the
+   * job pins. Asked before the bond is posted, so the client gets its whole payment back and no bond is at stake.
+   */
+  function signingGone(task: TaskRow, terms: Terms, agent: Agent): string | null {
+    if (task.product !== "job" || !terms.signs) return null;
+    const pin = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: false }) : null;
+    if (!pin) return "The job's terms name a message the agent's wallet signs, which this desk no longer signs as agreed.";
+    if (pin.skill && !jobSkill?.(terms.catalog ?? [], pin.skill.hash)) return "The skill that sends the job's signed message would not load at the version its terms pin.";
+    return null;
   }
 
   /** Whether a funded job has waited BOND_WAIT, pass after pass, for a bond the pool cannot send. */
