@@ -320,7 +320,7 @@ jobs:
           echo "::warning::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
           { echo "### A second build gave $again"; echo '```'; deploy/runner/compare.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/again"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
-      # formatted at boot and the supervisor over vsock, with Chromium too where the machine offers KVM.
+      # formatted at boot, Chromium sandboxed by the VM's own kernel, and the supervisor over vsock.
       - name: Boot the image and speak to its supervisor
         run: |
           sudo modprobe vhost_vsock
