@@ -11,8 +11,8 @@
 set -euo pipefail
 
 accel=tcg
-# Emulating pointer authentication's own cipher makes every function call slow; the implementation-defined one is not.
-cpu=max,pauth-impdef=on
+# The cores GitHub's arm64 machines have. QEMU's "max" model is slower to emulate, and V8 hit a fatal check on it.
+cpu=neoverse-n1
 if [ -c /dev/kvm ]; then
   accel=kvm
   cpu=host

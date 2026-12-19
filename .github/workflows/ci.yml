@@ -314,7 +314,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/artifact"
           again=$(deploy/runner/build.sh "$RUNNER_TEMP/again" --no-cache)
           if [ "$again" = "$RUNNER_IMAGE" ]; then
-            echo "A second build from scratch gave the same runner image." >> "$GITHUB_STEP_SUMMARY"
+            echo "A second build from scratch gave the same runner image, $again." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "::warning::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
