@@ -94,6 +94,16 @@ test("a release sets JSON settings, and the desk boots with exactly the values i
   for (const value of ["it's", "a\\b", "line\nbreak", "tab\there", "caf\u00e9"]) assert.throws(with_({ SA_MODEL: value }), /single quote, a dollar sign, a backslash or a character outside printable ASCII/, value);
 });
 
+test("a release turns on report-ready emails with mail's provider and domain, whose key and webhook secret arrive encrypted", () => {
+  const notices = { SA_CLIENT_NOTICES: "1" };
+  const mail = { SA_EMAIL_PROVIDER: "resend", SA_EMAIL_DOMAIN: "mail.example.com" };
+  const rendered = renderCompose(template, { ...release, settings: { ...release.settings, ...mail, ...notices } });
+  assert.equal(measuredEnvironment(rendered, SERVICE)!.get("SA_CLIENT_NOTICES"), "1");
+  assert.match(rendered, /^ {6}SA_EMAIL_API_KEY: \$\{SA_EMAIL_API_KEY\}$/m);
+  assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, ...notices } }), /SA_CLIENT_NOTICES needs mail set up/);
+  assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, SA_EMAIL_PROVIDER: "resend", ...notices } }), /SA_CLIENT_NOTICES needs mail set up/);
+});
+
 test("a release refuses names the desk does not read, a data directory off the volume and a port the template does not route to", () => {
   const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
   for (const name of ["SA_CAP", "SA_EFORT", "SA_NOT_A_SETTING", "SA_OPERATOR_KEY", "NODE_OPTIONS"]) assert.throws(with_({ [name]: "x" }), new RegExp(`${name} is not a setting the desk reads`));
