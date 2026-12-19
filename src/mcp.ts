@@ -141,7 +141,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
         brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done. It is read by whoever visibility names."),
         title: z.string().optional().describe("Jobs only. 3 to 96 characters."),
-        amount: z.string().optional().describe("Jobs only. The price in USDG as a decimal string, within the job price range /v1/config publishes."),
+        amount: z.string().optional().describe("Jobs only. The price in USDG as a decimal string: from hire.min where /v1/config publishes it, else from prices.jobMin, up to prices.jobMax."),
         deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),
         reviewer: z.string().optional().describe('Jobs only. Who accepts or rejects the work: a second wallet of the client\'s, never the client itself, or "council" for Shipped\'s council where /v1/config shows council true.'),
         docsUrl: z.string().optional().describe("Runs only. The https URL of the product's public docs. The agent starts there and nowhere else."),

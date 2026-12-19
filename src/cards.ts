@@ -33,9 +33,9 @@ export function createCards({ config, store, scripted = false }: { config: Confi
   const entry = (row: AgentRow) => ({ agentId: Number(row.agent_id), agentRegistry: caip10(IDENTITY_REGISTRY, config.chainId) });
   const prices = { jobMin: usdg(config.prices.jobMin), jobMax: usdg(config.prices.jobMax), run: usdg(config.prices.run), seat: usdg(config.prices.seat) };
   // On a desk that sets a minimum for a hire, a job starts there, and it may be split into parts.
-  const jobFrom = config.hire ? usdg(config.hire.min) : prices.jobMin;
+  const jobFrom = config.hire && config.hire.min > config.prices.jobMin ? usdg(config.hire.min) : prices.jobMin;
   const jobPrice = jobFrom === prices.jobMax ? jobFrom : `${jobFrom} to ${prices.jobMax}`;
-  const parts = config.hire && config.hire.partsPerAgent >= 2 ? ` A hire may be split into up to ${config.hire.partsPerAgent} parts of at least ${prices.jobMin} USDG each, with their own briefs, and is still signed and funded once.${config.hire.subagents ? ` With \`subagents: true\` it takes up to ${config.hire.subagents.parts} parts, each worked by a subagent of its own at the same time as the others, up to ${config.hire.subagents.atOnce} at once on this desk.` : ""}` : "";
+  const parts = config.hire && config.hire.partsPerAgent >= 2 ? ` A hire may be split into up to ${config.hire.partsPerAgent} parts of at least ${prices.jobMin} USDG each, with their own briefs, and is still signed and funded once.${config.hire.subagents ? ` With \`subagents: true\` it takes up to ${config.hire.subagents.parts} parts, each worked by its own subagent. The desk works on up to ${config.hire.subagents.atOnce} parts at once across all hires.` : ""}` : "";
   const reserved = dedicatedBoard(config.env ?? {})?.agentId;
   const access = config.inviteOnly
     ? `Hiring is invite-only. Request access at ${config.requestAccessUrl} before asking for a quote.`

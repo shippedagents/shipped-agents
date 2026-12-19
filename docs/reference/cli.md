@@ -177,7 +177,8 @@ npm run cli -- withdraw. Missing flags are asked for in a terminal.
 
   --title <text>        3 to 96 characters.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
-  --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
+  --amount <USDG>       The price in USDG: from hire.min where /v1/config publishes it, else from prices.jobMin, up to
+                        prices.jobMax.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
                         desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.

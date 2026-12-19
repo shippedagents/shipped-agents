@@ -249,6 +249,18 @@ test("hire job asks for what is missing in a terminal, and stops when the answer
   const declined = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"] });
   assert.equal(await declined.run(["hire", "job"]), EXIT.declined, declined.text());
   assert.equal(declined.asked.length, 7, "five fields, one retry, one confirmation");
+  assert.equal(declined.asked[2], "Price in USDG, from 1 to 10, such as 1: ", "the example starts at the least the desk takes");
+  // A desk with a hire minimum asks from that minimum.
+  const desk = h.fetcher();
+  const withMin = (async (input: string | URL | Request, init?: RequestInit) => {
+    const res = await desk(input, init);
+    if (new URL(input instanceof Request ? input.url : input.toString()).pathname !== "/v1/config") return res;
+    const config = (await res.json()) as Record<string, unknown>;
+    return Response.json({ ...config, hire: { min: "5000000", partsPerAgent: 10 } });
+  }) as typeof fetch;
+  const minimum = terminal(generatePrivateKey(), { interactive: true, answers: [...answers, "n"], fetch: withMin });
+  assert.equal(await minimum.run(["hire", "job"]), EXIT.declined, minimum.text());
+  assert.equal(minimum.asked[2], "Price in USDG, from 5 to 10, such as 5: ");
   assert.match(declined.text(), /Give the price in USDG with at most six decimals/);
   assert.match(declined.text(), /Nothing was signed or paid/);
 
