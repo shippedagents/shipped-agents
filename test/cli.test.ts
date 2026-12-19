@@ -343,8 +343,11 @@ test("hire job and hire run send --notify-email with the quote, and a seat takes
   const bodies: Record<string, unknown>[] = [];
   const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
-    if (request.method === "POST" && new URL(request.url).pathname === "/v1/quotes") bodies.push((await request.clone().json()) as Record<string, unknown>);
-    return h.fetcher()(request);
+    const body = request.method === "POST" && new URL(request.url).pathname === "/v1/quotes" ? ((await request.clone().json()) as Record<string, unknown>) : null;
+    const response = await h.fetcher()(request);
+    // A request the desk's rate limit turned away is sent again as it was: only the ones the desk read count.
+    if (body && response.status !== 429) bodies.push(body);
+    return response;
   }) as typeof globalThis.fetch;
   const t = terminal(key, { fetch });
   // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
