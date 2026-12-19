@@ -261,7 +261,7 @@ jobs:
   # it as root, the way the VM runs it: protocol 2 under the VM's uids, real Chromium against a local site through a
   # stand-in for the runner's proxy, and a Foundry project built, tested and driven on a local chain, all with no
   # network. The files go up as the runner-image artifact for the test machine. Then the image is built again from
-  # scratch: a different id is reported with what differed, as a warning, not a failure.
+  # scratch, a different id reported with what differed as a warning, not a failure, and booted under QEMU.
   runner:
     name: Runner image
     runs-on: ubuntu-24.04-arm
@@ -295,13 +295,6 @@ jobs:
             --tmpfs /work:rw,exec,nosuid,nodev,size=3g --tmpfs /in:rw,noexec,nosuid,nodev,size=256m \
             -v "$PWD:/repo:ro" -w /repo -e RUNNER_GUEST=vm shipped-agents-runner \
             node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-guest.ts
-      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
-      # formatted at boot, Chromium sandboxed, and the supervisor over vsock. On KVM where the machine offers it.
-      - name: Boot the image and speak to its supervisor
-        run: |
-          sudo modprobe vhost_vsock
-          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
-          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
       - name: Compress the image
         run: |
           mkdir "$RUNNER_TEMP/artifact"
@@ -326,6 +319,13 @@ jobs:
           fi
           echo "::warning::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
           { echo "### A second build gave $again"; echo '```'; deploy/runner/compare.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/again"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
+      # formatted at boot and the supervisor over vsock, with Chromium too where the machine offers KVM.
+      - name: Boot the image and speak to its supervisor
+        run: |
+          sudo modprobe vhost_vsock
+          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
+          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
 
   docker:
     name: Docker image
