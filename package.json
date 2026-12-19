@@ -40,6 +40,7 @@
     "@anthropic-ai/sdk": "1.17.0",
     "@hono/node-server": "2.1.11",
     "@modelcontextprotocol/server": "2.4.0",
+    "@noble/curves": "1.9.7",
     "@phala/dcap-qvl": "0.7.3",
     "@phala/dstack-sdk": "0.6.0",
     "@shippedcalls/sdk": "0.6.0",

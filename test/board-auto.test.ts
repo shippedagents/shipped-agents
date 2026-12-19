@@ -196,7 +196,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
           throw new SendError("rejected", hash, "The node refused the transaction: nonce too low");
         }
         const effect = () => {
-          const at = h.chain.get("job" in call ? call.job : 0);
+          const at = h.chain.get(call.job ?? 0);
           switch (call.operation) {
             case "approve": h.allowance.set(address, bond); break;
             case "revoke": h.allowance.set(address, 0n); break;

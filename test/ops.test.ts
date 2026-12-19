@@ -260,6 +260,40 @@ test("an operator lists agents with their balances, re-attests one and reads fun
   assert.deepEqual(await (await get("/v1/ops/funding")).json(), { needs: [] });
 });
 
+test("OTC requires an operator, a manual board and a matching action", async t => {
+  const path = "/v1/ops/otc";
+  assert.equal((await d.request(path, { method: "POST", body: "{}" })).status, 401);
+  assert.equal((await post(path, { action: "status" })).status, 404);
+  const dir = mkdtempSync(join(tmpdir(), "ops-otc-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "request.json");
+  const opts = { env: { SA_OPERATOR_KEY: d.operatorKey }, fetcher: async () => assert.fail("unexpected request"), err: () => {} };
+  writeFileSync(file, JSON.stringify({ action: "revoke", send: true }));
+  assert.equal(await opsMain(["otc", "status", file], opts), 2);
+  writeFileSync(file, JSON.stringify({ action: "status", send: true }));
+  assert.equal(await opsMain(["otc", "status", file], opts), 2);
+  writeFileSync(file, JSON.stringify({ action: "status" }));
+  const cli = ["otc", "status", file];
+  assert.equal(await opsMain(cli, opts), 1);
+  const origin = "https://desk.test";
+  const urls: string[] = [];
+  assert.equal(await opsMain(cli, {
+    env: { ...opts.env, SHIPPED_AGENTS_PUBLIC_URL: origin, SHIPPED_AGENTS_URL: origin },
+    fetcher: async (url, init) => {
+      urls.push(String(url));
+      assert.equal(init?.redirect, "error");
+      if (init?.method === "POST") {
+        assert.equal(init.body, '{"action":"status"}');
+        assert.ok(new Headers(init.headers).has("x-wallet-signature"));
+        return Response.json({ paid: false });
+      }
+      return Response.json({ publicUrl: origin });
+    },
+    out: () => {},
+  }), 0);
+  assert.deepEqual(urls, [origin + "/v1/config", origin + path]);
+});
+
 test("the ops CLI signs its requests from SA_OPERATOR_KEY and never prints the key", async () => {
   const printed: string[] = [];
   const out = (t: string) => printed.push(t);

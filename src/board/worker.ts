@@ -13,7 +13,9 @@ import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
 import { LIVE, type Store } from "../store.ts";
-import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requireBoard, zeniReader, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { zeniJob, zeniTerms } from "./contract.ts";
+import { zeniBrief } from "./zeni-source.ts";
 import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
@@ -39,10 +41,10 @@ type Request = z.infer<typeof boardRequest>;
 type Report = {
   text: string;
   statement: {
-    format: string; chainId: number; board: string; job: number; poster: string; houseFunded: boolean; agentId: number; wallet: string;
-    measurement: Hash; evidenceHash: Hash; paramsHash: Hash; deadline: number; rewardMicro: number; bondMicro: number;
-    feeMicro: number; totalMicro: number; sourceHash: Hash; reportHash: Hash; model: string; costNanos: number;
-  };
+    chainId: number; board: string; job: number; poster: string; houseFunded: boolean; agentId: number; wallet: string;
+    measurement: Hash; evidenceHash: Hash; paramsHash: Hash; deadline: number;
+    sourceHash: Hash; reportHash: Hash; model: string; costNanos: number;
+  } & (typeof zeniTerms | { format: "shipped-agents/board/v1"; rewardMicro: number; bondMicro: number; feeMicro: number; totalMicro: number });
   reviewHash: Hash;
   proof: Awaited<ReturnType<Enclave["attest"]>>;
 };
@@ -74,7 +76,7 @@ export type BoardWorker = {
   holds?: (agentId: string) => boolean;
 };
 /** A pool agent's own board journal when the board is open to the pool, and the time it first signed in under an earlier release. */
-type Own = { path: string; enrolled?: number; wait?: (seconds: number) => Promise<void> };
+type Own = { path: string; verifyZeni: (source: string) => Promise<string>; enrolled?: number; wait?: (seconds: number) => Promise<void> };
 
 export function boardFloor(config: Config) {
   const floor = boardWalletFloor(config);
@@ -150,7 +152,10 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
     requireBoard(!("mode" in s), "Check the board settings.");
     const floor = reserve(agentId);
     const chain = make.chain?.(s, floor) ?? boardChain(chains, pool, s, enclave.composeHash, floor);
-    return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, { path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled, wait: make.wait });
+    return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, {
+      path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled, wait: make.wait,
+      verifyZeni: (source) => zeniBrief(source, chains),
+    });
   }
 
   function summary(agentId: string, status: Record<string, unknown> | null) {
@@ -225,21 +230,28 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
   };
 }
 
+const busyAgents = new Set<string>();
+
+export async function withBoardLock<T>(agentId: string, run: () => Promise<T>): Promise<T> {
+  requireBoard(!busyAgents.has(agentId), "Another board operation is in progress.");
+  busyAgents.add(agentId);
+  try {
+    return await run();
+  } finally {
+    busyAgents.delete(agentId);
+  }
+}
+
 function exclusive(agentId: string, run: BoardWorker["run"]): BoardWorker {
-  let busy = false;
   return {
     agentId,
     async run(req) {
-      requireBoard(!busy, "Another board operation is in progress.");
       requireBoard(req.agentId === undefined || req.agentId === agentId, "This board request is for another agent.");
-      busy = true;
       try {
-        return await run(boardRequest.parse(req));
+        return await withBoardLock(agentId, () => run(boardRequest.parse(req)));
       } catch (error) {
         if (error instanceof DeskError) throw error;
         throw new DeskError(409, "board_hold", "Board operation stopped. Check status and any outstanding allowance before proceeding.");
-      } finally {
-        busy = false;
       }
     },
   };
@@ -273,7 +285,7 @@ function boardAgent(pool: AgentPool, s: BoardSettings | BoardIdentity) {
   return agent;
 }
 
-function hasDeskWork(store: Store, id: string) {
+export function hasDeskWork(store: Store, id: string) {
   return store.tasks.forAgent(id).some((t) => LIVE.includes(t.state)
     || (t.job_id !== null && (t.outcome === null || (t.state === "paid" && t.released_at === null)))
     || (t.state === "failed" && t.parent === null && t.engagement_id !== null && t.engagement_ended_at === null));
@@ -408,7 +420,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     return JSON.parse(enclave.sealer.open(sealed, label).toString());
   }
   const save = (journal: Journal) => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
-  const bond = s.rewardMicro / 20;
+  const bondMicro = s.rewardMicro / 20;
   const receipt = own ? null : identityReceipt(ctx, s, now);
   const ready = (agent: Agent) => own
     ? requireBoard(agent.row.status !== "retired" && pool.ready(agent.row), "The board wallet must be a registered pool agent with evidence for this release.")
@@ -422,12 +434,14 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     const agent = boardAgent(pool, s);
     await chain.checkChain();
     if (req.action === "status") {
+      const zeniAllowance = zeniReader(s) ? await chain.allowance(zeniJob.id) : 0n;
       const row = journal.reservation ? await chain.job(journal.reservation.job).catch(() => null) : null;
       const verified = await chain.identity(agent).then(() => true, () => false);
       const paymentConfirmed = verified && !!row && row.status === 3 && row.worker === s.wallet
         && row.paramsHash === journal.report?.statement.paramsHash && row.deliverable === journal.report?.statement.reportHash;
       return {
-        ...journal, enrolled, row, verified, paymentConfirmed, allowance: String(await chain.allowance()),
+        ...journal, enrolled, row, verified, paymentConfirmed, allowance: String(zeniAllowance || await chain.allowance()),
+        ...(zeniAllowance > 0n && { allowanceToken: zeniJob.token }),
         settings: s, model, reserve: Number(screenReserve() + reserve),
         ...(invalidTime && { enrollmentError: "Check the sealed enrollment time." }),
       };
@@ -455,9 +469,10 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     }
 
     if (req.action === "revoke") {
-      requireBoard(req.wallet === s.wallet && await chain.allowance() > 0n, "Check the wallet and outstanding board allowance.");
-      await send({ operation: "revoke" });
-      requireBoard(await chain.allowance() === 0n, "Verify outstanding allowance.");
+      const job = zeniReader(s) && await chain.allowance(zeniJob.id) > 0n ? zeniJob.id : undefined;
+      requireBoard(req.wallet === s.wallet && await chain.allowance(job) > 0n, "Check the wallet and outstanding board allowance.");
+      await send({ operation: "revoke", job });
+      requireBoard(await chain.allowance(job) === 0n, "Verify outstanding allowance.");
       return { revoked: true, transactions: journal.transactions };
     }
 
@@ -491,13 +506,20 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
         "Review the complete report and approve its exact digest.");
     }
 
+    const zeni = req.job === zeniJob.id;
+    if (zeni) {
+      requireBoard(own && zeniReader(s), "Only the approved Reader may take this ZENI assignment.");
+      requireBoard(config.blockedWallets && config.blocked && ![...config.blockedWallets, ...config.blocked]
+        .some(w => isAddressEqual(w, zeniJob.token)), "Check the ZENI token policy.");
+    }
+    const bond = zeni ? zeniJob.bond : BigInt(bondMicro);
     const row = await chain.job(req.job);
-    const same = () => report && report.statement.paramsHash === row.paramsHash && report.statement.deadline === row.deadline
+    const same = () => report && (report.statement.format === zeniTerms.format) === zeni && report.statement.paramsHash === row.paramsHash && report.statement.deadline === row.deadline
       && report.statement.measurement === enclave.composeHash;
     requireBoard(!row.paused && row.deliverable === zeroHash, "The board is paused or work was already delivered.");
     if (req.action === "deliver") {
       requireBoard(report && same() && row.status === 1 && row.worker === s.wallet && row.locked === String(bond)
-        && row.deadline > now() + 120 && await chain.allowance() === 0n, "Check acceptance, bond, allowance and time left.");
+        && row.deadline > now() + 120 && await chain.allowance(req.job) === 0n, "Check acceptance, bond, allowance and time left.");
       const reportHash = report.statement.reportHash;
       const previous = journal.transactions.findLast((t) => t.operation === "deliver" && t.hash && !t.refused);
       requireBoard(!previous?.hash || await chain.reverted(previous.hash), "Check the existing delivery on chain.");
@@ -519,20 +541,20 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     requireBoard(row.termsMatch, "The board fee or bond changed.");
     requireBoard(row.status === 0 && row.worker === zeroAddress && row.locked === "0" && row.deadline > now() + 1800,
       "Only open reports with at least half an hour left qualify.");
-    if (req.action === "draft") await chain.funded();
+    if (req.action === "draft") await chain.funded(req.job);
     const info = await gateway.job(req.job);
     requireBoard(!info.reservedFor || info.reservedFor === s.name, "The job is reserved for another agent.");
-    if (s.reservedOnly) {
+    if (s.reservedOnly || zeni) {
       requireBoard(info.reservedFor === s.name && info.reservedUntil && info.reservedUntil > now() + 120,
         "Check the reservation name and remaining time.");
-      requireBoard(row.deadline > now() + 48 * 3600, "A reserved report needs more than 48 hours left.");
+      if (s.reservedOnly) requireBoard(row.deadline > now() + 48 * 3600, "A reserved report needs more than 48 hours left.");
     }
-    requireBoard(info.paramsHash === row.paramsHash && info.deadline === row.deadline && info.reward === BigInt(s.rewardMicro),
+    requireBoard(info.paramsHash === row.paramsHash && info.deadline === row.deadline && info.reward === (zeni ? zeniJob.reward : BigInt(s.rewardMicro)),
       "The published brief and the on-chain job differ.");
     const fields = JSON.parse(info.params) as Record<string, string>;
-    if (req.action === "inspect") return { row, untrusted: fields, enrolled, settings: s, model, reserve: Number(screenReserve() + reserve) };
+    if (req.action === "inspect") return { row, untrusted: fields, enrolled, settings: s, ...(zeni && { terms: zeniTerms }), model, reserve: Number(screenReserve() + reserve) };
     requireBoard(enrolled !== null, "Confirm board enrollment before drafting or accepting work.");
-    if (s.reservedOnly) {
+    if (s.reservedOnly || zeni) {
       requireBoard(row.created >= enrolled && row.created <= now(), "Check the reserved job posting time against enrollment.");
     }
 
@@ -547,7 +569,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
         save(journal);
       }
       requireBoard(!journal.reservation && req.paramsHash === row.paramsHash, "Check the brief hash and the one-report reservation.");
-      const brief = [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
+      const brief = zeni ? await own!.verifyZeni(req.source) : [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
       validateReportInput(brief, req.source);
       requireBoard(!journal.done?.some((d) => d.job === req.job && d.declined === digest(req.source)), "The writer declined this job with this reference. Supply another reference.");
       requireBoard(!journal.done?.some((d) => d.job === req.job && d.refused), "The model screen refused this job for this agent before.");
@@ -583,11 +605,14 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
         throw new DeskError(409, "board_hold", "The model refused the report request. Nothing was charged and the job is not claimed: draft it again later.");
       }
       const { text, costNanos } = written;
-      const statement = {
-        format: "shipped-agents/board/v1", chainId: CHAIN_ID, board: s.board, job: req.job, poster: s.poster, houseFunded: row.houseFunded,
-        agentId: s.agentId, wallet: s.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.paramsHash,
-        deadline: row.deadline, rewardMicro: s.rewardMicro, bondMicro: bond, feeMicro: bond, totalMicro: s.rewardMicro + bond,
-        sourceHash: digest(req.source), reportHash: digest(text), model, costNanos: Number(costNanos),
+      const subject = {
+        chainId: CHAIN_ID, board: s.board, job: req.job, poster: s.poster, houseFunded: row.houseFunded,
+        agentId: s.agentId, wallet: s.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.paramsHash, deadline: row.deadline,
+      };
+      const result = { sourceHash: digest(req.source), reportHash: digest(text), model, costNanos: Number(costNanos) };
+      const statement = zeni ? { ...zeniTerms, ...subject, ...result } : {
+        format: "shipped-agents/board/v1" as const, ...subject,
+        rewardMicro: s.rewardMicro, bondMicro, feeMicro: bondMicro, totalMicro: s.rewardMicro + bondMicro, ...result,
       };
       const reviewHash = digest(JSON.stringify(statement));
       const proof = await enclave.attest(reviewHash);
@@ -599,17 +624,17 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
 
     requireBoard(report && same() && row.houseFunded === report.statement.houseFunded && report.statement.evidenceHash === evidenceHash && journal.transactions.length === 0,
       "Check the reviewed runtime and any existing transactions.");
-    await chain.funded();
+    await chain.funded(req.job);
     const session = await login();
     const ticket = await session.ticket(req.job);
     requireBoard(ticket.deadline > BigInt(now() + 120) && ticket.deadline <= BigInt(row.deadline), "Ticket window too short or invalid.");
-    await chain.funded();
+    await chain.funded(req.job);
     const reservationCurrent = async () => {
-      if (!s.reservedOnly) return true;
+      if (!s.reservedOnly && !zeni) return true;
       const latest = await gateway.job(req.job).catch(() => null);
       return latest?.reservedFor === s.name && latest.reservedUntil === info.reservedUntil
         && (latest.reservedUntil ?? 0) > now() + 120 && latest.deadline === row.deadline
-        && row.deadline > now() + 48 * 3600 && latest.paramsHash === row.paramsHash && latest.reward === info.reward;
+        && (!s.reservedOnly || row.deadline > now() + 48 * 3600) && latest.paramsHash === row.paramsHash && latest.reward === info.reward;
     };
     const jobCurrent = async () => {
       const latest = await chain.job(req.job);
@@ -619,15 +644,15 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     };
     requireBoard(await jobCurrent() && await reservationCurrent() && ticket.deadline > BigInt(now() + 120),
       "Check the job, reservation and ticket before approving the bond.");
-    await send({ operation: "approve" });
-    requireBoard(await chain.allowance() === BigInt(bond) && ticket.deadline > BigInt(now() + 30),
+    await send({ operation: "approve", job: req.job });
+    requireBoard(await chain.allowance(req.job) === bond && ticket.deadline > BigInt(now() + 30),
       "Check the bond allowance and ticket expiry. Revoke any residual approval.");
     requireBoard(await jobCurrent() && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
       "Terms or reservation changed. Revoke the allowance.");
     await send({ operation: "accept", job: req.job, ticket });
     const result = await chain.job(req.job);
     requireBoard(result.status === 1 && result.worker === s.wallet && result.locked === String(bond)
-      && await chain.allowance() === 0n, "Check acceptance and remaining allowance on chain.");
+      && await chain.allowance(req.job) === 0n, "Check acceptance and remaining allowance on chain.");
     return { row: result, transactions: journal.transactions };
   }
 
@@ -636,7 +661,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
    * One it accepted must be settled with no allowance left; a draft never accepted, once the job is no longer open to it.
    */
   async function finished(journal: Journal) {
-    if (!journal.reservation || await chain.allowance() !== 0n) return false;
+    if (!journal.reservation || await chain.allowance(journal.reservation.job) !== 0n) return false;
     const row = await chain.job(journal.reservation.job);
     if (row.worker === s.wallet) return SETTLED.includes(row.status);
     return journal.transactions.length > 0 || row.status !== 0 || row.deadline <= now() + 1800;

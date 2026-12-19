@@ -14,6 +14,7 @@ import { sameDesk } from "./client/checks.ts";
 import { board as boardContract } from "./board/chain.ts";
 import { readBoardFile } from "./board/file.ts";
 import { boardReserve } from "./board/fleet.ts";
+import { otcRequest, type openOtc } from "./board/otc.ts";
 import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
 import { autoJobsQuery, autoRefusalsQuery, type BoardAuto } from "./board/auto.ts";
@@ -76,6 +77,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface OpsDeps {
   board?: BoardWorker;
+  otc?: ReturnType<typeof openOtc>;
   /** Pool agents taking board jobs by themselves (src/board/auto.ts), when SA_BOARD_AUTO is set. */
   boardAuto?: BoardAuto;
   config: Config;
@@ -133,7 +135,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, bondPool = null, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, bondPool = null, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -159,6 +161,12 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   };
   app.use("*", gate);
   const body = (c: Context) => c.req.text();
+
+  app.post("/otc", async (c) => {
+    if (!board || !otc || boardAuto) throw new DeskError(404, "unavailable", "No manual OTC seller is enabled.");
+    c.header("Cache-Control", "no-store");
+    return c.json(await otc(bodyOf(otcRequest, await body(c))));
+  });
 
   app.post("/board", async (c) => {
     if (!board && !boardAuto) throw new DeskError(404, "unavailable", "No external board is enabled.");
@@ -627,6 +635,8 @@ Commands:
   fail <taskId> <reason>
   refund <taskId> <reason>
   agents
+  otc <status|offer|revoke> <request.json>
+                               Preview the paid board sale. Only an explicit send in the request can commit it.
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
                                through the board's 72-hour review window.
@@ -722,6 +732,16 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   };
   const reason = () => args.slice(1).join(" ");
   const routes: Record<string, () => [string, string, unknown?] | null> = {
+    otc: () => {
+      if (rest.length !== 2 || !args[1]) return null;
+      try {
+        const request = otcRequest.parse(JSON.parse(readBoardFile(args[1], 4096)));
+        if (request.action !== args[0]) return null;
+        return ["POST", "/v1/ops/otc", request];
+      } catch {
+        return null;
+      }
+    },
     board: () => {
       const [action, agentId, job] = args;
       const numbered = (v?: string) => v !== undefined && /^[1-9][0-9]{0,15}$/.test(v);
@@ -833,13 +853,14 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
   const checking = command === "verify-backup";
+  const pinOrigin = command === "board" || command === "otc" || checking;
   const archive = command === "restore" || checking ? args[0]! : null;
   const reach = (url: string, init?: RequestInit) =>
-    fetcher(url, command === "board" || checking ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
+    fetcher(url, pinOrigin ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
       throw new Error(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
     });
   try {
-    if ((command === "board" || checking) && (!base.startsWith("https://") || base !== new URL(base).origin || base !== env.SHIPPED_AGENTS_PUBLIC_URL)) {
+    if (pinOrigin && (!base.startsWith("https://") || base !== new URL(base).origin || base !== env.SHIPPED_AGENTS_PUBLIC_URL)) {
       throw new Error(`Pin SHIPPED_AGENTS_PUBLIC_URL to the exact HTTPS origin for ${checking ? "backup checks" : "board requests"}.`);
     }
     const pins = checking ? (await import("./verify.ts")).readPins(flags.get("pins")!) : null;

@@ -7,7 +7,8 @@ import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } f
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { readBoardFile } from "../src/board/file.ts";
 import { boardSettings, dedicatedBoard, type BoardChain } from "../src/board/chain.ts";
-import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
+import { zeniJob, zeniTerms } from "../src/board/contract.ts";
+import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard, withBoardLock } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { boundedUsage, MIN_OUTPUT, PRICED_MODELS, priceOf } from "../src/prices.ts";
@@ -150,7 +151,7 @@ function setup(t: TestContext, reservedOnly = false, reward = 1_000_000) {
     assert.ok("reviewHash" in result && typeof result.reviewHash === "string");
     return { job: 1, reviewHash: result.reviewHash };
   }
-  return { state, config, ctx, row, open, run, prepare, raw, wallet, dataDir, identity, enrollment };
+  return { state, config, ctx, row, open, run, prepare, raw, wallet, dataDir, identity, enrollment, chain, gateway, api };
 }
 
 function parallel(t: TestContext, fixture = setup(t, true)) {
@@ -720,4 +721,55 @@ test("withdrawal during approval stops acceptance and leaves a revocable allowan
   assert.ok(!state.calls.includes("accept"));
   await run({ action: "revoke", wallet });
   assert.equal(state.approved, 0n);
+});
+
+test("the approved Reader can accept and deliver under the ZENI hold after the first 24 hours", async t => {
+  const { state, ctx, row, raw, dataDir, chain, gateway, api } = setup(t);
+  const { id: job, wallet, poster, agentId, name, origin, reward, bond, paramsHash, created, deadline, reservedUntil } = zeniJob;
+  state.now = reservedUntil - 900;
+  const settings = boardSettings(JSON.stringify({ ...raw, origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", name, agentId, wallet, poster }));
+  assert.ok(!("mode" in settings));
+  const agent = { id: BigInt(agentId), account: { address: wallet }, row: { kind: "pool", status: "idle" } };
+  const context = { ...ctx, pool: { ...ctx.pool, get: () => agent } };
+  Object.assign(row, { job, paramsHash, created, deadline });
+  gateway.job = async () => ({ id: job, status: "open", deadline, params, paramsHash, reward, reservedFor: name, reservedUntil });
+  chain.funded = async id => { assert.equal(id, job); };
+  chain.allowance = async id => id === job ? state.approved : 0n;
+  const send = chain.send;
+  chain.send = async (agent, call, reserve, signed) => {
+    assert.equal(call.job, job);
+    await send(agent, call, reserve, signed);
+    if (call.operation === "approve") state.approved = bond;
+    if (call.operation === "accept") Object.assign(row, { worker: wallet, locked: String(bond) });
+  };
+  const open = () => boardWorker(context as never, settings, chain, gateway, api as never, () => state.now, {
+    path: join(dataDir, "reader.sealed"), enrolled: created - 3600,
+    verifyZeni: async reference => {
+      if (reference !== source) throw new Error("unverified source");
+      return "Report the change in completed orders.";
+    },
+  });
+  const reader = open();
+  await reader.run(enroll);
+  await withBoardLock(String(agentId), async () => {
+    await assert.rejects(reader.run({ action: "inspect", job }), /operation is in progress/);
+  });
+  const request = { ...draft, job, paramsHash };
+  await assert.rejects(reader.run({ ...request, source: "Different data" }));
+  assert.deepEqual(state.calls, []);
+  const report = await reader.run(request) as { statement: Record<string, unknown>; reviewHash: Hash };
+  for (const [key, value] of Object.entries(zeniTerms)) assert.equal(report.statement[key], value);
+  assert.equal(report.statement.rewardMicro, undefined);
+  const review = { job, reviewHash: report.reviewHash };
+  const restored = open();
+  state.now = reservedUntil - 120;
+  await assert.rejects(restored.run({ ...review, action: "accept" }), /reservation/);
+  state.now = reservedUntil - 600;
+  await restored.run({ ...review, action: "accept" });
+  assert.equal(row.locked, "20000000000000000000");
+  assert.equal(state.approved, 0n);
+  state.now = reservedUntil + 60;
+  await open().run({ ...review, action: "deliver" });
+  assert.equal(row.deliverable, report.statement.reportHash);
+  assert.deepEqual(state.calls, ["screen", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
 });

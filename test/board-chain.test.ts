@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { createTestClient, encodeFunctionData, erc20Abi, getAddress, http, keccak256, parseAbi, parseEther, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { MIN_GAS, type Agent, type AgentPool } from "../src/agents.ts";
+import { zeniJob } from "../src/board/contract.ts";
 import { board, boardChain, boardSettings, type Call } from "../src/board/chain.ts";
 import { CHAIN_ID, connect, IDENTITY_REGISTRY, USDG, type Chains } from "../src/chain.ts";
 import { evidenceHashOf } from "../src/evidence.ts";
@@ -277,4 +278,52 @@ test("a local wallet signs only the six exact calls, with explicit fees reserved
   await assert.rejects(worker.send(agent, cases[2]![0], (wei) => assert.ok(wei > 0n), (hash) => failed.push(hash)), /receipt/);
   assert.equal(failed.length, 1);
   assert.equal(await worker.reverted(failed[0]!), true);
+});
+
+test("ZENI requires its own balance and zero board allowances while retaining the USDG and gas floors", async () => {
+  const amount = 20n * 10n ** 18n;
+  const s = {
+    ...settings, origin: zeniJob.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", name: zeniJob.name,
+    wallet: zeniJob.wallet, poster: zeniJob.poster, agentId: zeniJob.agentId,
+  };
+  const balances = { usdg: floor, zeni: amount, gas: MIN_GAS + BigInt(s.gasWei), decimals: 18, approved: 0n, approvedUsdg: 0n };
+  const txs: [Address, Hex][] = [];
+  const reads = {
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 1n }),
+    getBalance: async () => balances.gas,
+    getGasPrice: async () => 1n,
+    estimateGas: async ({ to, data }: { to: Address; data: Hex }) => { txs.push([to, data]); return 100n; },
+    async readContract({ functionName, address, args }: { functionName: string; address: Address; args?: Address[] }) {
+      if (functionName === "decimals") {
+        assert.equal(address, zeniJob.token);
+        return balances.decimals;
+      }
+      assert.equal(args?.[0], s.wallet);
+      if (functionName === "balanceOf") return address === USDG ? balances.usdg : balances.zeni;
+      assert.equal(functionName, "allowance");
+      assert.equal(args?.[1], board);
+      return address === USDG ? balances.approvedUsdg : balances.approved;
+    },
+  };
+  const chains = { reads, chain: { id: CHAIN_ID } } as unknown as Chains;
+  const make = (change = {}) => boardChain(chains, {} as AgentPool, { ...s, ...change }, measurement, { bondFloor: floor, bonds: 1n });
+  const chain = make();
+  const job = zeniJob.id;
+  await chain.funded(job);
+  await assert.rejects(chain.funded(job + 1), /reserves/);
+  for (const key of ["usdg", "zeni", "gas", "decimals", "approved", "approvedUsdg"] as const) {
+    const saved = { ...balances };
+    if (key === "approved" || key === "approvedUsdg") balances[key]++;
+    else balances[key]--;
+    await assert.rejects(chain.funded(job), /ZENI|reserves|allowance/);
+    Object.assign(balances, saved);
+  }
+  for (const change of [{ wallet }, { poster }, { agentId: 7 }, { name: "Reader" }, { board: wallet }, { origin: settings.origin }]) {
+    await assert.rejects(make(change).funded(job), /reserved/);
+  }
+  const agent = { id: BigInt(s.agentId), account: { address: s.wallet } } as Agent;
+  for (const operation of ["approve", "revoke"] as const) {
+    await assert.rejects(chain.send(agent, { operation, job }, () => { throw new Error("stop before signing"); }, () => assert.fail()), /stop before signing/);
+  }
+  assert.deepEqual(txs, [amount, 0n].map(n => [zeniJob.token, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, n] })]));
 });

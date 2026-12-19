@@ -237,6 +237,7 @@ const ROUTES: Record<string, string> = {
   "src/board/contract.ts": "`POST /v1/ops/board`",
   "src/board/fleet.ts": "`POST /v1/ops/board`",
   "src/board/gateway.ts": "`POST /v1/ops/board`",
+  "src/board/otc.ts": "`POST /v1/ops/otc`",
   "src/board/worker.ts": "`POST /v1/ops/board`",
   "src/featured.ts": "`POST /v1/ops/featured`",
   "src/hires.ts": "`GET /v1/hires`",
