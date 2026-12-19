@@ -278,6 +278,8 @@ test("requests a skill made in earlier runs of the task count against its limit"
   request("c", { url: "https://api.acme.test/x", skill: "acme-data" }, "payment_failed");
   request("d", { url: "https://api.acme.test/x", skill: "acme-data" }, "host_not_declared");
   request("e", { url: "https://api.acme.test/x" }, "secret_wrong_host");
+  // A signature refused before anything was sent was never counted, in that run or after a restart.
+  for (const [id, code] of [["h", "signature_host"], ["i", "signature_skill"], ["j", "signature_unknown"], ["k", "signature_in_header"]] as const) request(id, { url: "https://api.acme.test/x", skill: "acme-data" }, code);
   request("f", { url: "https://maps.test/x" });
   earlier.add({ type: "tool_call", id: "g", name: "notes_write", input: { name: "plan", text: "x", skill: "acme-data" } });
 

@@ -299,7 +299,7 @@ Use **wallet**.
 
 Answers:
 
-- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `signs`, `model`.
+- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `parts`, `subagents`, `caps`, `trading`, `invitedSingle`, `signs`, `model`.
 - `400` The read proof is malformed.
 - `401` Sign the read request for the task.
 - `403` Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it.

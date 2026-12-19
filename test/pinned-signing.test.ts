@@ -188,9 +188,67 @@ test("only a private, funded job of one part, hired by a payer the setting names
   assert.equal(of({ signs: { ...signs, perWeek: 2 } }), null);
 });
 
+test("the job's terms name the skill that sends the signature exactly as the pin does, or no skill where it names none", () => {
+  const hash = `0x${"cd".repeat(32)}` as Hex;
+  const pin = pinFor({ skill: { hash, hosts: ["api.example.test"] } });
+  const job = (skillHash?: Hex) => ({ task, terms: terms({ signs: { ...signsOf(pin), ...(skillHash ? { skillHash } : {}) } }), agentId: "7", wallet: account.address, part: false });
+  assert.equal(pinnedFor([pin], job(hash)), pin);
+  assert.equal(pinnedFor([pin], job(`0x${"CD".repeat(32)}`)), pin);
+  assert.equal(pinnedFor([pin], job(`0x${"ef".repeat(32)}`)), null);
+  assert.equal(pinnedFor([pin], job()), null, "terms that name no skill do not sign for a pin that names one");
+  assert.equal(pinnedFor([pinFor()], job(hash)), null, "nor terms that name a skill for a pin that names none");
+});
+
+test("the signing tool is offered only with the pinned skill loaded in full, from the image or at the catalog version the job pins", () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const hosts = ["api.acme.test"];
+  const { signed: pinned } = signer({ hosts, skill: { hash, hosts } });
+  const product = { id: dataSkill.name, version: 3, owner: hirer };
+  const catalog = { ...dataSkill, hash, product, source: "catalog" as const, mode: "full" as const };
+  const pinnedAt = { id: product.id, version: product.version, hash };
+  const offers = (skills: (typeof dataSkill)[], signingPins?: (typeof pinnedAt)[]) => context({ account, skills, pinned, signingPins }).tools.some((t) => t.name === "sign_pinned_message");
+  assert.ok(offers([catalog], [pinnedAt]));
+  assert.ok(offers([{ ...catalog, builtIn: true, source: "built-in", product: null }], []));
+  assert.ok(!offers([], [pinnedAt]));
+  assert.ok(!offers([catalog]));
+  assert.ok(!offers([catalog], [{ ...pinnedAt, id: "another" }]));
+  assert.ok(!offers([catalog], [{ ...pinnedAt, version: 2 }]));
+  assert.ok(!offers([catalog], [{ ...pinnedAt, hash: `0x${"ef".repeat(32)}` }]));
+  assert.ok(!offers([{ ...catalog, mode: "index" }], [pinnedAt]));
+  assert.ok(!offers([{ ...catalog, source: "upload" }], [pinnedAt]));
+  assert.ok(!offers([{ ...catalog, hash: `0x${"ef".repeat(32)}` }], [pinnedAt]));
+  assert.ok(!offers([{ ...catalog, hosts: ["other.test"] }], [pinnedAt]));
+});
+
+test("a second skill that declares the pinned host cannot send the signature; the pinned skill can", async () => {
+  const hash = `0x${"cd".repeat(32)}`;
+  const hosts = ["api.acme.test"];
+  const { signed: pinned } = signer({ hosts, skill: { hash, hosts } });
+  const active = { ...dataSkill, builtIn: true, source: "built-in" as const, mode: "full" as const, hash };
+  const other = { ...dataSkill, name: "other", hash: `0x${"ef".repeat(32)}` };
+  const sent: string[] = [];
+  const transport = async (request: Request) => {
+    sent.push(await request.text());
+    return Response.json({ ok: true });
+  };
+  const w = context({ account, skills: [active, other], pinned }, { transport });
+  const signedCall = await w.call("sign_pinned_message", { message: message() });
+  assert.ok(signedCall.ok, JSON.stringify(signedCall.output));
+  const body = JSON.stringify({ signature: output(signedCall).signature });
+  const request = { url: "https://api.acme.test/submit", method: "POST", body, purpose: "Submit the signed ballot" };
+  await assert.rejects(pinned.fill("api.acme.test", {}, body), { code: "signature_skill" });
+  assert.equal(output(await w.call("http_request", request)).error, "skill_needed");
+  assert.equal(output(await w.call("http_request", { ...request, skill: other.name })).error, "signature_skill");
+  assert.deepEqual(sent, []);
+  const answer = await w.call("http_request", { ...request, skill: active.name });
+  assert.ok(answer.ok, JSON.stringify(answer.output));
+  assert.equal(sent.length, 1);
+  assert.match((JSON.parse(sent[0]!) as { signature: string }).signature, /^0x[0-9a-f]{130}$/);
+});
+
 test("a skill a pinned message names reaches the declared hosts in that message's jobs alone, and no host anywhere else", () => {
   const hash = `0x${"cd".repeat(32)}`;
-  const pin = pinFor({ skill: { hash, hosts: ["api.choices.test"] } });
+  const pin = pinFor({ hosts: ["api.choices.test"], skill: { hash, hosts: ["api.choices.test"] } });
   const skills = [{ name: "ballot", hash, hosts: ["api.other.test"] }, { name: "plain", hash: `0x${"ef".repeat(32)}`, hosts: ["api.plain.test"] }];
   assert.deepEqual(pinnedHosts(skills, [pin], pin).map((s) => s.hosts), [["api.choices.test"], ["api.plain.test"]]);
   assert.deepEqual(pinnedHosts(skills, [pin], null).map((s) => s.hosts), [[], ["api.plain.test"]]);

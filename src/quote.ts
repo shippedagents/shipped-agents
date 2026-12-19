@@ -109,6 +109,8 @@ export interface Terms {
   model?: ClientModel;
   /** The one message the agent's wallet signs for its client in this job, from the private part. Absent otherwise. */
   signs?: Signs;
+  /** The job is priced under the hire minimum for an invited client, from the private part. Absent otherwise. */
+  invitedSingle?: true;
   issuedAt: number;
   validUntil: number;
 }
@@ -189,6 +191,8 @@ export interface PrivateTerms {
   model?: ClientModel;
   /** The one message the agent's wallet signs for its client in this job. Absent from every other hire. */
   signs?: Signs;
+  /** The desk priced this private job of one part under its hire minimum because its client is invited. */
+  invitedSingle?: true;
 }
 
 /**
@@ -200,6 +204,8 @@ export interface Signs {
   domain: Hash;
   type: Hash;
   perWeek: number;
+  /** The hash of the one skill that may send the signature, where the pinned message names one. */
+  skillHash?: Hash;
 }
 
 /** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
@@ -230,7 +236,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}), ...(part.invitedSingle ? { invitedSingle: true as const } : {}) };
 }
 
 /**
@@ -518,6 +524,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(split && request.product === "job" && request.subagents ? { subagents: true as const } : {}),
     ...(ctx.model ? { model: { provider: ctx.model.provider, key: ctx.model.key, name: ctx.model.name } } : {}),
     ...(ctx.signs && request.product === "job" ? { signs: ctx.signs } : {}),
+    // The client signs for the invited price itself: an invitation lives in the hashed terms, never in a setting alone.
+    ...(ctx.single && config.hire && price < config.hire.min ? { invitedSingle: true as const } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

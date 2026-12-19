@@ -214,9 +214,14 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     };
   }
 
+  const jobSet = (pins: readonly CatalogPin[]) => loadSkills({ dataDir, builtinDir, catalog: pins.flatMap((pin) => pinned(pin, true) ?? []), policy });
+
   const api = {
     adopt,
     chainHead,
+
+    /** Whether a job with these catalog skills loads the skill with this hash in full: a built-in, or one it names. */
+    jobSkill: (pins: readonly CatalogPin[], hash: Hex) => jobSet(pins).active.some((skill) => skill.mode === "full" && skill.hash.toLowerCase() === hash.toLowerCase()),
 
     /** The agent's skill chain, one canonical JSON line each. */
     chainExport: (agentId: string) => all<{ line: string }>("select line from skill_chain where agent_id = ? order by n", agentId).map((r) => `${r.line}\n`).join(""),
@@ -263,7 +268,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
      * anything: what sizes its first request at the quote.
      */
     preview(terms: Pick<Terms, "product" | "catalog">): string {
-      if (terms.product === "job" && terms.catalog) return loadSkills({ dataDir, builtinDir, catalog: terms.catalog.flatMap((pin) => pinned(pin, true) ?? []), policy }).prompt;
+      if (terms.product === "job" && terms.catalog) return jobSet(terms.catalog).prompt;
       return loadSkills({ dataDir, builtinDir, index: catalog.live(), policy }).prompt;
     },
 

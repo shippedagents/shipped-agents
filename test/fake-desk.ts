@@ -47,7 +47,7 @@ export interface CatalogListing {
  * A desk in miniature for the client's unit tests: real quotes, terms, typed data and x402 requirements from the
  * desk's own builders, served over a fetch function the test can make lie.
  */
-export function fakeDesk({ chainId = 4663, till = TILL, env = {} }: { chainId?: number; till?: Address | null; env?: Record<string, string> } = {}) {
+export function fakeDesk({ chainId = 4663, till = TILL, env = {}, invited = false }: { chainId?: number; till?: Address | null; env?: Record<string, string>; invited?: boolean } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://desk.test", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_CHAIN_ID: String(chainId), SA_REVENUE_WALLET: "0x00000000000000000000000000000000000000e1", ...env });
   const quotes = new Map<string, Quote>();
   const tasks = new Map<string, TaskView>();
@@ -119,7 +119,9 @@ export function fakeDesk({ chainId = 4663, till = TILL, env = {} }: { chainId?: 
         for (const pin of pins) listed.add(pin.id);
         // A model key sent is taken as the desk takes a checked one: the hire runs on it, and the terms say so.
         const model = typeof parsed.data.modelKey === "string" ? { provider: "anthropic" as const, key: "client" as const, name: config.model.name } : null;
-        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins, model });
+        // With `invited`, every client is on the invite list, as on a desk that is invite only.
+        const single = invited && parsed.data.product === "job" && parsed.data.parts === undefined && parsed.data.subagents !== true && (parsed.data.visibility ?? "parties") === "parties";
+        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins, model, single });
       } catch (error) {
         if (error instanceof QuoteError) return refuse(400, error.code, error.message);
         throw error;
