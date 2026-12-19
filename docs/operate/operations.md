@@ -434,7 +434,7 @@ not read, and the desk does not start with fewer than two left. Robinhood Chain'
 
 On Robinhood Chain a swap goes through Uniswap's UniversalRouter (`0x204FAca1764B154221e35c0d20aBb3c525710498`) in the
 ETH and USDG pool with a 0.01% fee and no hook. Its least ETH out is the tighter of the quote less 0.3% and Chainlink's
-ETH/USD and USDG/USD price less 1%, and a quote more than 1.5% under Chainlink's price, or a feed older than 25 hours,
+ETH/USD and USDG/USD price less 1%, and a quote more than 1% under Chainlink's price, or a feed older than 25 hours,
 stops it. It approves exactly the swap's amount twice: USDG to Permit2, which the swap uses up and the pool takes back
 if the swap fails, and Permit2 to the router, which lapses in 30 minutes. On any other chain the pool buys no ETH.
 

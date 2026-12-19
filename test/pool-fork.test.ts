@@ -17,7 +17,8 @@ import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { scriptedDriver } from "../src/model.ts";
-import { ROBINHOOD_ROUTE } from "../src/pool/route.ts";
+import { robinhoodRoute, RouteError, ROBINHOOD_ROUTE } from "../src/pool/route.ts";
+import { witness } from "../src/pool/witness.ts";
 import { boot } from "../src/server.ts";
 
 /**
@@ -186,16 +187,21 @@ test("from gas alone the pool sees a first hire through without a bond, bonds th
   const spent = parseEther(seed) - (await pub.getBalance({ address: pool.address }));
   assert.ok(spent > 0n && spent < parseEther(seed), `the pool sent and spent ${spent} wei`);
   await travel(3_601);
+  // The live pool can stand more than 1% off Chainlink's price at the fork's block. The pool then sends no swap, since
+  // one could only revert, and buys its gas on a later pass.
+  const route = robinhoodRoute(witness([pub, pub], { chainId: chain.id, token: USDG }));
+  const offMarket = await route.plan(pool.address, 500_000n, await route.price()).then(() => false, (error: unknown) => error instanceof RouteError);
   await pool.pass();
   const eth = await pub.getBalance({ address: pool.address });
-  assert.ok(eth > parseEther("0.0002"), `the swap bought ETH (${eth})`);
+  if (!offMarket) assert.ok(eth > parseEther("0.0002"), `the swap bought ETH (${eth})`);
   const left = await pub.readContract({ address: ROBINHOOD_ROUTE.permit2, abi: parseAbi(["function allowance(address, address, address) view returns (uint160, uint48, uint48)"]), functionName: "allowance", args: [pool.address, USDG, ROBINHOOD_ROUTE.router] });
   assert.equal(left[0], 0n, "the swap used its whole approval");
   assert.equal(await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [pool.address, ROBINHOOD_ROUTE.permit2] }), 0n, "and the token's own");
   assert.equal(await usdg(pool.address), 10_000_000n, "the pool keeps its target: no hires open, 10 USDG of headroom");
   // The swap bought gas toward finishing the one job hired that day at four times today's price, not ten.
   const swapped = parseUnits(pool.status().day.out, 6);
-  assert.ok(swapped > 0n && swapped <= 2_000_000n, `the swap spent ${swapped}`);
+  if (offMarket) assert.equal(swapped, 0n, "off the market, no swap and no approval");
+  else assert.ok(swapped > 0n && swapped <= 2_000_000n, `the swap spent ${swapped}`);
   assert.equal(await usdg(revenue), 99_000_000n - 10_000_000n - swapped, "revenue gets the rest, less what the swap spent");
 
   // From its first paid hire on, the client's hires are bonded, from the pool.

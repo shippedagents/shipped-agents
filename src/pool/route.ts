@@ -45,10 +45,11 @@ export const ROBINHOOD_ROUTE = {
 export const FEED_AGE = 25 * 3_600;
 /** The least out against the route's own quote, which nothing in the same block should move further. */
 const QUOTE_SLIP_BPS = 30n;
-/** The least out against Chainlink, which may lag the market by its 0.5% deviation threshold, plus fees. */
+/**
+ * The least out against Chainlink, which may lag the market by its 0.5% deviation threshold, plus fees. A quote under
+ * it means the pool is off the market, and no swap is sent: one could only revert.
+ */
 const ORACLE_SLIP_BPS = 100n;
-/** A quote this far under the oracle means the pool is off the market: no swap. */
-const OFF_MARKET_BPS = 150n;
 
 const V4_SWAP = "0x10";
 const SWAP_EXACT_IN_SINGLE = 0x06;
@@ -73,12 +74,12 @@ export const ethFor = (usdg: bigint, price: Pick<Price, "usdgPerEth">) => (usdg 
 
 /**
  * The least ETH a swap may return: the tighter of the route's quote less 0.3% and Chainlink's price less 1%. A quote
- * more than 1.5% under Chainlink's price refuses the swap.
+ * more than 1% under Chainlink's price refuses the swap, since the least out would then be more than the pool gives.
  */
 export function minOutOf(quoted: bigint, oracleOut: bigint): bigint {
-  if (quoted * 10_000n < oracleOut * (10_000n - OFF_MARKET_BPS)) throw new RouteError(`The pool quotes ${quoted} wei, more than ${Number(OFF_MARKET_BPS) / 100}% under Chainlink's ${oracleOut}: no swap.`);
   const byQuote = (quoted * (10_000n - QUOTE_SLIP_BPS)) / 10_000n;
   const byOracle = (oracleOut * (10_000n - ORACLE_SLIP_BPS)) / 10_000n;
+  if (quoted < byOracle) throw new RouteError(`The pool quotes ${quoted} wei, more than ${Number(ORACLE_SLIP_BPS) / 100}% under Chainlink's ${oracleOut}: no swap.`);
   return byQuote > byOracle ? byQuote : byOracle;
 }
 
