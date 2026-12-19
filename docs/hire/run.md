@@ -105,7 +105,8 @@ sends it back to you if the run fails. Without `--max`, in a terminal, the CLI q
 shows the price, and that price is the ceiling you confirm; with `--yes`, or with no terminal, pass `--max`, the most
 you allow the run to cost. `--visibility public` lets anyone with the link read the docs address, the brief and the
 report; without it they stay with you and the desk. `--resume <quoteId>` continues a run that stopped, and nothing is
-paid twice.
+paid twice. `--notify-email <address>` gets you one email when the report is ready, after you confirm the address
+([Get an email when your hire is done](email-updates.md)).
 
 #### Library
 

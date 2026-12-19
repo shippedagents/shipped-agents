@@ -20,12 +20,12 @@ import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { verifyLines, type Line } from "./lines.ts";
-import { checkLogs, checkManifest, checkTitles } from "./subagents/check.ts";
+import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "./subagents/check.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type Check, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -59,11 +59,13 @@ export interface Step {
   details: Record<string, unknown>;
 }
 
-/** A request as a hire keeps it, to save and resume: without the model key, which goes to the desk once, with the quote. */
+/**
+ * A request as a hire keeps it, to save and resume: without the model key or the address for email updates, which
+ * go to the desk once, with the quote, and are never written to a saved hire.
+ */
 export const keyless = <T extends QuoteInput>(request: T): T => {
-  if (typeof request.modelKey !== "string") return request;
-  const { modelKey: _, ...rest } = request;
-  return rest as T;
+  const { modelKey, notifyEmail, ...rest } = request as T & { notifyEmail?: string };
+  return typeof modelKey === "string" || notifyEmail !== undefined ? (rest as T) : request;
 };
 
 /** What a hire keeps of its request: the request without its model key, and that one was sent. */
@@ -1078,14 +1080,10 @@ export function createClient(options: ClientOptions = {}) {
   async function partChecks({ deliverable, transcript }: Report, proof: Record<string, string> | undefined, logs: boolean): Promise<Pick<Verdict, "checks" | "notChecked">> {
     const signed = await signedParts(deliverable.termsHash, proof);
     const titles = "titles" in signed ? signed.titles : undefined;
-    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript }))];
-    const count = deliverable.subagents?.parts.length ?? 0;
-    const signatures = `each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts`;
-    const checks: Check[] = [];
-    const notChecked: Verdict["notChecked"] = [];
-    if (problems.length) checks.push({ name: "subagents", ok: false, detail: problems.join(" ") });
-    else if ("unread" in signed) notChecked.push({ name: "subagents", detail: `The parts were not compared with the ones the client signed: ${signed.unread} Apart from that, ${signatures}.` });
-    else checks.push({ name: "subagents", ok: true, detail: `${signatures[0]!.toUpperCase()}${signatures.slice(1)}, as the client signed them.` });
+    // A part is no older than the terms it was hired under, whatever its log says: read from the terms the client signed.
+    const issuedAt = await termsOf(deliverable.termsHash).then((t) => t.issuedAt, () => undefined);
+    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript, issuedAt }))];
+    const { checks, notChecked } = subagentsCheck({ problems, count: deliverable.subagents?.parts.length ?? 0, unknown: deliverable.subagents ? unknownWays(deliverable.subagents, { issuedAt }) : [], unread: "unread" in signed ? signed.unread : null });
     if (!deliverable.subagents) return { checks, notChecked };
     if (!logs) return { checks, notChecked: [...notChecked, { name: "part_logs", detail: LOGS_LATER }] };
     const read = await logChecks(deliverable, proof);

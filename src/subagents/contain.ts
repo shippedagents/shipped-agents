@@ -165,11 +165,27 @@ export const containPart = <T extends { summary: string; body: string; stuck: st
 /** A way of making a part's text plain, as a manifest names it. */
 export type Plain = <T extends { summary: string; body: string; stuck: string[] }>(part: T) => T;
 export const PLAIN_V1 = "shipped-agents/plain/v1";
-/**
- * Every way a desk has made parts plain, by the name a manifest gives it. One that changes gets a new name and the old
- * stays here, so a report made under it checks as it did: a client holds a part to the way its manifest names.
- */
-export const PLAIN: Readonly<Record<string, Plain>> = { [PLAIN_V1]: containPart };
-/** The way parts are made plain now. */
-export const PLAIN_NOW = PLAIN_V1;
 
+/** A way of making parts plain, by its name, and when it took over: from then on every part delivered is held to it or a later one. */
+export interface PlainWay {
+  name: string;
+  /** Unix seconds. */
+  since: number;
+  plain: Plain;
+}
+
+/**
+ * Every way a desk has made parts plain, oldest first. One that changes gets a new name and a time it takes over from,
+ * and the old stays here, so a part made under it still checks: a client holds each part to the way its manifest names,
+ * and to no older one than the part's time asks for.
+ */
+export const PLAIN_WAYS: readonly PlainWay[] = [{ name: PLAIN_V1, since: 0, plain: containPart }];
+/** The way parts are made plain now. */
+export const PLAIN_NOW = PLAIN_WAYS.at(-1)!;
+/**
+ * When this list of ways was last brought up to date, in unix seconds: a part from after it may name a way this client
+ * has not heard of, and one from before it names one this client knows or none at all.
+ */
+export const PLAIN_LISTED = Date.UTC(2026, 11, 18) / 1000;
+/** The oldest way a part delivered at `at` may be made plain. */
+export const plainLeast = (at: number, ways: readonly PlainWay[] = PLAIN_WAYS): PlainWay => ways.findLast((w) => w.since <= at) ?? ways[0]!;

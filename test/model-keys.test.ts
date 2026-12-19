@@ -392,10 +392,12 @@ test("a run on the client's key: the client replaces the key with a fresh signat
   res = await put(path, signed);
   assert.deepEqual([res.status, (await errorOf(res)).error], [409, "replayed"]);
 
-  res = await d.post(`${path}/delete`, await taskAct(client, taskId, { action: "model-key.delete" }));
+  const removal = await taskAct(client, taskId, { action: "model-key.delete" });
+  res = await d.post(`${path}/delete`, removal);
   assert.equal(res.status, 200);
   assert.match((await res.json() as { detail: string }).detail, /the run fails, and your payment goes back/);
-  res = await d.post(`${path}/delete`, await taskAct(client, taskId, { action: "model-key.delete" }, now() - 1));
+  // Signed a second earlier than the first removal, so it is another request, whenever the clock turns.
+  res = await d.post(`${path}/delete`, await taskAct(client, taskId, { action: "model-key.delete" }, removal.at - 1));
   assert.deepEqual([res.status, (await errorOf(res)).error], [404, "no_model_key"]);
 
   const sent = used.length;

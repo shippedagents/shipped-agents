@@ -3,7 +3,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { partRecordOf } from "../delivery.ts";
 import { canonical } from "@shippedcalls/sdk";
 import { keysOut } from "../deskkey.ts";
-import { PLAIN, PLAIN_NOW, type Plain } from "./contain.ts";
+import { PLAIN_NOW, PLAIN_WAYS, type PlainWay } from "./contain.ts";
 import type { Line, Step } from "../lines.ts";
 import type { Note } from "../log.ts";
 import type { Runs } from "../runs.ts";
@@ -116,7 +116,7 @@ async function workPart(hire: HireWork, part: number, deps: HireDeps): Promise<v
   let errors = 0;
   while (!signal.aborted) {
     const row = parts.row(id, part);
-    if (row.state === "delivered" || row.state === "not_delivered") return note(entryOf(row, 0), deps);
+    if (row.state === "delivered" || row.state === "not_delivered") return note(entryOf(row, null), deps);
     const work = tryOf(id, row);
     if (runs.delivery(work.key)) {
       await sign(hire, work, deps);
@@ -181,7 +181,7 @@ async function sign(hire: HireWork, work: PartWork, { parts, runs, transcript, n
 }
 
 /** A part worked again on a revision note, as the new manifest lists it: certified and signed with a key made for this delivery. */
-export async function revised(hire: HireWork, work: PartWork, output: PartOutput, lines: readonly Line[]): Promise<PartEntry> {
+export async function revised(hire: HireWork, work: PartWork, output: PartOutput, lines: readonly Line[], ways: readonly PlainWay[] = PLAIN_WAYS): Promise<PartEntry> {
   const account = privateKeyToAccount(generatePrivateKey());
   const record = partRecordOf(lines);
   const hash = outputHash(output);
@@ -195,13 +195,14 @@ export async function revised(hire: HireWork, work: PartWork, output: PartOutput
     signature: await account.signTypedData(partData(workOf(hire), work.part, hash, record.transcript)),
     record,
     stuck: output.stuck.length,
+    plain: plainOf(output, ways),
   };
 }
 
-/** A part that ended, as the manifest lists it. */
-export const entryOf = (row: PartRow, stuck: number): PartEntry =>
+/** A part that ended, as the manifest lists it, with what it delivered for one that did. */
+export const entryOf = (row: PartRow, output: PartOutput | null): PartEntry =>
   row.state === "delivered"
-    ? { part: row.part, tries: row.try, state: "delivered", subagent: row.subagent as Address, certificate: row.certificate as Hex, output: row.output as Hash, signature: row.signature as Hex, record: JSON.parse(row.record!) as PartRecord, stuck }
+    ? { part: row.part, tries: row.try, state: "delivered", subagent: row.subagent as Address, certificate: row.certificate as Hex, output: row.output as Hash, signature: row.signature as Hex, record: JSON.parse(row.record!) as PartRecord, stuck: output?.stuck.length ?? 0, plain: output ? plainOf(output) : PLAIN_NOW.name }
     : { part: row.part, tries: row.try, state: "not_delivered", why: row.why ?? "" };
 
 /** The hire's own record gets one line for each part as it ends, whatever restarts came between. */
@@ -212,20 +213,19 @@ export function note(entry: PartEntry, { record }: Pick<HireDeps, "record">) {
 }
 
 /**
- * The way its parts were made plain: the newest that leaves every one as it is, so a hire whose parts were delivered
- * before the desk changed its way names the one they were made under.
+ * The way a part's text was made plain: the newest that leaves it as it is. A desk that changed its way since names the
+ * one the part was made under, or a later one it meets as well.
  */
-function plainOf(outputs: readonly (PartOutput | null)[], ways: Readonly<Record<string, Plain>>): string {
-  const names = Object.keys(ways).reverse();
-  return names.find((name) => outputs.every((o) => !o || canonical(ways[name]!(o)) === canonical(o))) ?? PLAIN_NOW;
+export function plainOf(output: PartOutput, ways: readonly PlainWay[] = PLAIN_WAYS): string {
+  return ways.findLast((w) => canonical(w.plain(output)) === canonical(output))?.name ?? PLAIN_NOW.name;
 }
 
 /**
  * The hire's one report, from what each part delivered: the sections in order, where each stands, and the manifest the
  * agent signs over them.
  */
-export async function reportOf(hire: HireWork, entries: readonly PartEntry[], outputs: readonly (PartOutput | null)[], ways: Readonly<Record<string, Plain>> = PLAIN): Promise<{ summary: string; body: string; stuck: string[]; parts: ReturnType<typeof layout>; subagents: Manifest }> {
+export async function reportOf(hire: HireWork, entries: readonly PartEntry[], outputs: readonly (PartOutput | null)[]): Promise<{ summary: string; body: string; stuck: string[]; parts: ReturnType<typeof layout>; subagents: Manifest }> {
   const list = entries.map((e, i) => ({ title: hire.titles[i]!, output: outputs[i] ?? null, ...(e.state === "delivered" ? { subagent: e.subagent } : { why: e.why }) }));
-  const manifest = await signManifest(hire.agent, { format: SUBAGENTS_FORMAT, plain: plainOf(outputs, ways), jobId: hire.task.jobId, agentId: hire.task.agentId, agentWallet: hire.agent.address, termsHash: hire.termsHash, parts: [...entries] });
+  const manifest = await signManifest(hire.agent, { format: SUBAGENTS_FORMAT, jobId: hire.task.jobId, agentId: hire.task.agentId, agentWallet: hire.agent.address, termsHash: hire.termsHash, parts: [...entries] });
   return { ...assemble(list), parts: layout(list), subagents: manifest };
 }

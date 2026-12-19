@@ -67,12 +67,21 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     all: () => [...accounts.keys()].map((id) => ({ id: BigInt(id), account: accounts.get(id)!, row: rows.get(id)! })),
     ready: () => true,
   };
+  // The desk's own jobs, each quoted with its agent's bond, and the bonds the agents' ledgers record as posted.
+  const desk = { tasks: [] as Record<string, unknown>[], bonded: new Set<string>() };
   const ctx = {
     config,
     enclave: { mode: "tdx", composeHash: digest("measurement"), sealer: keys, attest: async (hash: Hash) => ({ type: "tdx", quote: hash, attestation: hash }) },
-    pool, pause: { state: () => state.paused }, store: { tasks: { forAgent: () => [] } },
+    pool, pause: { state: () => state.paused },
+    store: {
+      tasks: { forAgent: (agentId: string) => desk.tasks.filter((t) => t.agent_id === agentId) },
+      quotes: { get: (id: string) => ({ terms: JSON.stringify({ review: { workerBond: desk.tasks.find((t) => t.quote_id === id)!.bond } }), private: null }) },
+    },
+    books: () => ({ payments: (filter: (e: object) => boolean) => [...desk.bonded].map((task) => ({ kind: "bond", scope: `task:${task}`, status: "settled" })).filter(filter) }),
   };
-  const chain = (s: BoardSettings): BoardChain => ({
+  /** What each agent's board checks keep back for desk work, as the worker hands it to the agent's chain. */
+  const floors = new Map<number, () => { bondFloor: bigint; bonds: bigint }>();
+  const chainOf = (s: BoardSettings): BoardChain => ({
     checkChain: async () => {},
     identity: async () => digest("evidence"),
     job: async (job: number) => ({ ...rowOf(job) }) as never,
@@ -130,6 +139,10 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
       effect();
     },
   });
+  const chain = (s: BoardSettings, floor?: () => { bondFloor: bigint; bonds: bigint }) => {
+    if (floor) floors.set(s.agentId, floor);
+    return chainOf(s);
+  };
   const gateway = (s: BoardSettings): Gateway => ({
     job: async (id) => ({ id, deadline: rowOf(id).deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: null }),
     login: async (who) => {
@@ -160,7 +173,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
   const open = (settings: Record<string, unknown> = raw) =>
     fleetWorker(ctx as never, { reads: {} } as never, boardFleet(JSON.stringify(settings))!, { chain, gateway, api: api as never, now: () => state.now, wait });
   const mine = () => state.pending.splice(0).forEach((effect) => effect());
-  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf, mine, chain };
+  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf, mine, chain, desk, floors };
 }
 
 test("an agent signed in under an earlier release keeps its name and time and never signs in again", async (t) => {
@@ -193,6 +206,20 @@ test("new agents sign in once each, under the next free name, while the desk tak
   assert.deepEqual(status.free, []);
   assert.deepEqual(status.agents.filter((a) => a.name).map((a) => [a.agentId, a.name, a.enrolled]), [["7", "Reader", SIGNED_IN], ["8", "Reader 2", first.enrolled], ["9", "Reader 3", second.enrolled]],
     "names survive a restart");
+});
+
+test("each agent's board checks keep back only the bonds of its own accepted hires, read at each check", async (t) => {
+  const { open, desk, floors } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  await board.run({ action: "enroll", agentId: "9" });
+  const [eight, nine] = [floors.get(8)!, floors.get(9)!];
+  assert.deepEqual(eight(), { bondFloor: 0n, bonds: 0n }, "with no desk job waiting, a board job needs only its own bond");
+  desk.tasks.push({ id: "a", quote_id: "q-a", agent_id: "8", product: "job", state: "awaiting_funds", funded_at: null, job_ended_at: null, bond: "10000000" });
+  assert.deepEqual(eight(), { bondFloor: 10_000_000n, bonds: 1n }, "a hire accepted and still within its fund-by keeps its bond from the board");
+  assert.deepEqual(nine(), { bondFloor: 0n, bonds: 0n }, "and only on its own agent");
+  desk.bonded.add("a");
+  assert.deepEqual(eight(), { bondFloor: 0n, bonds: 0n }, "once the bond is in the job, nothing more is held back");
 });
 
 test("a request names its agent, an agent outside the pool cannot sign in, and names run out", async (t) => {
