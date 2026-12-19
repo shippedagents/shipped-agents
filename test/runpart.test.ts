@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { Hash } from "viem";
 import { markedAsGuess, outsideRecord, recorded, runReportOf, type LedgerPayment, type RunDelivery } from "../src/runpart.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
-import { envelope, js, NAMED, OTHER, PAYEE, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
+import { envelope, js, NAMED, offer, OTHER, PAYEE, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
 const NONCE = `0x${"11".repeat(32)}` as Hash;
 const ledgered = (over: Partial<LedgerPayment>): LedgerPayment => ({ amount: "1000", asset: USDC, chainId: 8453, to: PAYEE, tx: null, status: "sent", call: null, sent: null, reason: null, ...over });
@@ -39,6 +39,61 @@ test("a delivery's report: the desk's parts rendered from the record, the stop's
   assert.match(report.body, /^## Where the run stopped\n\nRequest 6, POST .*This run did not pay 0\.05 USDC on Base: its wallet held nothing there\./);
   assert.equal(report.summary, "The block endpoint answered once paid; its session_id is [masked].", "the agent's summary masked, as plain text for the envelope");
   assert.deepEqual(checkRun({ body: report.body, stuck: report.stuck, payments, run: report.run }, record), []);
+});
+
+test("the summary cannot call a successful free request paid, even after the edit", () => {
+  const trial = request("https://api.acme.example/v1/search", true, {
+    request: 1, status: 200, contentType: "application/json", body: '{"rows":3}', truncated: false,
+    paid: { amount: "0 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "sent", tx: null, detail: "", scheme: "exact", asset: USDC, units: "0" },
+    offers: [offer({ amount: "0 USDC", units: "0" }), offer({})],
+    declined: { kind: "funds", amount: "0.001 USDC", chain: "Base", held: "0 USDC" },
+  });
+  const lines = [...trial, ...request("https://docs.acme.example/limits", true, { request: 2, status: 200, contentType: "text/plain", body: "Trial", truncated: false })];
+  assert.ok(trial[0]?.type === "tool_call");
+  const payments = [ledgered({ amount: "0", call: trial[0].id })];
+  const run: RunDelivery = { result: { reached: "yes", requests: [1] }, stops: [], findings: [] };
+  const summary = "A paid Search call returned three rows.";
+  const edited = { model: "test", kept: true, tries: 1, before: { summary: "Search returned three rows.", findings: [] }, after: { summary, findings: [] }, why: null };
+  for (const edit of [undefined, edited, { ...edited, kept: false, after: null, why: "Unavailable" }]) {
+    const report = build(payments, { lines, delivery: { summary, run: { ...run, edit } } });
+    assert.equal(report.run.check.summary, "desk");
+    assert.match(report.summary, /^The call succeeded at no charge: `GET \/v1\/search`/);
+    assert.match(report.body, /The 0 USDC offer was taken; the paid offers were not tried/);
+    assert.deepEqual(checkRun({ ...report, payments }, lines), []);
+  }
+  for (const summary of [
+    "The run paid 0.001 USDC.",
+    "The paid call returned results and no errors.",
+    "A paid call returned three rows, which may be cached.",
+    "The paid request returned two entries that did not have call details.",
+    "A paid search call for a sample address returned three rows.",
+    "The run was charged for an item that never arrived.",
+  ]) {
+    assert.equal(build(payments, { lines, delivery: { summary, run } }).run.check.summary, "desk");
+  }
+  for (const summary of [
+    "A paid call costs 0.001 USDC. The trial returned three rows.",
+    "No paid call was made.",
+    "The trial is free. The paid call requires a card.",
+    "The paid call returns a receipt when authorized.",
+    "A paid request could have returned more rows.",
+    "A paid request was available but the trial was used.",
+    "The free call succeeded without a paid request.",
+    'The docs mention "a paid request returned an invoice".',
+    "The paid call failed to start.",
+    "The free trial returned three rows. The paid offer was declined.",
+    "The paid request was not tried.",
+    "The paid request wasn't attempted. The trial returned three rows.",
+    "The docs say “a paid call returns three rows”.",
+    "The run paid nothing.",
+    "The run paid 0 USDC.",
+    "A paid call would have cost 0.001 USDC, so we used the free trial.",
+  ]) {
+    assert.equal(build(payments, { lines, delivery: { summary, run } }).summary, summary);
+  }
+  const other = { ...run, result: { ...run.result, requests: [2] } };
+  assert.equal(build(payments, { lines, delivery: { summary, run: other } }).run.check.summary, "written");
+  assert.equal(build([...payments, ledgered({ status: "settled", tx: TX })], { lines, delivery: { summary, run } }).run.check.summary, "written");
 });
 
 test("each payment stands as the ledger has it after the chain was read again, tied to its request, the seller's word kept as its own", () => {
