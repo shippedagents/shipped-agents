@@ -122,6 +122,8 @@ export interface PoolDeps {
   desk: Address;
   /** Automatic board work (src/board/auto.ts): the USDG it keeps in an agent's wallet, and whether a board job is open. */
   boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean } | null;
+  /** Pinned holdings (src/pinned/holdings.ts): why an agent's wallet stays as it is, or null when it need not. */
+  pinned?: { holds(agentId: string): string | null } | null;
   /** The gas units the largest hire the desk quotes can take of its agent, from opening its job to the end. */
   hireGas?: () => bigint;
   /** The desk's gas book: what the pool's own transactions cost, and how each job settled. */
@@ -197,7 +199,7 @@ export const FIRST_DAY_BPS = 5_000n;
  * restart resolves it from the chain and never sends it twice. Money moves only on balances that two chain readers on
  * different hosts agree on at one block.
  */
-export function bondPool({ config, settings, chains, store, books, agents, account, journal, witness, policy, termsOf, needs, desk, boardWork = null, hireGas = () => 0n, gas = null, route = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: PoolDeps) {
+export function bondPool({ config, settings, chains, store, books, agents, account, journal, witness, policy, termsOf, needs, desk, boardWork = null, pinned = null, hireGas = () => 0n, gas = null, route = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: PoolDeps) {
   const address = account.address;
   const reads = chains.reads;
   const board = boardReserve(config.env ?? process.env);
@@ -648,6 +650,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     const want = short + ownGas() + atLeast(heldGas(v.holds), expected * FINISH_GAS * fee) + hireGas() * fee;
     if (v.eth >= want) {
       wanting = null;
+      refusedForGas = null;
       return;
     }
     const note = (why: string) => void (wanting = { since: wanting?.since ?? now(), why });
@@ -691,6 +694,8 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     }
     try {
       await send(entry.seq, plan.calls.at(-1)!);
+      // Gas bought: hires are not refused for it until a hire check finds it short again.
+      refusedForGas = null;
     } catch (error) {
       log.warn("pool: the swap did not land", { error });
       note(`the swap did not land: ${(error as Error).message}`.slice(0, 300));
@@ -820,6 +825,8 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
       const wallet = agent.account.address;
       if (board && (await reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] })) > 0n) continue;
       if (boardWork?.holds(agent.row.agent_id)) continue;
+      // A wallet pinned to buy and hold a token stays as it is until the holding is done.
+      if (pinned?.holds(agent.row.agent_id)) continue;
       const seen = await witness.balances([wallet]);
       const amount = seen.token.get(wallet)! - floor - (boardWork?.keeps(agent.row.agent_id) ?? 0n);
       if (amount >= RETURN_MIN) await giveBack(agent, "pool", amount, "Back to the bond pool");
