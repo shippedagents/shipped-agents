@@ -370,7 +370,10 @@ Sends the payment step one holds for an accepted hire's missing parts, when the 
 ([What comes back for missing parts](../hire/payments.md#what-comes-back-for-missing-parts)). `stepOne` is step one's
 JSON as you saved it, and with it the call needs no desk. The client reads the job and the payment's number from the
 chain, shows a `withdraw` step, and sends at most two transactions from its wallet, which need a little ETH. It returns
-`{ amount, to, tx }`, with `tx` null when the payment was already made.
+`{ amount, to, state, tx }`. `state` is `sent` when this call sent it, `paid` when it was paid before, `cancelled` when
+the agent's wallet cancelled its number, and `spent` when the number was used without paying the client or the
+transaction that spent it was not found. `tx` is the transaction that sent, paid, cancelled or spent it, and null when
+none was found.
 
 ## Seats
 

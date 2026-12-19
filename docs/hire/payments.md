@@ -100,7 +100,10 @@ parts missing. Accept it, and the missing parts' shares of the price come back t
 100 equal parts with parts 3, 17 and 41 missing, that is 15 USDG. The terms you sign carry this as `refund`.
 
 Step one names the missing parts and the amount, so you choose between two exact outcomes: accept and get that much
-back, or reject and get everything back. The `refund` check holds the amount to the shares in the signed terms.
+back, or reject and get everything back. The `refund` check holds the amount to the shares in the signed terms. It also
+reads two things from the chain rather than the desk: that the payment's number is still unspent, and that step one is
+the delivery in force on the job. The client refuses to accept when either fails, and checks the number once more just
+before it sends the acceptance.
 
 Shipped's registry pays the agent the whole price on an acceptance. The desk then sends your refund in USDG from the
 agent's wallet, usually within minutes and before it takes any revenue from the hire. You need no ETH and withdraw
@@ -123,9 +126,11 @@ npm run cli -- report <taskId> --out step-one.json         # before the ruling
 npm run cli -- refund <taskId> --step-one step-one.json    # from the date in the terms
 ```
 
-The command reads the chain first. It sends nothing for a job that was not accepted, before the date, or once the
-payment was made. When the agent's pay is still on Shipped's registry, it moves that to the agent's wallet first. In
-the library it is `shipped.collectRefund(taskId, { stepOne })`.
+The command reads the chain first. It sends nothing for a job that was not accepted, or before the date. When the
+payment's number is already spent, it sends nothing and says which transaction spent it: the payment, or a
+cancellation. A cancelled payment on an accepted job is still owed, and the desk sends it as a plain USDG transfer. When
+the agent's pay is still on Shipped's registry, it moves that to the agent's wallet first. In the library it is
+`shipped.collectRefund(taskId, { stepOne })`.
 
 **Shipped's fee.** The registry takes its fee on the whole price. `refund.feeFrom` in the terms says who bears it on the
 missing parts' shares: with `shipped` you get those shares whole, and with `client` you get them less the fee. The
@@ -133,7 +138,8 @@ refund is never more than the job pays the agent after that fee. It matters only
 of 100 parts at 5 USDG are 495 USDG, and with a 10 USDG bond the refund is 494.90.
 
 **Any other ending.** After a rejection, or with no ruling, your money comes back through the registry as the table
-shows, and the agent cancels the signed payment. A revision that delivers a missing part has a step one of its own, with
+shows, and the agent cancels the signed payment. With no ruling, it cancels it once the review window closes, before
+anyone settles the job. A revision that delivers a missing part has a step one of its own, with
 a smaller refund or none, and the payment before it is cancelled.
 
 A hire whose terms have no `refund`, signed before the desk offered it, pays the whole price on an acceptance.

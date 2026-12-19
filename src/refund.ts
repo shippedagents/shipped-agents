@@ -1,5 +1,5 @@
 import { DEEDS, USDG } from "@shippedcalls/sdk";
-import { encodeAbiParameters, isAddress, isAddressEqual, isHash, isHex, keccak256, parseAbi, parseSignature, recoverTypedDataAddress, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { encodeAbiParameters, isAddress, isAddressEqual, isHash, isHex, keccak256, pad, parseAbi, parseAbiItem, parseEventLogs, parseSignature, recoverTypedDataAddress, toEventSelector, toHex, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient, type TransactionReceipt } from "viem";
 
 /**
  * Money back for the parts of an accepted hire that were not delivered. Shipped's registry pays the agent the whole
@@ -133,6 +133,33 @@ export const REFUND_ABI = parseAbi([
   "function balanceOf(address account) view returns (uint256)",
   "event Transfer(address indexed from, address indexed to, uint256 value)",
 ]);
+
+const used = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
+const cancelled = parseAbiItem("event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)");
+
+/**
+ * The logs that spent an order's number between two blocks. USDG marks a number spent when it pays and when it is
+ * cancelled, and logs either under the wallet and the number, so one query finds both.
+ */
+export const spendLogs = (reads: Pick<PublicClient, "request">, order: Pick<RefundOrder, "from" | "nonce">, from: bigint, to: bigint): Promise<readonly { transactionHash: Hash | null }[]> =>
+  reads.request({ method: "eth_getLogs", params: [{ address: USDG, topics: [[toEventSelector(used), toEventSelector(cancelled)], pad(order.from.toLowerCase() as Hex), order.nonce], fromBlock: toHex(from), toBlock: toHex(to) }] });
+
+/**
+ * What a transaction did with an order's number: `paid` when it used the number and moved the order's amount from the
+ * agent's wallet to the client, `cancelled` when it cancelled the number, `other` when it used it and paid the client
+ * nothing. Null when it did none of these. The spent flag alone tells none of them apart, and a receipt's success
+ * proves no payment.
+ */
+export function spentIn(receipt: Pick<TransactionReceipt, "status" | "logs" | "transactionHash">, order: Pick<RefundOrder, "from" | "to" | "value" | "nonce">): { how: "paid" | "cancelled" | "other"; tx: Hash } | null {
+  if (receipt.status !== "success") return null;
+  const logs = receipt.logs.filter((l) => isAddressEqual(l.address, USDG));
+  const spent = parseEventLogs({ abi: [used, cancelled], logs, args: { authorizer: order.from, nonce: order.nonce } });
+  if (!spent.length) return null;
+  const tx = receipt.transactionHash;
+  if (spent.some((l) => l.eventName === "AuthorizationCanceled")) return { how: "cancelled", tx };
+  const moved = parseEventLogs({ abi: REFUND_ABI, logs, eventName: "Transfer" }).some((l) => isAddressEqual(l.args.from, order.from) && isAddressEqual(l.args.to, order.to) && l.args.value === BigInt(order.value));
+  return { how: moved ? "paid" : "other", tx };
+}
 
 /** The arguments of USDG's `transferWithAuthorization` for an order. */
 export const payArgs = (o: RefundOrder) => [o.from, o.to, BigInt(o.value), BigInt(o.validAfter), BigInt(o.validBefore), o.nonce, ...parts(o.signature)] as const;

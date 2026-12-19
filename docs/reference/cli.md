@@ -437,8 +437,8 @@ Usage: npm run cli -- refund <taskId> [--step-one <file>]
 
 When you accept a hire worked by subagents, the shares of any parts that were not delivered come back to the client's
 wallet. The desk pays them within minutes. Step one also holds an order the agent's wallet signed for that amount, and
-from the date in it anyone can send it. This sends it from your wallet, which needs a little ETH for gas. With the
-refund already paid, nothing is sent.
+from the date in it anyone can send it. This sends it from your wallet, which needs a little ETH for gas. When the
+order was already paid or cancelled, nothing is sent, and the command says which, with the transaction.
 
   --step-one <file>     Step one or the report as you saved it with npm run cli -- report <taskId> --out <file>, in place of
                         the desk's copy. With it this works without the desk.

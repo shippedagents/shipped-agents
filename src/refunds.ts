@@ -4,9 +4,11 @@ import type { Refund } from "./refund.ts";
 
 /**
  * Every refund order an agent's wallet has signed for a hire's failed parts (src/refund.ts), until its number is spent:
- * `open` while the job is not settled or the number not spent, `paid` once USDG moved on it for an accepted job, `void`
- * once the desk cancelled it, `taken` when its holder sent one the job did not owe before that. Which of the two it becomes is read from the job and the chain each time, so this table only says where
- * to look: a desk that stopped at any point carries on from it.
+ * `open` while the job is not settled or the number not spent, `paid` once the client of an accepted job was paid (by
+ * the order, or by plain transfer when its number was spent without paying), `void` once the number was cancelled on a
+ * job that owed nothing, `taken` when its holder sent one the job did not owe before that. Which it becomes is read from
+ * the job and the chain each time, so this table only says where to look: a desk that stopped at any point carries on
+ * from it.
  */
 export interface RefundRow {
   task_id: string;
@@ -16,6 +18,8 @@ export interface RefundRow {
   state: "open" | "paid" | "void" | "taken";
   /** Each cancellation the desk has signed, comma-separated: whichever landed ended the order. */
   void_txs: string | null;
+  /** The transaction that spent the number of an order its job owed without paying the client; the agent then pays by plain transfer. */
+  cancelled_in: string | null;
   tx: string | null;
   at: number;
   ended_at: number | null;
@@ -25,13 +29,17 @@ const schema = (db: DatabaseSync) =>
   db.exec(`
     create table if not exists part_refunds (
       task_id text not null, delivery integer not null, agent_id text not null, refund text not null,
-      state text not null default 'open', void_txs text, tx text, at integer not null, ended_at integer,
+      state text not null default 'open', void_txs text, cancelled_in text, tx text, at integer not null, ended_at integer,
       primary key (task_id, delivery)
     );
     create index if not exists part_refunds_open on part_refunds(state, agent_id);
   `);
 
-/** Whether an agent's wallet still has an order out: it is not emptied, rotated or retired until each is spent. */
+/**
+ * Whether an agent's wallet still has an order out: it is not emptied, rotated or retired until each is spent. A bond
+ * pool that takes back what an agent holds beyond its jobs' needs skips such a wallet too, so an order never finds it
+ * short.
+ */
 export function refundsOpen(db: DatabaseSync, agentId: string): boolean {
   schema(db);
   return db.prepare("select 1 from part_refunds where state = 'open' and agent_id = ? limit 1").get(agentId) !== undefined;
@@ -58,6 +66,9 @@ export function openRefunds(db: DatabaseSync) {
     open: () => db.prepare("select * from part_refunds where state = 'open' order by at").all() as unknown as RefundRow[],
     taken: (since: number) => db.prepare("select * from part_refunds where state = 'taken' and ended_at >= ?").all(since) as unknown as RefundRow[],
     voiding: (taskId: string, delivery: number, tx: Hash) => void db.prepare("update part_refunds set void_txs = coalesce(void_txs || ',', '') || ? where task_id = ? and delivery = ?").run(tx, taskId, delivery),
+    cancelled: (taskId: string, delivery: number, tx: Hash) => void db.prepare("update part_refunds set cancelled_in = ? where task_id = ? and delivery = ?").run(tx, taskId, delivery),
+    /** Orders their jobs owed whose numbers were spent without paying the client: still open, or ended since `since`. */
+    cancelledOwed: (since: number) => db.prepare("select * from part_refunds where cancelled_in is not null and (state = 'open' or ended_at >= ?)").all(since) as unknown as RefundRow[],
     end: (taskId: string, delivery: number, state: Exclude<RefundRow["state"], "open">, tx: Hash | null, now: number) =>
       void db.prepare("update part_refunds set state = ?, tx = ?, ended_at = ? where task_id = ? and delivery = ? and state = 'open'").run(state, tx, now, taskId, delivery),
   };

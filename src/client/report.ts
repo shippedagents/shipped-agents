@@ -5,6 +5,7 @@ import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
+import { spendLogs, spentIn, type RefundOrder } from "../refund.ts";
 import type { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
 import { seatTerms } from "../team.ts";
@@ -223,16 +224,48 @@ async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
   return lo;
 }
 
-export async function latestEvidence(reads: PublicClient, jobId: string, agentWallet: string, deliveredAt: number, deeds: Address = DEEDS) {
-  const from = await blockAt(reads, BigInt(Math.max(0, deliveredAt - 600)));
+/** Each block range from the block at `since`, less ten minutes, to the head, oldest first, at most LOG_RANGE blocks each. */
+async function* ranges(reads: PublicClient, since: number): AsyncGenerator<[bigint, bigint]> {
+  const from = await blockAt(reads, BigInt(Math.max(0, since - 600)));
   const head = await reads.getBlockNumber({ cacheTime: 0 });
-  let latest: Hash | null = null;
-  for (let start = from; start <= head; start += LOG_RANGE) {
-    const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
-    const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(jobId), by: getAddress(agentWallet) }, fromBlock: start, toBlock: end, strict: true });
-    if (logs.length) latest = logs.at(-1)!.args.contentHash;
+  for (let start = from; start <= head; start += LOG_RANGE) yield [start, start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head];
+}
+
+/** The evidence the agent posted on a job since `deliveredAt`, oldest first. */
+async function evidenceSince(reads: PublicClient, jobId: string, agentWallet: string, deliveredAt: number, deeds: Address) {
+  const posted: { uri: string; contentHash: Hash }[] = [];
+  for await (const [fromBlock, toBlock] of ranges(reads, deliveredAt)) {
+    const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(jobId), by: getAddress(agentWallet) }, fromBlock, toBlock, strict: true });
+    posted.push(...logs.map((l) => l.args));
   }
-  return latest;
+  return posted;
+}
+
+export async function latestEvidence(reads: PublicClient, jobId: string, agentWallet: string, deliveredAt: number, deeds: Address = DEEDS) {
+  return (await evidenceSince(reads, jobId, agentWallet, deliveredAt, deeds)).at(-1)?.contentHash ?? null;
+}
+
+/**
+ * The delivery in force on a job as the chain shows it: the number in the address of the latest step one the agent
+ * posted as its evidence, `/v1/tasks/<task>/deliveries/<n>`. Null when it posted none since `deliveredAt`.
+ */
+export async function deliveryInForce(reads: PublicClient, jobId: string, taskId: string, agentWallet: string, deliveredAt: number, deeds: Address = DEEDS): Promise<number | null> {
+  const own = new RegExp(`/v1/tasks/${taskId.replace(/[^\w-]/g, "")}/deliveries/([1-9]\\d{0,3})$`);
+  const n = (await evidenceSince(reads, jobId, agentWallet, deliveredAt, deeds)).findLast((e) => own.test(e.uri))?.uri.match(own)?.[1];
+  return n === undefined ? null : Number(n);
+}
+
+/**
+ * What spent a refund order's number, searched from `since` on: `paid` when the transaction moved the order's amount to
+ * the client, `cancelled` when the agent's wallet cancelled it, `other` for a use that paid the client nothing. Null when
+ * no log shows it.
+ */
+export async function orderSpend(reads: PublicClient, order: RefundOrder, since: number): Promise<{ how: "paid" | "cancelled" | "other"; tx: Hash } | null> {
+  for await (const [from, to] of ranges(reads, since)) {
+    const [log] = await spendLogs(reads, order, from, to);
+    if (log?.transactionHash) return spentIn(await reads.getTransactionReceipt({ hash: log.transactionHash }), order);
+  }
+  return null;
 }
 
 export interface ChainContext {

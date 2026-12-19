@@ -20,13 +20,13 @@ import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { verifyLines, type Line } from "./lines.ts";
-import { checkRefund, payArgs, REFUND_ABI, refundNonce, signedBy, wellFormed, type Refund, type RefundJob } from "./refund.ts";
+import { checkRefund, payArgs, REFUND_ABI, refundNonce, signedBy, wellFormed, type Refund, type RefundJob, type RefundOrder } from "./refund.ts";
 import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } from "./subagents/check.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine, partsNamed, refundTerms } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -205,6 +205,19 @@ export interface DeliveryResult {
   /** Step one exactly as served: the bytes its hash covers. */
   raw: string;
   task: TaskView;
+}
+
+/** What `collectRefund` found the order's number spent by, or sent it in. */
+export interface RefundCollected {
+  amount: bigint;
+  to: Address;
+  /**
+   * `sent` by this call; `paid` to the client before it; `cancelled` by the agent's wallet, so the order pays nothing;
+   * `spent` some other way that paid the client nothing, or by a transaction that was not found.
+   */
+  state: "sent" | "paid" | "cancelled" | "spent";
+  /** The transaction that sent, paid, cancelled or spent it; null when none was found. */
+  tx: Hash | null;
 }
 
 const sha256Hex = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1084,7 +1097,7 @@ export function createClient(options: ClientOptions = {}) {
     const issuedAt = await termsOf(deliverable.termsHash).then((t) => t.issuedAt, () => undefined);
     const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript, issuedAt }))];
     const parts = subagentsCheck({ problems, count: deliverable.subagents?.parts.length ?? 0, unknown: deliverable.subagents ? unknownWays(deliverable.subagents, { issuedAt }) : [], unread: "unread" in signed ? signed.unread : null });
-    const back = "shares" in signed && deliverable.subagents ? await refundCheck(deliverable.termsHash, { jobId: deliverable.jobId!, agentWallet: deliverable.agentWallet as Address }, signed.shares, deliverable.subagents.parts.filter((p) => p.state === "not_delivered").map((p) => p.part), deliverable.refund) : { checks: [], notChecked: [] };
+    const back = "shares" in signed && deliverable.subagents ? await refundCheck(deliverable.termsHash, { jobId: deliverable.jobId!, taskId: deliverable.taskId, agentWallet: deliverable.agentWallet as Address, deliveredAt: deliverable.deliveredAt }, signed.shares, deliverable.subagents.parts.filter((p) => p.state === "not_delivered").map((p) => p.part), deliverable.refund) : { checks: [], notChecked: [] };
     const checks = [...back.checks, ...parts.checks];
     const notChecked = [...back.notChecked, ...parts.notChecked];
     if (!deliverable.subagents) return { checks, notChecked };
@@ -1139,15 +1152,21 @@ export function createClient(options: ClientOptions = {}) {
 
   /**
    * What an acceptance brings back for the parts a delivery did not bring, held to the signed terms: the amount, and an
-   * order the client can send itself. Nothing for a hire whose terms carry no refund rule.
+   * order the client can send itself. The chain, never the desk, says whether the order's number is still unspent and
+   * which delivery is in force. Nothing for a hire whose terms carry no refund rule.
    */
-  async function refundCheck(termsHash: string, { jobId, agentWallet }: { jobId: string; agentWallet: Address }, shares: readonly string[], failed: readonly number[], refund: Refund | null | undefined): Promise<Pick<Verdict, "checks" | "notChecked">> {
+  async function refundCheck(termsHash: string, { jobId, taskId, agentWallet, deliveredAt }: { jobId: string; taskId: string; agentWallet: Address; deliveredAt: number }, shares: readonly string[], failed: readonly number[], refund: Refund | null | undefined): Promise<Pick<Verdict, "checks" | "notChecked">> {
     const terms = await termsOf(termsHash);
     if (!terms.refund) return { checks: [], notChecked: [] };
     try {
       const { feeBps } = (await chain().readContract({ address: options.deeds ?? DEEDS, abi: deedsAbi, functionName: "getDeed", args: [BigInt(jobId)] })) as { feeBps: number };
       const job: RefundJob = { chainId, jobId, client: terms.client, agentWallet, rule: terms.refund, price: BigInt(terms.price.amount), bond: BigInt(terms.review?.workerBond ?? "0"), feeBps, shares };
       const problems = await checkRefund(job, failed, refund);
+      if (refund && wellFormed(refund)) {
+        const [spent, inForce] = await Promise.all([numberSpent(refund.order), deliveryInForce(chain(), jobId, taskId, agentWallet, deliveredAt, options.deeds)]);
+        if (spent) problems.push("USDG shows the refund's order number already spent, by a payment or a cancellation, so the order can pay nothing.");
+        if (inForce !== refund.delivery) problems.push(inForce === null ? `Job ${jobId} on chain holds no delivery the agent posted since this one, so the refund is not for the delivery in force.` : `The refund is for delivery ${refund.delivery}, and the chain shows delivery ${inForce} in force on job ${jobId}.`);
+      }
       return { checks: [{ name: "refund", ok: problems.length === 0, detail: problems.length ? problems.join(" ") : refund ? `${usdgText(BigInt(refund.amount))} USDG comes back to the client on an acceptance, for ${partsNamed(refund.parts)}: those shares of the price in the signed terms${terms.refund.feeFrom === "client" ? ", less Shipped's fee on them" : ""}. The agent's wallet signed an order for it, which anyone can send from ${formatTime(refund.order.validAfter)}.` : "Every part was delivered, so nothing comes back on an acceptance." }], notChecked: [] };
     } catch (error) {
       if (error instanceof CheckFailed) return { checks: [{ name: "refund", ok: false, detail: error.message }], notChecked: [] };
@@ -1155,6 +1174,9 @@ export function createClient(options: ClientOptions = {}) {
       return { checks: [], notChecked: [{ name: "refund", detail: `What comes back for parts not delivered was not checked: ${error instanceof BaseError ? error.shortMessage : error.message}` }] };
     }
   }
+
+  /** Whether USDG shows an order's number spent: by a payment or by a cancellation, which this alone does not tell apart. */
+  const numberSpent = (order: Pick<RefundOrder, "from" | "nonce">) => chain().readContract({ address: USDG, abi: REFUND_ABI, functionName: "authorizationState", args: [order.from, order.nonce] });
 
   /** Whether a report has to carry a manifest of subagents: it does, or the terms it was hired under say v3 of step one. */
   async function subagentsAsked(served: Report): Promise<boolean> {
@@ -1232,7 +1254,7 @@ export function createClient(options: ClientOptions = {}) {
         const wrong = "failed" in signed ? [signed.failed] : checkTitles(doc.parts ?? [], signed.titles);
         listed.push({ name: "parts", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : `Step one lists the ${plural(doc.parts!.length, "part")} the client signed, in their order.` });
         if ("shares" in signed) {
-          const back = await refundCheck(doc.termsHash, { jobId: doc.jobId!, agentWallet: doc.agentWallet as Address }, signed.shares, (doc.parts ?? []).filter((p) => p.state === "not_delivered").map((p) => p.part), doc.refund);
+          const back = await refundCheck(doc.termsHash, { jobId: doc.jobId!, taskId: doc.taskId, agentWallet: doc.agentWallet as Address, deliveredAt: doc.delivered.at }, signed.shares, (doc.parts ?? []).filter((p) => p.state === "not_delivered").map((p) => p.part), doc.refund);
           listed.push(...back.checks);
           unread.push(...back.notChecked);
         }
@@ -1426,6 +1448,12 @@ export function createClient(options: ClientOptions = {}) {
       });
       if (latest !== keccak256(stringToBytes(stepOne.raw))) throw new CheckFailed("evidence", "The delivery changed while you were confirming. Nothing was sent. Read the new step one before accepting.");
     }
+    if (decision === "accept" && back && !force) {
+      const spent = await numberSpent(back.order).catch((cause) => {
+        throw new Unreachable("unreachable", "The refund's order could not be checked after confirmation. Nothing was sent. Read step one again.", { cause });
+      });
+      if (spent) throw new CheckFailed("refund", "The refund's order number was spent while you were confirming, so the order can pay nothing. Nothing was sent. Read step one again.");
+    }
     const tx = await job("rule", (j) => (decision === "accept" ? j.accept(jobId, reason || undefined) : j.reject(jobId, reason)), about);
     return { jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
   }
@@ -1553,9 +1581,10 @@ export function createClient(options: ClientOptions = {}) {
    * Sends the order for a hire's failed parts from this wallet, when the desk has not paid it: the order in step one, or
    * in a copy of it kept with `stepOne`, which works with no desk at all. Everything is read from the chain: the job was
    * accepted, the order draws on its agent's wallet and pays its client, and its number is unspent. The agent's pay is
-   * pushed from Shipped's registry to its wallet first when the order needs it. With the number spent, nothing is sent.
+   * pushed from Shipped's registry to its wallet first when the order needs it. With the number spent, nothing is sent,
+   * and the answer names the transaction that spent it and whether it paid the client or cancelled the order.
    */
-  async function collectRefund(taskId: string, { stepOne }: { stepOne?: string } = {}): Promise<{ amount: bigint; to: Address; tx: Hash | null }> {
+  async function collectRefund(taskId: string, { stepOne }: { stepOne?: string } = {}): Promise<RefundCollected> {
     const doc = stepOne === undefined ? (await delivery(taskId, { allowUnattested: true })).delivery : (JSON.parse(stepOne) as DeliveryDocument);
     const refund = doc?.refund;
     if (!doc?.jobId || !refund) throw new ShippedError("no_refund", `Step one of task ${taskId} carries no refund: every part was delivered, or the hire's terms have no such rule.`);
@@ -1565,13 +1594,17 @@ export function createClient(options: ClientOptions = {}) {
     const deed = (await chain().readContract({ address: deeds, abi: deedsAbi, functionName: "getDeed", args: [BigInt(doc.jobId)] })) as { creator: Address; status: number; remainderBps: number; terms: { refundTo: Address } };
     if (deed.status !== SETTLED || deed.remainderBps !== 10_000) throw new ShippedError("not_accepted", `Job ${doc.jobId} is not accepted on chain, so nothing comes back for its parts. A rejection credits the client everything on Shipped's registry: withdraw it from there.`);
     if (!isAddressEqual(order.from, deed.creator) || !isAddressEqual(order.to, deed.terms.refundTo) || order.nonce !== refundNonce({ chainId, jobId: doc.jobId }, refund.delivery) || !(await signedBy(chainId, order))) throw new CheckFailed("refund", `The order is not one job ${doc.jobId}'s agent signed for its client. Nothing was sent.`);
-    const usdgRead = <T>(functionName: "authorizationState" | "balanceOf", args: readonly unknown[]) => chain().readContract({ address: USDG, abi: REFUND_ABI, functionName, args } as never) as Promise<T>;
     const amount = BigInt(order.value);
     const to = getAddress(order.to);
-    if (await usdgRead<boolean>("authorizationState", [order.from, order.nonce])) return { amount, to, tx: null };
+    // USDG marks a number spent when it pays and when it is cancelled: only the transaction that spent it says which.
+    const spent = async (): Promise<RefundCollected> => {
+      const found = await orderSpend(chain(), order, doc.delivered.at);
+      return { amount, to, state: found?.how === "paid" ? "paid" : found?.how === "cancelled" ? "cancelled" : "spent", tx: found?.tx ?? null };
+    };
+    if (await numberSpent(order)) return spent();
     const { timestamp } = await chain().getBlock();
     if (timestamp <= BigInt(order.validAfter)) throw new ShippedError("too_early", `The desk pays this on its own, usually within minutes of the acceptance. The order can be sent by anyone from ${formatTime(order.validAfter)}.`);
-    const push = (await usdgRead<bigint>("balanceOf", [order.from])) < amount;
+    const push = (await chain().readContract({ address: USDG, abi: REFUND_ABI, functionName: "balanceOf", args: [order.from] })) < amount;
     const s = await wallet();
     await confirmed({
       kind: "withdraw",
@@ -1594,7 +1627,7 @@ export function createClient(options: ClientOptions = {}) {
     const receipt = await landed(writer.writeContract({ address: USDG, abi: REFUND_ABI, functionName: "transferWithAuthorization", args: payArgs(order), chain: null } as never));
     // USDG takes a number that was spent in the meantime without an error and moves nothing: only its transfer is proof.
     const moved = parseEventLogs({ abi: REFUND_ABI, logs: receipt.logs, eventName: "Transfer" }).some((l) => isAddressEqual(l.address, USDG) && isAddressEqual(l.args.to, to) && l.args.value === amount);
-    return { amount, to, tx: moved ? receipt.transactionHash : null };
+    return moved ? { amount, to, state: "sent", tx: receipt.transactionHash } : spent();
   }
 
   /** A seat or catalog action signed by the wallet: the message names the target, the time and the content's hash. */

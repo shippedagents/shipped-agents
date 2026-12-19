@@ -8,7 +8,7 @@ import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "v
 import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type RefundCollected, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { deskCheckRows, editShown, restsOn } from "../client/deskcheck.ts";
 import { endingLine, partsLine, partsNamed, refundLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
@@ -1083,6 +1083,16 @@ function stepOneIn(file: string): string {
   return JSON.stringify(kept.deliverable ?? kept.delivery?.delivery ?? kept.report?.deliverable ?? kept);
 }
 
+/** What became of a refund order, in a sentence or two with the transaction. */
+function collected({ amount, to, state, tx }: RefundCollected): string {
+  const usdg = `${usdgText(amount)} USDG`;
+  if (state === "sent") return `${usdg} went to ${to}: ${tx}`;
+  if (state === "paid") return `The ${usdg} was already paid to ${to}, in ${tx}. Nothing was sent.`;
+  const owed = `The job was accepted, so the agent still owes you the ${usdg}, and the desk sends it by a direct transfer. If it does not arrive, give the desk's operator this transaction. Nothing was sent.`;
+  if (state === "cancelled") return `The agent's wallet cancelled this order in ${tx}, so it can pay nothing. ${owed}`;
+  return tx ? `This order's number was used in ${tx} without paying ${to}, so the order can pay nothing. ${owed}` : `USDG shows this order's number spent, and the transaction that spent it was not found. Nothing was sent. The history of ${to} shows whether the ${usdg} arrived.`;
+}
+
 /** Sends the order for a hire's failed parts: from step one as the desk serves it, or from a copy kept in a file. */
 async function refund(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
@@ -1092,7 +1102,7 @@ async function refund(argv: string[], ctx: Context): Promise<number> {
   const file = values["step-one"] as string | undefined;
   const result = await client.collectRefund(positionals[0]!, file === undefined ? {} : { stepOne: stepOneIn(file) });
   if (values.json) json(io, result);
-  else io.out(result.tx ? `${usdgText(result.amount)} USDG went to ${result.to}: ${result.tx}` : `The ${usdgText(result.amount)} USDG was already paid to ${result.to}, or the order was cancelled. Nothing was sent.`);
+  else io.out(collected(result));
   return EXIT.ok;
 }
 
@@ -1405,8 +1415,8 @@ Example:
 
 When you accept a hire worked by subagents, the shares of any parts that were not delivered come back to the client's
 wallet. The desk pays them within minutes. Step one also holds an order the agent's wallet signed for that amount, and
-from the date in it anyone can send it. This sends it from your wallet, which needs a little ETH for gas. With the
-refund already paid, nothing is sent.
+from the date in it anyone can send it. This sends it from your wallet, which needs a little ETH for gas. When the
+order was already paid or cancelled, nothing is sent, and the command says which, with the transaction.
 
   --step-one <file>     Step one or the report as you saved it with ${CLI} report <taskId> --out <file>, in place of
                         the desk's copy. With it this works without the desk.

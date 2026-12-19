@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { concat, createTestClient, custom, encodeAbiParameters, getAddress, http, numberToHex, pad, parseUnits, type Address, type Hash, type PrivateKeyAccount } from "viem";
+import { concat, createTestClient, custom, encodeAbiParameters, encodeEventTopics, getAddress, http, keccak256, numberToHex, pad, parseAbiItem, parseUnits, stringToBytes, zeroAddress, type Address, type Hash, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
@@ -16,17 +16,18 @@ import { CheckFailed, createClient, describeState, ShippedError } from "../src/c
 import { DELIVERY_V3, DELIVERY_V4, type DeliveryDocument } from "../src/delivery.ts";
 import type { Deliverable } from "../src/envelope.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
+import { MAX_AUTHORIZATION_SECONDS } from "../src/ledger.ts";
 import { storeHires } from "../src/numbers.ts";
-import { checkRefund, PART_REFUND, payArgs, REFUND_ABI, REFUND_AFTER, refundFor, refundNonce, refundOn, usableNow, voidArgs, type Refund, type RefundJob } from "../src/refund.ts";
+import { checkRefund, PART_REFUND, PART_REFUND_TAKEN, payArgs, REFUND_ABI, REFUND_AFTER, refundFor, refundNonce, refundOn, spentIn, usableNow, voidArgs, type Refund, type RefundJob } from "../src/refund.ts";
 import { refundsOpen } from "../src/refunds.ts";
-import { createWorker } from "../src/worker.ts";
+import { createWorker, paybackOf } from "../src/worker.ts";
 import { readsOf, withDeeds, type Deed } from "./deeds.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
 let h: HireWorld;
 before(async () => {
-  h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "50", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "8", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "100", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
+  h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "50", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "1000", SA_SUBAGENTS: "8", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "100", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
 });
 after(() => h.stop());
 
@@ -94,14 +95,14 @@ async function hired(titles: string[], { old = false, buyer: named }: { old?: bo
 }
 
 const agentWith = (account: PrivateKeyAccount) => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
-function worker(account: PrivateKeyAccount = h.agent, { refuses = () => false }: { refuses?: () => boolean } = {}) {
+function worker(account: PrivateKeyAccount = h.agent, { refuses = () => false, clock }: { refuses?: () => boolean; clock?: () => number } = {}) {
   const gas = gasBook(h.store.db);
   const writer: typeof h.chains.writer = (by, ...rest) => {
     if (refuses()) throw new Error("USDG refuses the transfer");
     return h.chains.writer(by, ...rest);
   };
   const chains = { ...h.chains, writer, reads: readsOf(transport()) };
-  return createWorker({ config: h.config, chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas });
+  return createWorker({ config: h.config, chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, ...(clock ? { clock } : {}) });
 }
 const clientFor = (wallet: PrivateKeyAccount, extra: Record<string, unknown> = {}) => createClient({ desk: "http://desk.test", chainId: 31337, transport: transport(), wallet, fetch: h.fetcher(), maxWait: 1, ...extra });
 const refundIn = (taskId: string) => (JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable).refund!;
@@ -273,9 +274,10 @@ test("a client collects without the desk once the date has come, and the desk th
   await assert.rejects(alone.collectRefund(taskId, { stepOne: kept }), (e: unknown) => e instanceof ShippedError && e.code === "no_gas");
   await anvil().setBalance({ address: buyer.address, value: 10n ** 18n });
   const sent = await alone.collectRefund(taskId, { stepOne: kept });
-  assert.deepEqual([sent.amount, sent.to, sent.tx !== null], [SHARE, getAddress(buyer.address), true]);
+  assert.deepEqual([sent.amount, sent.to, sent.state, sent.tx !== null], [SHARE, getAddress(buyer.address), "sent", true]);
   assert.equal((await balance(buyer.address)) - before, SHARE);
-  assert.equal((await alone.collectRefund(taskId, { stepOne: kept })).tx, null, "asked again, nothing is sent");
+  const again = await alone.collectRefund(taskId, { stepOne: kept });
+  assert.deepEqual([again.state, again.tx, await balance(buyer.address) - before], ["paid", sent.tx, SHARE], "asked again, it names the payment and sends nothing");
 
   const back = worker();
   await passes(back, 4);
@@ -451,4 +453,221 @@ test("the desk's payment and the client's order carry one number, so USDG takes 
   assert.equal(await send(await usableNow(agent, 31337, refund.order, Math.floor(Date.now() / 1000) + 600)), true);
   await send(refund.order);
   assert.equal(await balance(buyer.address), 50_000_000n);
+});
+
+type AgentJobs = { get: (id: string) => Promise<{ state: string }>; evidence: (id: string, uri: string, hash: Hash) => Promise<unknown> };
+
+/** Cancels an order's number with the agent's own key, as nothing but that wallet can; the cancellation's hash. */
+async function cancel(order: Refund["order"]): Promise<Hash> {
+  const hash = await h.chains.writer(h.agent).writeContract({ account: h.agent, chain: h.chains.chain, address: USDG, abi: REFUND_ABI, functionName: "cancelAuthorization", args: await voidArgs(h.agent, 31337, order) });
+  await h.w.reads.waitForTransactionReceipt({ hash });
+  return hash;
+}
+
+test("an order its job owes whose number was cancelled pays nothing, so the agent pays by plain transfer and the operator hears of it", async () => {
+  for (const when of ["before the desk paid", "after the desk booked its payment"] as const) {
+    const { buyer, taskId, price, bond, settle } = await hired(["One", "Two, missing"]);
+    const first = worker();
+    await first.tick();
+    await settle(true);
+    await first.stop();
+    const { order } = refundIn(taskId);
+    if (when === "after the desk booked its payment") {
+      const stopping = { ...h.agent, signTypedData: (async (data: { primaryType: string }) => {
+        if (data.primaryType === "TransferWithAuthorization") throw new Error("the desk stopped here");
+        return h.agent.signTypedData(data as never);
+      }) as typeof h.agent.signTypedData } as PrivateKeyAccount;
+      const stopped = worker(stopping);
+      await stopped.tick();
+      await stopped.stop();
+      assert.equal(h.books(h.agentId).payments((e) => e.scope === `task:${taskId}` && e.kind === "refund").length, 1, "the payment is in the ledger, unsigned");
+    }
+    const cancelled = await cancel(order);
+    const before = { client: await balance(buyer.address), revenue: await balance(h.config.revenueWallet!) };
+    const w = worker();
+    await passes(w, 4);
+    assert.equal((await balance(buyer.address)) - before.client, SHARE, `${when}: the client is paid all the same`);
+    assert.equal((await balance(h.config.revenueWallet!)) - before.revenue, price - (price + bond) / 100n - SHARE, `${when}: and the refund is in no revenue`);
+    assert.deepEqual({ ...h.store.db.prepare("select state, cancelled_in from part_refunds where task_id = ?").get(taskId) }, { state: "paid", cancelled_in: cancelled }, when);
+    const entries = h.books(h.agentId).payments((e) => e.scope === `task:${taskId}` && e.kind === "refund");
+    assert.deepEqual(entries.map((e) => e.status), when === "before the desk paid" ? ["settled"] : ["failed", "settled"], `${when}: the cancelled number is booked as no payment`);
+    assert.notEqual(entries.at(-1)!.tx, cancelled);
+    const alert = w.jobAlerts().find((a) => a.key === `part_refund:${taskId}:1:cancelled`);
+    assert.match(alert?.detail ?? "", new RegExp(`was spent without paying its client, in ${cancelled}, although the job owes it\\..*paid the client by plain transfer instead, in ${entries.at(-1)!.tx}`), when);
+    await w.stop();
+  }
+});
+
+test("the client's refund and the CLI say whether an order was paid or cancelled, with the transaction", async () => {
+  const key = generatePrivateKey();
+  const buyer = privateKeyToAccount(key);
+  await h.mint(buyer.address, 1_000_000_000n);
+  const { taskId, settle } = await hired(["One", "Two, missing"], { buyer });
+  const w = worker();
+  await w.tick();
+  await w.stop();
+  const kept = h.store.tasks.get(taskId)!.delivery!;
+  await settle(true);
+  const cancelled = await cancel(refundIn(taskId).order);
+  const alone = clientFor(buyer, { fetch: async () => { throw new Error("the desk is gone"); } });
+  assert.deepEqual(await alone.collectRefund(taskId, { stepOne: kept }), { amount: SHARE, to: getAddress(buyer.address), state: "cancelled", tx: cancelled });
+  const dir = mkdtempSync(join(tmpdir(), "sa-refund-"));
+  try {
+    const file = join(dir, "step-one.json");
+    writeFileSync(file, kept);
+    const out: string[] = [];
+    const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), ask: async () => "", secret: async () => "", interactive: false, env: { SHIPPED_AGENTS_URL: "http://desk.test", SHIPPED_AGENTS_RPC: h.w.url, SHIPPED_AGENTS_CHAIN_ID: "31337", SHIPPED_AGENTS_HOME: dir, SHIPPED_AGENTS_KEY: key }, fetch: async () => { throw new Error("the desk is gone"); }, stdin: async () => "" } as unknown as Io;
+    assert.equal(await main(["refund", taskId, "--step-one", file, "--yes"], io, { transport: transport(), maxWait: 1 }), EXIT.ok);
+    assert.match(out.join("\n"), new RegExp(`The agent's wallet cancelled this order in ${cancelled}, so it can pay nothing\\. The job was accepted, so the agent still owes you the 25 USDG`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the client accepts only on an order whose number is unspent and whose delivery is the one in force on chain", async () => {
+  const { reviewer, taskId } = await hired(["One", "Two, missing"]);
+  const w = worker();
+  await w.tick();
+  await w.stop();
+  const refund = refundIn(taskId);
+  const accepted: string[] = [];
+  const ruling = (confirm: () => Promise<boolean> = async () => true) => clientFor(reviewer, { confirm, jobs: () => ({ get: async () => ({ state: "in_progress" }), accept: async (id: string) => (accepted.push(id), { id, tx: { hash: `0x${"ac".repeat(32)}` } }) }) });
+  const refundCheck = async () => (await clientFor(reviewer).delivery(taskId, { allowUnattested: true })).verdict.checks.find((c) => c.name === "refund")!;
+  assert.equal((await refundCheck()).ok, true);
+
+  // Spent while the reviewer reads the confirmation: nothing is sent.
+  await assert.rejects(ruling(async () => (await cancel(refund.order), true)).accept(taskId, "Good", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "refund" && /spent while you were confirming/.test(e.message));
+  assert.match((await refundCheck()).detail, /USDG shows the refund's order number already spent, by a payment or a cancellation, so the order can pay nothing\./);
+  await assert.rejects(ruling().accept(taskId, "Good", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && /refund/.test(e.message));
+
+  // A step one whose hash is the job's latest evidence, posted as a later delivery than its refund is for.
+  const other = await hired(["One", "Two, missing"]);
+  const again = worker();
+  await again.tick();
+  await again.stop();
+  const stepOne = h.store.tasks.get(other.taskId)!.delivery!;
+  await (h.jobs.get(h.agentId) as unknown as AgentJobs).evidence(other.jobId, `${h.config.publicUrl}/v1/tasks/${other.taskId}/deliveries/2`, keccak256(stringToBytes(stepOne)));
+  const seen = await clientFor(other.reviewer).delivery(other.taskId, { allowUnattested: true });
+  assert.equal(seen.verdict.checks.find((c) => c.name === "evidence")!.ok, true, "the evidence is this step one's hash");
+  assert.match(seen.verdict.checks.find((c) => c.name === "refund")!.detail, new RegExp(`The refund is for delivery 1, and the chain shows delivery 2 in force on job ${other.jobId}\\.`));
+  await assert.rejects(clientFor(other.reviewer, { confirm: async () => true, jobs: () => ({ get: async () => ({ state: "in_progress" }), accept: async (id: string) => (accepted.push(id), { id, tx: { hash: `0x${"ac".repeat(32)}` } }) }) }).accept(other.taskId, "Good", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report");
+  assert.deepEqual(accepted, [], "no acceptance was sent");
+});
+
+test("an order is cancelled once the review window closes with no acceptance, whether or not the job has settled", async () => {
+  const { buyer, taskId, jobId } = await hired(["One", "Two, missing"]);
+  const first = worker();
+  await first.tick();
+  await first.stop();
+  const refund = refundIn(taskId);
+  const closes = refund.order.validAfter - REFUND_AFTER;
+  const jobs = h.jobs.get(h.agentId) as unknown as AgentJobs;
+  const get = jobs.get;
+  let state = "ruled";
+  jobs.get = async (id) => (id === jobId ? { ...(await get(id)), state } : get(id));
+  try {
+    // The reviewer accepted in the window, and the job is not settled yet: the order stays owed.
+    deeds.set(jobId, { ...deeds.get(jobId)!, status: 2, ruling: 1 });
+    const w = worker(h.agent, { clock: () => closes + 60 });
+    await passes(w, 3);
+    assert.equal(await spent(refund), false, "an acceptance in the window keeps the order");
+    assert.match(w.jobAlerts(closes + 3_700).find((a) => a.key === `part_refund:${taskId}:1`)!.detail, /review window closed at .+, and the agent's order for 25 USDG on it is still open: the desk cancels it once the chain shows the job was not accepted\./);
+    // No ruling came, and nobody has settled the job at its default split.
+    deeds.set(jobId, { ...deeds.get(jobId)!, status: 1, ruling: 0 });
+    state = "refundable";
+    await passes(w, 3);
+    assert.equal(await spent(refund), true, "the order is cancelled");
+    assert.equal(h.store.tasks.get(taskId)!.state, "delivered", "though the job has not settled");
+    assert.equal(h.store.db.prepare("select state from part_refunds where task_id = ?").get(taskId)!.state, "void");
+    assert.equal((await clientFor(buyer).task(taskId)).refund!.state, "cancelled");
+    await w.stop();
+  } finally {
+    jobs.get = get;
+  }
+});
+
+test("a job settled by silence pays its client back what the split credited beyond the bond, whatever refund order was sent on it", async () => {
+  const { buyer, reviewer, taskId, jobId, price, bond } = await hired(["One", "Two, missing"]);
+  const first = worker();
+  await first.tick();
+  await first.stop();
+  const { order } = refundIn(taskId);
+  // An order its client sent while the desk was away, booked as the desk books one on a job that owed none.
+  const book = h.books(h.agentId);
+  const client = getAddress(buyer.address);
+  const taken = book.authorize(h.policy, h.agent.address, { kind: "refund", agentId: h.agentId, scope: `task:${taskId}`, client, mark: null, product: null, skill: null, purpose: PART_REFUND_TAKEN, chainId: 31337, asset: USDG, amount: SHARE, to: client });
+  book.sent(taken.seq, { authorization: { nonce: order.nonce, validBefore: taken.at }, tx: `0x${"7a".repeat(32)}` });
+  book.settle(taken.seq, `0x${"7a".repeat(32)}`);
+  // Nobody ruled, and the default split credited the agent half the job, more than its bond.
+  deeds.set(jobId, { ...deeds.get(jobId)!, status: 4, ruling: 6, remainderBps: 5_000 });
+  const { owe } = paybackOf({ ruling: 6, remainderBps: 5_000, feeBps: 100, overturned: false, ruledBy: zeroAddress, balance: price + bond, terms: { verifier: getAddress(reviewer.address), backupVerifier: zeroAddress, verifierFee: 0n } }, price, bond);
+  await h.mint(h.agent.address, owe);
+  const jobs = h.jobs.get(h.agentId) as unknown as AgentJobs;
+  const get = jobs.get;
+  jobs.get = async (id) => (id === jobId ? { ...(await get(id)), state: "partly_paid" } : get(id));
+  try {
+    const before = await balance(buyer.address);
+    const w = worker();
+    await passes(w, 3);
+    assert.ok(owe > 0n);
+    assert.equal((await balance(buyer.address)) - before, owe);
+    assert.equal(h.store.tasks.get(taskId)!.outcome, "silence");
+    await w.stop();
+  } finally {
+    jobs.get = get;
+  }
+});
+
+test("a payment the desk signed that lapses unused is signed again under the order's number", async () => {
+  const { buyer, taskId, settle } = await hired(["One", "Two, missing"]);
+  let refused = false;
+  const w = worker(h.agent, { refuses: () => refused });
+  await w.tick();
+  await settle(true);
+  refused = true;
+  await passes(w, 2);
+  const before = await balance(buyer.address);
+  refused = false;
+  await h.travel(MAX_AUTHORIZATION_SECONDS + 120);
+  await passes(w, 4);
+  assert.equal((await balance(buyer.address)) - before, SHARE);
+  assert.deepEqual(h.books(h.agentId).payments((e) => e.scope === `task:${taskId}` && e.kind === "refund").map((e) => e.status), ["failed", "settled"]);
+  await w.stop();
+});
+
+test("a transaction counts as an order's payment only when it moved the order's amount to the client under its number", async () => {
+  const agent = privateKeyToAccount(generatePrivateKey());
+  const client = privateKeyToAccount(generatePrivateKey()).address;
+  const job: RefundJob = { chainId: 4663, jobId: "77", client, agentWallet: agent.address, rule: { rule: PART_REFUND, from: 1_900_000_000, feeFrom: "shipped" }, price: 100_000_000n, bond: 0n, feeBps: 100, shares: ["50000000", "50000000"] };
+  const { order } = (await refundOn(agent, job, [1], 1))!;
+  const tx = `0x${"5e".repeat(32)}` as Hash;
+  const event = (signature: string, args: Record<string, unknown>, data: Hash | "0x" = "0x", address: Address = USDG) => ({ address, topics: encodeEventTopics({ abi: [parseAbiItem(signature)], args } as never), data });
+  const used = event("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)", { authorizer: agent.address, nonce: order.nonce });
+  const transfer = (to: Address, value: bigint) => event("event Transfer(address indexed from, address indexed to, uint256 value)", { from: agent.address, to }, encodeAbiParameters([{ type: "uint256" }], [value]));
+  const of = (logs: object[], status: "success" | "reverted" = "success") => spentIn({ status, transactionHash: tx, logs } as never, order);
+  assert.deepEqual(of([used, transfer(client, BigInt(order.value))]), { how: "paid", tx });
+  assert.deepEqual(of([used, transfer(agent.address, BigInt(order.value))]), { how: "other", tx }, "to someone else");
+  assert.deepEqual(of([used, transfer(client, BigInt(order.value) - 1n)]), { how: "other", tx }, "less than the order");
+  assert.deepEqual(of([event("event AuthorizationCanceled(address indexed authorizer, bytes32 indexed nonce)", { authorizer: agent.address, nonce: order.nonce })]), { how: "cancelled", tx });
+  assert.equal(of([used, transfer(client, BigInt(order.value))], "reverted"), null);
+  assert.equal(of([transfer(client, BigInt(order.value))]), null, "a transfer under no number");
+  assert.equal(of([event("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)", { authorizer: agent.address, nonce: `0x${"01".repeat(32)}` }), transfer(client, BigInt(order.value))]), null, "another number");
+  assert.equal(of([{ ...used, address: DEEDS }, transfer(client, BigInt(order.value))]), null, "another contract's log");
+});
+
+test("an earlier delivery's order its client sent stays booked when the accepted delivery's refund is paid", async () => {
+  const { buyer, taskId, settle } = await hired(["One", "Two, missing"]);
+  const w = worker();
+  await w.tick();
+  const book = h.books(h.agentId);
+  const client = getAddress(buyer.address);
+  const taken = book.authorize(h.policy, h.agent.address, { kind: "refund", agentId: h.agentId, scope: `task:${taskId}`, client, mark: null, product: null, skill: null, purpose: PART_REFUND_TAKEN, chainId: 31337, asset: USDG, amount: 2n * SHARE, to: client });
+  book.sent(taken.seq, { authorization: { nonce: `0x${"0d".repeat(32)}`, validBefore: taken.at }, tx: `0x${"7b".repeat(32)}` });
+  book.settle(taken.seq, `0x${"7b".repeat(32)}`);
+  const before = await balance(buyer.address);
+  await settle(true);
+  await passes(w);
+  assert.equal((await balance(buyer.address)) - before, SHARE);
+  assert.deepEqual(book.payments((e) => e.scope === `task:${taskId}` && e.kind === "refund").map((e) => [e.purpose === PART_REFUND_TAKEN, e.status]), [[true, "settled"], [false, "settled"]]);
+  await w.stop();
 });
