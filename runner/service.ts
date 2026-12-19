@@ -188,8 +188,9 @@ export function runnerService(deps: ServiceDeps) {
     run(): Promise<number> {
       save();
       log("info", "runner_started", { version: deps.version, image: config.image, slots: config.slots });
-      tick = setInterval(checkDrain, deps.tickMs ?? 1_000);
       checkDrain();
+      if (finished) return exited;
+      tick = setInterval(checkDrain, deps.tickMs ?? 1_000);
       void beatLoop();
       void workLoop();
       return exited;

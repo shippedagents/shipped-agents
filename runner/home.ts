@@ -6,14 +6,11 @@ import { join } from "node:path";
  * folder under `~/Library/Logs` (`SHIPPED_RUNNER_LOGS`). Paths are short on purpose: macOS caps a unix socket's path at
  * 104 bytes, and each VM's two sockets live in its job folder.
  *
- * The Mac it runs on also runs a disk cleanup and a memory guard. The cleanup removes scratch checkouts under
- * ~/Projects/tmp and /private/tmp, browser profiles in the user temp folder, anvil state in ~/.foundry, idle
- * node_modules, .next and target folders in worktrees, and stops an idle Colima. The guard stops dev servers, local
- * chains (anvil, hardhat) and browsers started for automation. None of that is here: this folder sits outside every
- * place the cleanup looks, the installed app is one bundled file with no node_modules, and on the Mac the runner is a
- * `node` process running that file, one `vfkit` per VM and `caffeinate`, none of which the guard counts as a dev
- * server, a chain or a browser. Chromium and anvil run inside the VMs, where neither can see them. The guard starts the
- * cleanup under 20 GiB of free disk, which is also where the runner stops taking work.
+ * The Mac also runs a disk cleanup (scratch checkouts in ~/Projects/tmp and /private/tmp, browser profiles in the temp
+ * folder, anvil state, idle node_modules, .next and target folders) and a memory guard (it stops dev servers, local
+ * chains and automation browsers). Nothing here matches either: this folder is outside every place the cleanup looks,
+ * the app is one bundled file with no node_modules, and on the Mac the runner is a `node` process, a `vfkit` per VM and
+ * `caffeinate`, none of them a dev server, a chain or a browser. Chromium and anvil run inside the VMs.
  */
 export interface Home {
   root: string;

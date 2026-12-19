@@ -154,9 +154,8 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
 
   function answer(socket: Socket, reason: Reason, host: string, port: number) {
     refuse(host, port, reason);
-    const status = reason === "bad_request" ? "400 Bad Request" : reason === "dns_failed" || reason === "connect_failed" ? "502 Bad Gateway" : "403 Forbidden";
     const text = `${words[reason](host)}\n`;
-    socket.end(`HTTP/1.1 ${status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text}`);
+    socket.end(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text}`);
   }
 
   /** The address to connect to, checked, or why there is none. */

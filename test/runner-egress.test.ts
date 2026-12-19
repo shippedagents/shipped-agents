@@ -123,7 +123,7 @@ test("a name with any private address is refused, even beside a public one, and 
     dial: (address) => (dialled.push(address), connect({ port: 9, host: "127.0.0.1" })),
   });
   for (const host of Object.keys(answers)) assert.match(await ask(path, `CONNECT ${host}:443 HTTP/1.1\r\n\r\n`), new RegExp(`403 Forbidden[\\s\\S]*${host.replace(/\./g, "\\.")} resolves to an address outside the public internet`));
-  assert.match(await ask(path, "CONNECT codeberg.org:443 HTTP/1.1\r\n\r\n"), /^HTTP\/1\.1 502 Bad Gateway[\s\S]*codeberg\.org could not be resolved/);
+  assert.match(await ask(path, "CONNECT codeberg.org:443 HTTP/1.1\r\n\r\n"), /^HTTP\/1\.1 403 Forbidden[\s\S]*codeberg\.org could not be resolved/);
   assert.deepEqual(dialled, []);
   assert.deepEqual(new Set(proxy.summary().refused.map((r) => r.reason)), new Set(["private_address", "dns_failed"]));
 });
@@ -144,7 +144,7 @@ test("the proxy resolves a name once and connects to the first address it checke
   assert.deepEqual(dialled, [["127.0.0.7", 443]]);
 });
 
-test("only CONNECT to 443 and GET or HEAD to 80 pass, and a GET reaches the origin as one plain request", BOUNDED, async () => {
+test("only CONNECT to 443 and GET or HEAD to 80 pass, every refusal is a 403 with its reason, and a GET reaches the origin as one plain request", BOUNDED, async () => {
   const seen: { method: string | undefined; url: string | undefined; headers: IncomingHttpHeaders }[] = [];
   const origin = createHttp((req, res) => (seen.push({ method: req.method, url: req.url, headers: req.headers }), res.end("origin says hi")));
   const port = ((await listening(origin, 0)).address() as AddressInfo).port;
@@ -152,10 +152,10 @@ test("only CONNECT to 443 and GET or HEAD to 80 pass, and a GET reaches the orig
   const refusals: [string, RegExp][] = [
     ["CONNECT api.example.com:22 HTTP/1.1\r\n\r\n", /403 Forbidden[\s\S]*port 443 with CONNECT and port 80 with GET or HEAD/],
     ["GET http://api.example.com:8080/ HTTP/1.1\r\n\r\n", /403 Forbidden/],
-    ["POST http://api.example.com/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n", /400 Bad Request[\s\S]*one CONNECT, GET or HEAD request/],
-    ["GET https://api.example.com/ HTTP/1.1\r\n\r\n", /400 Bad Request/],
-    ["GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n", /400 Bad Request/],
-    ["\x16\x03\x01 not http\r\n\r\n", /400 Bad Request/],
+    ["POST http://api.example.com/ HTTP/1.1\r\nContent-Length: 0\r\n\r\n", /403 Forbidden[\s\S]*one CONNECT, GET or HEAD request/],
+    ["GET https://api.example.com/ HTTP/1.1\r\n\r\n", /403 Forbidden/],
+    ["GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n", /403 Forbidden/],
+    ["\x16\x03\x01 not http\r\n\r\n", /403 Forbidden/],
   ];
   for (const [text, want] of refusals) assert.match(await ask(path, text), want);
   const got = await ask(path, "GET http://api.example.com/v1/items?page=2 HTTP/1.1\r\nHost: elsewhere.example.net\r\nProxy-Authorization: Basic eDp5\r\nProxy-Connection: keep-alive\r\nAccept: text/plain\r\n\r\n");
