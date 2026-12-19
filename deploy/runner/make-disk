@@ -1,0 +1,88 @@
+#!/bin/bash
+# Makes what the runner boots out of the guest's root filesystem, in the disk stage of deploy/runner/Dockerfile:
+#
+#   make-disk ROOT OUT
+#
+# OUT gets vmlinux (the kernel, unpacked: Apple's Linux boot loader takes no compressed kernel), initrd.img, rootfs.img
+# (ext4, the guest's files with /boot taken out), image.json and SHA256SUMS. Every time in rootfs.img is
+# SOURCE_DATE_EPOCH, and its UUID and directory hash seed are fixed, so the same files give the same bytes.
+set -euo pipefail
+
+root=$1
+out=$2
+: "${SOURCE_DATE_EPOCH:?SOURCE_DATE_EPOCH is the commit time, which build.sh sets.}"
+# Fixed, so two builds of one commit agree; the runner names the root disk /dev/vda, never by UUID.
+UUID=8c3f2a51-6d0e-4b8a-9f43-5e2a7c1d9b60
+HASH_SEED=2b7e1d4c-91a0-4f35-8c6e-0d3b9a5f7e12
+CMDLINE="console=hvc0 root=/dev/vda rw quiet"
+# Room the guest writes in as it runs: the browser's profiles and temporary videos, Python's byte code, the journal.
+FREE_MIB=1536
+
+mkdir -p "$out"
+kernels=("$root"/boot/vmlinuz-*-cloud-arm64)
+[ "${#kernels[@]}" = 1 ] && [ -f "${kernels[0]}" ] || { echo "make-disk: expected one cloud kernel in $root/boot, found: ${kernels[*]}" >&2; exit 1; }
+kernel=${kernels[0]}
+version=${kernel##*/vmlinuz-}
+python3 - "$kernel" "$out/vmlinux" <<'PY'
+import gzip, struct, subprocess, sys
+
+src, dst = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+if data[:2] == b"\x1f\x8b":
+    image = gzip.decompress(data)
+elif data[:2] == b"MZ" and data[4:8] == b"zimg":
+    # An EFI zboot image: its header gives the payload's offset, size and compression.
+    offset, size = struct.unpack_from("<II", data, 8)
+    kind = data[24:56].split(b"\0")[0].decode()
+    payload = data[offset:offset + size]
+    if kind == "gzip":
+        image = gzip.decompress(payload)
+    elif kind == "zstd":
+        image = subprocess.run(["zstd", "-dc"], input=payload, capture_output=True, check=True).stdout
+    else:
+        sys.exit(f"make-disk: {src} is compressed with {kind}, which this script does not unpack.")
+else:
+    image = data
+if image[56:60] != b"ARM\x64":
+    sys.exit(f"make-disk: {src} did not unpack to an arm64 Linux Image.")
+open(dst, "wb").write(image)
+PY
+cp "$root/boot/initrd.img-$version" "$out/initrd.img"
+rm -rf "${root:?}"/boot/* "$root"/vmlinuz* "$root"/initrd.img*
+
+find "$root" -xdev -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+# The files' own sizes, which do not depend on the filesystem they sit on, an eighth more for ext4's own blocks, and
+# the room to run in, in whole 256 MiB.
+files_mib=$(find "$root" -xdev -type f -printf '%s\n' | awk '{ sum += $1 } END { printf "%d", sum / 1048576 }')
+size_mib=$(( (files_mib * 9 / 8 + FREE_MIB + 255) / 256 * 256 ))
+# The root disk is cloned for each workroom and gone at its end: no journal, every inode table written out now.
+LC_ALL=C E2FSPROGS_FAKE_TIME=$SOURCE_DATE_EPOCH mkfs.ext4 -q -F -L sa-root -U "$UUID" -m 0 -O ^has_journal \
+  -E "hash_seed=$HASH_SEED,root_owner=0:0,lazy_itable_init=0,nodiscard" -d "$root" "$out/rootfs.img" "${size_mib}M"
+LC_ALL=C e2fsck -fn "$out/rootfs.img" > /dev/null
+
+python3 - "$out/image.json" "$root/opt/guest/node_modules/playwright-core" <<PY
+import json, sys
+
+playwright = json.load(open(sys.argv[2] + "/package.json"))["version"]
+shell = next(b for b in json.load(open(sys.argv[2] + "/browsers.json"))["browsers"] if b["name"] == "chromium-headless-shell")
+image = {
+    "kernel": "$version",
+    "cmdline": "$CMDLINE",
+    "rootfs": {"bytes": $size_mib * 1048576, "uuid": "$UUID", "device": "/dev/vda"},
+    "work": {"device": "/dev/vdb", "formatted": "at boot"},
+    "vsock": {"stream": 1024, "egress": 1025},
+    "uids": {"job": 20000, "background": 20001, "unpack": 20100, "browser": 20200, "egress": 20300},
+    "sourceDateEpoch": $SOURCE_DATE_EPOCH,
+    "debianSnapshot": "$DEBIAN_SNAPSHOT",
+    "node": "$(node --version)",
+    "playwright": playwright,
+    "chromium": shell["browserVersion"],
+    "bun": "$BUN_RELEASE",
+    "foundry": "$FOUNDRY_RELEASE",
+    "solc": "$SOLC_VERSION",
+}
+open(sys.argv[1], "w").write(json.dumps(image, indent=2, sort_keys=True) + "\n")
+PY
+touch -d "@$SOURCE_DATE_EPOCH" "$out"/*
+(cd "$out" && sha256sum rootfs.img vmlinux initrd.img image.json > SHA256SUMS)
+echo "make-disk: rootfs.img ${size_mib} MiB, kernel $version" >&2

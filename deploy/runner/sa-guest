@@ -1,0 +1,44 @@
+#!/bin/bash
+# A runner workroom's guest, as sa-guest.service starts it at boot, as root. The VM has no network device: vsock port
+# 1024 carries the workroom's stream to the runner on the host (CID 2), and port 1025 the egress, through the runner's
+# allow-list proxy. When the supervisor ends, so does this, and systemd powers the VM off.
+#
+#   sa-guest            format the work disk, start the egress forwarder, and serve the workroom
+#   sa-guest prepare    make /work, /in and /evidence ready on what is there, emptied first: the tests that run the
+#                       image as a container use this alone, before each workroom
+set -euo pipefail
+
+JOB=20000
+BROWSER=20200
+EGRESS=20300
+STREAM_PORT=1024
+EGRESS_PORT=1025
+SUPERVISOR="/usr/local/bin/node --disable-warning=ExperimentalWarning /opt/guest/supervisor.ts serve --vm --browser /opt/guest/browser.mjs"
+
+prepare() {
+  find /work /in /evidence -mindepth 1 -delete
+  # /work is the job's, shared with its background commands through its group, and setgid so their files stay in it.
+  chown "$JOB:$JOB" /work
+  chmod 2770 /work
+  # forge looks for its compilers in $HOME/.svm, and the job's HOME is /work.
+  cp -a /opt/svm /work/.svm
+  chown -R "$JOB:$JOB" /work/.svm
+  chown "$BROWSER:$BROWSER" /evidence
+  chmod 0755 /evidence
+}
+
+if [ "${1:-}" = prepare ]; then
+  prepare
+  exit 0
+fi
+
+modprobe -a vsock vmw_vsock_virtio_transport
+# The work disk is a new sparse file on the host each time: formatted here, and gone with the VM.
+mkfs.ext4 -q -F -m 0 -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/vdb
+mount -o nosuid,nodev,noatime,noinit_itable /dev/vdb /work
+mount -t tmpfs -o size=256m,mode=0755,nosuid,nodev,noexec tmpfs /in
+prepare
+# The egress forwarder: the job's and the browser's proxy on 127.0.0.1:3128, as a uid of its own.
+setpriv --reuid="$EGRESS" --regid="$EGRESS" --clear-groups --no-new-privs -- \
+  socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr "VSOCK-CONNECT:2:$EGRESS_PORT" &
+exec socat "VSOCK-CONNECT:2:$STREAM_PORT" "EXEC:$SUPERVISOR"

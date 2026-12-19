@@ -321,3 +321,35 @@ test("evidence: every screenshot named by session and step, a video per closed s
   assert.ok(!readFileSync(join(g.evidence, "browser.jsonl"), "utf8").includes(PASSWORD));
   await g.room.close();
 });
+
+test("Foundry with no network: the image's solc builds and tests a project, and a flow on anvil in the background prints each transaction", { ...BOUNDED, skip: VM ? false : "Foundry is checked in the image, where its arm64 build and solc are." }, async () => {
+  const g = await guest({ network: false, secrets: { DEPLOYER_KEY: KEY } });
+  const fixture = new URL("./fixtures/runner/foundry/", import.meta.url).pathname;
+  const files = { "foundry.toml": "foundry.toml", "Counter.sol": "src/Counter.sol", "Counter.t.sol": "test/Counter.t.sol", "flow.sh": "flow.sh" };
+  for (const [name, path] of Object.entries(files)) {
+    const bytes = readFileSync(join(fixture, path));
+    await g.room.put(name, bytes.length, createHash("sha256").update(bytes).digest("hex"), [bytes]);
+  }
+  const placed = await run(g.room, Object.entries(files).map(([name, path]) => `install -D -m 0644 /in/${name} foundry/${path}`).join(" && "));
+  assert.equal(placed.exit, 0, placed.err);
+  const built = await run(g.room, "cd foundry && forge build", 180_000);
+  assert.equal(built.exit, 0, built.out + built.err);
+  assert.match(built.out, /Compiler run successful/);
+  const tested = await run(g.room, "cd foundry && forge test", 180_000);
+  assert.equal(tested.exit, 0, tested.out + tested.err);
+  assert.match(tested.out, /2 passed; 0 failed/);
+  const anvil = await g.room.spawn("exec anvil --port 8545");
+  const ready = await run(g.room, "for i in $(seq 100); do cast chain-id --rpc-url http://127.0.0.1:8545 2>/dev/null && exit 0; sleep 0.2; done; exit 1");
+  assert.equal(ready.out.trim(), "31337", ready.err);
+  const flow = await run(g.room, "cd foundry && bash flow.sh", 120_000);
+  assert.equal(flow.exit, 0, flow.out + flow.err);
+  const lines = flow.out.trim().split("\n");
+  assert.deepEqual(lines.map((line) => line.split(" ")[0]), ["deploy", "increment", "increment", "set", "number"]);
+  for (const line of lines.slice(0, 4)) assert.match(line, /^\w+ 0x[0-9a-f]{64}$/);
+  assert.equal(lines[4], "number 42");
+  assert.ok(!flow.out.includes(KEY.slice(2)) && !flow.err.includes(KEY.slice(2)), "the deployer's key never shows");
+  const log = await run(g.room, "grep -c eth_sendRawTransaction .bg/1.log || true");
+  assert.ok(Number(log.out.trim()) >= 4, `anvil logged ${log.out.trim()} transactions`);
+  await g.room.close();
+  assert.ok(await gone(anvil.pid), "anvil ends with the workroom");
+});
