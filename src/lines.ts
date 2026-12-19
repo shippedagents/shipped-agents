@@ -1,6 +1,5 @@
 import { zeroHash, type Hash } from "viem";
 import { hashJson } from "@shippedcalls/sdk";
-import type { Egress } from "./runner/wire.ts";
 
 /**
  * Everything the model did on one task, as a hash chain: its turns, each tool call and each result. The head is
@@ -60,7 +59,19 @@ export type Step =
    * How the run's workroom ended, and whether the first try destroyed it: null when it did not and the tries went on
    * after the work ended, or when a restart lost it and boot removes it.
    */
-  | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number; egress?: Egress };
+  | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number; egress?: EgressRecord };
+
+/**
+ * A runner workroom's network as its test machine reported it when the workroom closed: each host it reached, each it
+ * refused and why, and the bytes in all. The runner's `Egress` (src/runner/wire.ts), as a plain shape, for readers in a
+ * browser.
+ */
+export interface EgressRecord {
+  hosts: { host: string; port: number; connections: number; bytesIn: number; bytesOut: number }[];
+  refused: { host: string; port: number; reason: string; count: number }[];
+  bytesIn: number;
+  bytesOut: number;
+}
 
 /** One file of a runner workroom's evidence. `manifest` is the browser's own list of them. */
 export interface EvidenceFile {

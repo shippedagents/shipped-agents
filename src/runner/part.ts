@@ -1,6 +1,5 @@
 import { sha256 } from "viem";
-import type { EvidenceFile, Line } from "../lines.ts";
-import type { Egress } from "./wire.ts";
+import type { EgressRecord, EvidenceFile, Line } from "../lines.ts";
 import { tarReader, type Hasher } from "./tar.ts";
 import { TRUST } from "./wording.ts";
 
@@ -16,7 +15,7 @@ export interface RunnerPart {
   /** Browser actions the agent took. */
   steps: number;
   /** The network the test machine reported for the workroom when it closed; null when it reported none. */
-  egress: Egress | null;
+  egress: EgressRecord | null;
   /** The evidence archive, its size and sha256 as the desk computed them, and each file in it. Null when none is attached. */
   evidence: { size: number; sha256: string; files: EvidenceFile[] } | null;
   /** Why no evidence is attached, when the workroom had a browser. */
