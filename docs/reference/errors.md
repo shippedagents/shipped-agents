@@ -406,7 +406,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `runner_desk_limit` | The desk's test machine has taken all the hires it takes in a day. … Ask again later. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `runner_unavailable` | The desk's test machine is offline right now, so it takes no hire that needs it. Nothing was quoted or charged. Ask again in a few minutes, or ask without runner. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `runner_unavailable` | The desk's test machine, where its workrooms run, is offline right now. Nothing was quoted or charged. Ask again in a few minutes. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
 | `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
