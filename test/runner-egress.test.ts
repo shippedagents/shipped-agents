@@ -38,6 +38,11 @@ const echo = async () => {
   return (await listening(server, 0)).address() as AddressInfo;
 };
 
+const until = async (done: () => boolean, what: string) => {
+  for (let i = 0; i < 300 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(done(), what);
+};
+
 const loopback: Pick<Policy, "allow"> = { allow: (address) => address.startsWith("127.") };
 
 async function proxyOn(options: Parameters<typeof egressProxy>[0]) {
@@ -186,11 +191,8 @@ test("past the connections allowed at once or in a minute, a connection is refus
   const { proxy, path } = await proxyOn({ network, policy: { ...nowhere, map: new Map([["api.example.com", { address: "127.0.0.1", port: far.port }]]) }, limits: { ...EGRESS_LIMITS, connections: 2, perMinute: 3 }, now: () => now });
   const open = [await tunnel(path, "api.example.com:443"), await tunnel(path, "api.example.com:443")];
   assert.match(await ask(path, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n"), /403 Forbidden[\s\S]*at most 2 at once and 3 a minute/);
-  for (const socket of open) {
-    socket.destroy();
-    await once(socket, "close");
-  }
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  for (const socket of open) socket.destroy();
+  await until(() => proxy.open() === 0, "the proxy let go of both connections");
   (await tunnel(path, "api.example.com:443")).destroy();
   assert.match(await ask(path, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n"), /403 Forbidden/, "the fourth in a minute");
   now += 60_000;

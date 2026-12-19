@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, constants, open, stat } from "node:fs/promises";
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -152,9 +152,13 @@ export function vfkitLauncher(options: VfkitOptions): VmLauncher {
           await file.truncate(bytes);
           await file.close();
         }
-        const child = spawn(options.vfkit, vfkitArgs({ cpus: options.cpus, memoryMiB: options.memoryMiB, dir: job.dir, image: options.image }), { stdio: "ignore" });
+        // vfkit's own messages stay in the job folder, beside the console log, and go with it.
+        const output = openSync(join(job.dir, "vfkit.log"), "w", 0o600);
+        const child = spawn(options.vfkit, vfkitArgs({ cpus: options.cpus, memoryMiB: options.memoryMiB, dir: job.dir, image: options.image }), { stdio: ["ignore", output, output] });
+        closeSync(output);
         const spawned = await Promise.race([once(child, "spawn").then(() => null), once(child, "error").then(([error]) => error as Error)]);
         if (spawned) throw new Error(`vfkit did not start: ${spawned.message}`);
+        child.on("error", () => {});
         const pid = child.pid!;
         const exited = once(child, "exit").then(() => {});
         const started = await options.processStart(pid);

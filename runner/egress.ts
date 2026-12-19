@@ -48,6 +48,8 @@ export interface Proxy {
   /** Counts a refusal made outside the proxy: a site whose proof failed. */
   refuse(host: string, port: number, reason: Reason): void;
   summary(): Egress;
+  /** Connections the guest has open through the proxy now. */
+  open(): number;
   /** Cuts every connection; later ones are dropped. */
   close(): void;
 }
@@ -163,10 +165,13 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
     const mapped = policy.map.get(host);
     if (mapped) return mapped;
     let answers: { address: string }[];
+    let timer: NodeJS.Timeout | undefined;
     try {
-      answers = await Promise.race([policy.resolve(host), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), limits.resolveMs).unref())]);
+      answers = await Promise.race([policy.resolve(host), new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timeout")), limits.resolveMs)))]);
     } catch {
       return "dns_failed";
+    } finally {
+      clearTimeout(timer);
     }
     if (!answers.length) return "dns_failed";
     // A host with any private address is not a public host, though only the first address is used.
@@ -251,6 +256,7 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
       void serve(socket).catch(() => socket.destroy());
     },
     refuse,
+    open: () => live.size,
     summary: () => ({ hosts: [...hosts.values()].map((h) => ({ ...h })), refused: [...refused.values()].map((r) => ({ ...r })), bytesIn, bytesOut }),
     close() {
       closed = true;

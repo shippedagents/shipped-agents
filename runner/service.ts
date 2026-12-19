@@ -22,6 +22,8 @@ const NO_IMAGE = "0".repeat(64);
 const ENDED_KEPT = 1_000;
 /** After a work answer whose opens were all left, the wait before asking again. */
 const LEFT_PAUSE_MS = 5_000;
+/** After one that offered only workrooms already running, which the desk offers until they report opened. */
+const HELD_PAUSE_MS = 1_000;
 /** How long `stop --now` waits for live workrooms to report their end before the runner exits anyway. */
 const STOP_WAIT_MS = 20_000;
 
@@ -61,7 +63,9 @@ export function runnerService(deps: ServiceDeps) {
   const controller = new AbortController();
   const signal = controller.signal;
   let deskImage: string | null = null;
+  /** The STOP file was there at the last look. */
   let draining = false;
+  let stopping = false;
   let finished = false;
   let exit!: (code: number) => void;
   const exited = new Promise<number>((resolve) => (exit = resolve));
@@ -124,15 +128,19 @@ export function runnerService(deps: ServiceDeps) {
     }
   }
 
-  /** Starts the workroom when the runner takes work and has a free slot; otherwise leaves it, and the desk's open waits. */
-  async function take(open: Open): Promise<boolean> {
-    if (rooms.has(open.instance) || ended.has(open.instance)) return true;
+  /**
+   * Starts the workroom when the runner takes work and has a free slot; otherwise leaves it, and the desk's open waits.
+   * An open for a workroom already running is `held`; one that already ended counts as left.
+   */
+  async function take(open: Open): Promise<"taken" | "held" | "left"> {
+    if (rooms.has(open.instance)) return "held";
+    if (ended.has(open.instance)) return "left";
     const full = () => (rooms.size >= config.slots ? "Every slot is in use." : null);
-    const stopping = () => (draining || signal.aborted ? "The runner is stopping." : null);
-    const why = stopping() ?? full() ?? (await holdBack()) ?? stopping() ?? full();
+    const leaving = () => (stopping || signal.aborted ? "The runner is stopping." : null);
+    const why = leaving() ?? full() ?? (await holdBack()) ?? leaving() ?? full();
     if (why) {
       log("info", "open_left", { instance: open.instance, why });
-      return false;
+      return "left";
     }
     const room = startRoom(open, { desk, launcher: deps.launcher, seal: deps.seal, policy: deps.policy, image: config.image!, jobs: home.jobs, clock: deps.clock, log, track, ...(deps.times ? { times: deps.times } : {}), ...(deps.egressLimits ? { egressLimits: deps.egressLimits } : {}) });
     rooms.set(open.instance, room);
@@ -143,7 +151,7 @@ export function runnerService(deps: ServiceDeps) {
       if (ended.size > ENDED_KEPT) ended.delete(ended.values().next().value!);
       checkDrain();
     });
-    return true;
+    return "taken";
   }
 
   async function workLoop() {
@@ -160,9 +168,11 @@ export function runnerService(deps: ServiceDeps) {
         continue;
       }
       for (const instance of work.destroys) rooms.get(instance)?.stop("destroyed", "The desk asked for the workroom to be destroyed.");
-      let left = 0;
-      for (const open of work.opens) if (!(await take(open))) left++;
-      if (left) await pause(LEFT_PAUSE_MS, signal);
+      const outcomes = new Set<string>();
+      for (const open of work.opens) outcomes.add(await take(open));
+      // An open the desk still offers comes straight back: ask again after a while, not at once.
+      if (outcomes.has("left") && !outcomes.has("taken")) await pause(LEFT_PAUSE_MS, signal);
+      else if (outcomes.has("held") && !outcomes.has("taken")) await pause(HELD_PAUSE_MS, signal);
     }
   }
 
@@ -176,11 +186,13 @@ export function runnerService(deps: ServiceDeps) {
     exit(code);
   }
 
+  /** With the STOP file in place, ends the service once no workroom is live; taking it away before then lifts the drain. */
   function checkDrain() {
-    if (finished || !existsSync(home.stop)) return;
-    if (!draining) log("info", "draining", { rooms: rooms.size });
-    draining = true;
-    if (rooms.size === 0) finish(0);
+    if (finished) return;
+    const stop = existsSync(home.stop);
+    if (stop !== draining) log("info", stop ? "draining" : "drain_lifted", { rooms: rooms.size });
+    draining = stop;
+    if (draining && rooms.size === 0) finish(0);
   }
 
   return {
@@ -197,7 +209,7 @@ export function runnerService(deps: ServiceDeps) {
     },
     /** Destroys every live workroom, reports each as `failed` with `detail`, and ends the service. */
     async stopNow(detail: string) {
-      draining = true;
+      stopping = true;
       for (const room of rooms.values()) room.stop("failed", detail);
       const settled = new AbortController();
       await Promise.race([Promise.all([...rooms.values()].map((room) => room.done)), pause(STOP_WAIT_MS, settled.signal)]);
