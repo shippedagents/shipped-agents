@@ -54,7 +54,7 @@ const mint = async (to: Address, units: bigint) => {
 const balance = (address: Address) => w.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
 const readers = (count = 2): PublicClient[] => Array.from({ length: count }, () => createPublicClient({ chain: chains.chain, transport: http(w.url) }) as PublicClient);
 
-type Options = { readers?: PublicClient[]; settings?: PoolSettings; chains?: Chains; route?: Route; boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean } };
+type Options = { readers?: PublicClient[]; settings?: PoolSettings; chains?: Chains; route?: Route; boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean }; pinned?: { holds(agentId: string): string | null } };
 const open = (options: Options = {}) => bondPool({ ...poolDeps(), ...options, witness: witness(options.readers ?? readers(), { chainId: 31337, token: USDG }) });
 
 const fresh = () => privateKeyToAccount(generatePrivateKey());
@@ -362,6 +362,19 @@ test("an idle pool agent's surplus comes back to the pool, through the agent's o
   assert.equal(await balance(account.address), U(3));
   const back = books("7").payments((e) => e.scope === "pool");
   assert.deepEqual(back.map((e) => [e.kind, e.status, e.amount, e.to]), [["return", "settled", String(U(3)), account.address]]);
+});
+
+test("a wallet pinned to buy and hold a token keeps its USDG, and gives its surplus back once the holding is done", async () => {
+  let held: string | null = "Agent 7 holds a pinned token until 2027-01-31T00:00:00Z.";
+  pool = open({ pinned: { holds: () => held } });
+  await mint(agentAccount.address, U(3));
+  await pool.pass();
+  assert.equal(await balance(agentAccount.address), U(3), "its wallet stays as it is");
+  held = null;
+  offset += 301;
+  await pool.pass();
+  assert.equal(await balance(agentAccount.address), 0n);
+  assert.equal(await balance(account.address), U(3));
 });
 
 test("an agent keeps what its automatic board work needs, and keeps all of it while a board job is open", async () => {
@@ -710,6 +723,30 @@ test("the operator is told when the pool has gone 30 minutes without buying the 
   await refusing.refresh();
   assert.equal(refusing.room(0n, { client: paidClient() }), null);
   assert.equal(refusing.alerts().find((a) => a.key === "bond_pool:buy"), undefined);
+});
+
+test("hires refused for gas stop counting toward the alert as soon as a swap buys gas", async () => {
+  await mint(account.address, U(50));
+  const spender = fresh().address;
+  const call = (functionName: "approve" | "transfer", args: readonly unknown[]) => ({ to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName, args } as never) });
+  // A route whose swap lands: its last call moves the pool's USDG, as a swap does.
+  const route: Route = {
+    price: async () => ({ usdgPerEth: U(1_500), updatedAt: now() }),
+    plan: async (_from, amount) => ({ router: spender, quoted: 1n, minOut: 1n, calls: [call("approve", [spender, amount]), call("transfer", [spender, amount])] }),
+    allowance: async () => 0n,
+    revoke: call("approve", [spender, 0n]),
+  };
+  const buying = open({ route });
+  const fee = (await w.reads.estimateFeesPerGas()).maxFeePerGas;
+  // Enough for a swap's own gas, short of a hire's.
+  await test_.setBalance({ address: account.address, value: 1_000_000n * fee });
+  await buying.refresh();
+  assert.equal(buying.room(0n, { client: paidClient() })?.code, "gas");
+  await buying.pass();
+  assert.deepEqual(journal.payments((e) => e.kind === "swap").map((e) => e.status), ["settled"], "the swap landed");
+  offset += 1_801;
+  const alert = buying.alerts().find((a) => a.key === "bond_pool:buy");
+  assert.doesNotMatch(alert?.detail ?? "", /refused hires/, "no hire check came in between, and the refusal is not held against the pool");
 });
 
 test("a sweep that cannot read the safe block raises an alert, and clears once it goes out", async () => {

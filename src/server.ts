@@ -279,6 +279,7 @@ export async function boot(config: Config, options: BootOptions) {
     needs: () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: [], bonded: true, boardWork }),
     desk: deskAccount.address,
     boardWork,
+    pinned,
     hireGas: () => desk.hireGas(),
     gas,
     route: config.chainId === ROBINHOOD_CHAIN ? robinhoodRoute(witnessed) : null,
