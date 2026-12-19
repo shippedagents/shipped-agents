@@ -353,18 +353,22 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
 test("hire job and hire run send --notify-email with the quote, and a seat takes none", async () => {
   const key = generatePrivateKey();
   const bodies: Record<string, unknown>[] = [];
+  const answers: string[] = [];
+  // An address of its own: the file's other tests share the default one, and a request past its limit is answered 429,
+  // which the CLI waits out and sends again.
+  const desk = h.fetcher("198.51.100.26");
   const fetch = (async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
     const request = new Request(input, init);
-    const body = request.method === "POST" && new URL(request.url).pathname === "/v1/quotes" ? ((await request.clone().json()) as Record<string, unknown>) : null;
-    const response = await h.fetcher()(request);
-    // A request the desk's rate limit turned away is sent again as it was: only the ones the desk read count.
-    if (body && response.status !== 429) bodies.push(body);
-    return response;
+    const quoting = request.method === "POST" && new URL(request.url).pathname === "/v1/quotes";
+    if (quoting) bodies.push((await request.clone().json()) as Record<string, unknown>);
+    const answer = await desk(request);
+    if (quoting) answers.push(`${answer.status} ${answer.headers.get("retry-after") ?? "-"} ${(await answer.clone().text()).slice(0, 160)}`);
+    return answer;
   }) as typeof globalThis.fetch;
   const t = terminal(key, { fetch });
   // This desk sends no updates, so it refuses the quote; what matters is what the CLI asked for.
   assert.equal(await t.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--yes", "--max", "2", "--notify-email", "ana@example.com"]), EXIT.refused, t.text());
-  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]]);
+  assert.deepEqual(bodies.map((b) => [b.product, b.notifyEmail]), [["run", "ana@example.com"]], `the desk answered: ${JSON.stringify(answers)}`);
   assert.match(t.text(), /This desk sends no email updates\./);
   const seat = terminal(key, { fetch });
   assert.equal(await seat.run(["hire", "seat", "--brief", "Answer our partner inbox and keep notes on every thread.", "--yes", "--max", "5", "--notify-email", "ana@example.com"]), EXIT.usage);
