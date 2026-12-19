@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { bytesToHex, keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { verifyBoard } from "../ops/verify-board.ts";
+import { zeniJob, zeniTerms } from "../src/board/contract.ts";
 import { board, codeHash } from "../src/board/chain.ts";
 import { CHAIN_ID, IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { evidenceHashOf, parseQuote, type EvidenceDocument } from "../src/evidence.ts";
@@ -138,4 +139,32 @@ test("approved hardware pins allow the expected encrypted inputs and reject a di
   assert.equal(result.encryptedInputs, true);
   assert.deepEqual(result.unresolved, []);
   await assert.rejects(verifyBoard(raw, { ...inputs, pins: { ...pins, appIds: [poster] } }, { read, verify }));
+});
+
+test("the ZENI statement binds the approved base-unit amounts, token, Reader and poster", async () => {
+  const { agentId, wallet, poster, token, paramsHash, deadline, created, reward, bond, id } = zeniJob;
+  const binding = bindingOf(CHAIN_ID, IDENTITY_REGISTRY, BigInt(agentId), wallet);
+  const evidence = tdxEvidence({ chainId: CHAIN_ID, identityRegistry: IDENTITY_REGISTRY, agentId: BigInt(agentId), agentWallet: wallet, binding });
+  const evidenceHash = evidenceHashOf(evidence);
+  const s = {
+    ...zeniTerms, chainId: CHAIN_ID, board, job: id, poster, houseFunded: false, agentId, wallet, measurement, evidenceHash, paramsHash,
+    deadline, sourceHash: digest(source), reportHash: digest(text), model: "example", costNanos: 100,
+  };
+  const make = (change = {}) => {
+    const statement = { ...s, ...change };
+    const reviewHash = digest(JSON.stringify(statement));
+    return JSON.stringify({ text, statement, reviewHash, proof: tdxAttest(reviewHash) });
+  };
+  const job = (asset: Address = token, locked = bond) => ({
+    ...state, owner: wallet, registered: wallet, binding, runtime: ["tdx", measurement, evidenceHash, binding, 101n],
+    row: [poster, wallet, reward, locked, BigInt(created), BigInt(deadline), BigInt(created + 10), 255, 2, paramsHash, s.reportHash, asset],
+  } as const);
+  const check = (change = {}, at = job()) => verifyBoard(make(change), { ...inputs, evidence }, { read: async () => at, verify });
+  assert.equal((await check()).status, "delivered");
+  for (const change of [
+    { rewardUnits: Number(reward) }, { bondUnits: "20" }, { totalUnits: "420" }, { feeUnits: "0" }, { decimals: 6 },
+    { job: id + 1 }, { agentId: agentId + 1 }, { token: USDG }, { poster: wallet }, { bondMicro: 20 },
+  ]) await assert.rejects(check(change), /Invalid board receipt/);
+  await assert.rejects(check({}, job(USDG)), /job differs/);
+  await assert.rejects(check({}, job(token, 20_000_000n)), /locked bond/);
 });

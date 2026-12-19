@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
+import { zeniJob } from "./board/contract.ts";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, chainRegistry, specOf, USDC_BASE } from "./chains.ts";
 import { NATIVE, type AssetRule } from "./policy.ts";
@@ -808,13 +809,14 @@ function sealedOf(env: NodeJS.ProcessEnv, dev: boolean): { values: Partial<Recor
 }
 
 /**
- * A pinned token is one no agent pays in and the desk never moves: not USDG, nothing the caps list and no token the
+ * A pinned token is one no agent pays in and the desk never moves: no board asset, nothing the caps list and no token the
  * chain registry names. The caps name no ETH on the desk's chain either, so the ETH a pinned buy waits on cannot be paid
  * away by an agent before the buy.
  */
 function checkHoldings(config: Config, env: NodeJS.ProcessEnv) {
   if (!config.pinnedHoldings.length) return;
   const listed = specOf(chainRegistry(env), config.chainId)?.assets.map((a) => a.address) ?? [];
+  if (config.chainId === CHAIN_ID) listed.push(zeniJob.token);
   for (const pin of config.pinnedHoldings) {
     const at = `SA_PINNED_HOLDINGS, agent ${pin.agentId}`;
     if (pin.chainId !== config.chainId) throw new Error(`${at}: chainId is ${pin.chainId}, and the desk runs on ${config.chainId}. A holding is bought on the desk's own chain.`);

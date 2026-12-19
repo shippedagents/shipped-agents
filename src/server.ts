@@ -1,5 +1,6 @@
 import { openBoardAuto, type BoardAuto } from "./board/auto.ts";
 import { dedicatedBoard } from "./board/chain.ts";
+import { openOtc } from "./board/otc.ts";
 import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -505,7 +506,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
+    ops: { board, otc: board && !boardAuto ? openOtc({ config, enclave, pool, store, books, pause }, chains) : undefined, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

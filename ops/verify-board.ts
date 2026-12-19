@@ -3,6 +3,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 import { RPC_URLS } from "@shippedcalls/sdk";
 import { createPublicClient, fallback, getAddress, hexToBytes, http, isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
+import { zeniJob, zeniTerms } from "../src/board/contract.ts";
 import { abi, board, codeHash } from "../src/board/chain.ts";
 import { CHAIN_ID, IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { checkEvidence, decodeAttestation, parseQuote, reportDataOf, verifyQuote } from "../src/evidence.ts";
@@ -16,16 +17,29 @@ const releasePins = z.strictObject({
   appIds: z.array(address).nonempty(), kmsIds: z.array(hex).nonempty(), osImages: z.array(hash).nonempty(),
   boot: z.array(z.strictObject({ mrtd: hex, rtmr0: hex, rtmr1: hex, rtmr2: hex })).nonempty(),
 });
+const common = {
+  chainId: z.literal(CHAIN_ID), board: address,
+  job: positive, poster: address, houseFunded: z.boolean(), agentId: positive, wallet: address, measurement: hash, evidenceHash: hash,
+  paramsHash: hash, deadline: positive, sourceHash: hash, reportHash: hash, model: z.string().min(1).max(256), costNanos: positive,
+};
 const receipt = z.strictObject({
   text: z.string().refine(v => v.isWellFormed() && v.trim().length > 0),
   proof: z.strictObject({ type: z.literal("tdx"), quote: hex, attestation: hex }),
   reviewHash: hash,
-  statement: z.strictObject({
-    format: z.literal("shipped-agents/board/v1"), chainId: z.literal(CHAIN_ID), board: address,
-    job: positive, poster: address, houseFunded: z.boolean(), agentId: positive, wallet: address, measurement: hash, evidenceHash: hash,
-    paramsHash: hash, deadline: positive, rewardMicro: positive, bondMicro: positive, feeMicro: positive, totalMicro: positive,
-    sourceHash: hash, reportHash: hash, model: z.string().min(1).max(256), costNanos: positive,
-  }),
+  statement: z.discriminatedUnion("format", [
+    z.strictObject({
+      ...common, format: z.literal("shipped-agents/board/v1"),
+      rewardMicro: positive, bondMicro: positive, feeMicro: positive, totalMicro: positive,
+    }),
+    z.strictObject({
+      ...common, format: z.literal(zeniTerms.format),
+      token: z.literal(zeniJob.token), decimals: z.literal(zeniJob.decimals),
+      job: z.literal(zeniJob.id), agentId: z.literal(zeniJob.agentId), wallet: z.literal(zeniJob.wallet), poster: z.literal(zeniJob.poster),
+      paramsHash: z.literal(zeniJob.paramsHash), deadline: z.literal(zeniJob.deadline),
+      rewardUnits: z.literal(zeniTerms.rewardUnits), bondUnits: z.literal(zeniTerms.bondUnits),
+      feeUnits: z.literal(zeniTerms.feeUnits), totalUnits: z.literal(zeniTerms.totalUnits),
+    }),
+  ]),
 });
 const digest = (text: string) => keccak256(stringToBytes(text));
 
@@ -86,8 +100,11 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
   requireCheck(digest(text) === s.reportHash, "Report text mismatch.");
   requireCheck(inputs.source === undefined || digest(inputs.source) === s.sourceHash, "Source mismatch.");
   requireCheck(s.measurement === pin.data && s.board === board, "Wrong release or board.");
-  requireCheck(s.poster !== s.wallet && s.bondMicro === s.feeMicro && s.rewardMicro === 20 * s.bondMicro &&
-    s.totalMicro === s.rewardMicro + s.feeMicro, "Inconsistent pilot terms.");
+  if (s.format === "shipped-agents/board/v1") {
+    requireCheck(s.job !== zeniJob.id && s.poster !== s.wallet && s.bondMicro === s.feeMicro && s.rewardMicro === 20 * s.bondMicro &&
+      s.totalMicro === s.rewardMicro + s.feeMicro, "Inconsistent pilot terms.");
+  }
+  const terms = s.format === zeniTerms.format ? zeniJob : { token: USDG, reward: BigInt(s.rewardMicro), bond: BigInt(s.bondMicro) };
 
   const agentId = BigInt(s.agentId);
   const binding = bindingOf(CHAIN_ID, IDENTITY_REGISTRY, agentId, s.wallet);
@@ -115,8 +132,8 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
   requireCheck(type === "tdx" && measurement === pin.data && evidenceHash === s.evidenceHash && recordedBinding === binding && setAt > 0n,
     "The runtime evidence differs from the registry.");
   const [poster, worker, reward, locked, , deadline, , kind, status, params, delivered, token] = chain.row;
-  requireCheck(isAddressEqual(poster, s.poster) && isAddressEqual(token, USDG) &&
-    kind === 255 && reward === BigInt(s.rewardMicro) && deadline === BigInt(s.deadline) && params === s.paramsHash,
+  requireCheck(isAddressEqual(poster, s.poster) && isAddressEqual(token, terms.token) &&
+    kind === 255 && reward === terms.reward && deadline === BigInt(s.deadline) && params === s.paramsHash,
     "The job differs from the statement.");
   if (inputs.draft) {
     requireCheck(chain.canAccept && chain.houseFunded === s.houseFunded && status === 0 && worker === zeroAddress && locked === 0n && delivered === zeroHash,
@@ -124,7 +141,7 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
   } else {
     requireCheck(isAddressEqual(worker, s.wallet) && delivered === s.reportHash && (status === 2 || status === 3),
       "No matching delivery or payment on the board.");
-    requireCheck(status !== 2 || locked === BigInt(s.bondMicro), "The locked bond differs.");
+    requireCheck(status !== 2 || locked === terms.bond, "The locked bond differs.");
   }
 
   const verdicts = await Promise.all([verify(doc.quote), verify(proof.quote)]);

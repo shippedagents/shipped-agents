@@ -2986,6 +2986,56 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/otc`
+
+Check a paid board reward, preview a sealed sale or revoke the remaining allowance. Sending requires an explicit instruction on the paused manual desk.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+With `action` "status":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "status" | yes |  |
+
+With `action` "revoke":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "revoke" | yes |  |
+| `send` | true | no |  |
+
+With `action` "offer":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "offer" | yes |  |
+| `wantId` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `buyer` | address | yes |  |
+| `send` | true | no |  |
+| `price` | string | yes | Matches `^(0\|[1-9]\d{0,11})(\.\d{1,6})?$`. |
+
+Answers:
+
+- `200` Seller status, preview or result.
+- `400` Invalid seller request.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No manual seller is enabled.
+- `409` Check settlement, buyer, price or allowance.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/ops/board`
 
 On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately. The claim and appeal actions sign from the agent's own wallet: the payout claim after the poster's 72-hour silence, and the appeal of a rejection within 48 hours. They work for jobs taken by hand or by SA_BOARD_AUTO, and each is sent once; asked again, it reports the transaction already sent.

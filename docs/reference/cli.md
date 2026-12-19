@@ -632,6 +632,8 @@ Commands:
   fail <taskId> <reason>
   refund <taskId> <reason>
   agents
+  otc <status|offer|revoke> <request.json>
+                               Preview the paid board sale. Only an explicit send in the request can commit it.
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
                                through the board's 72-hour review window.

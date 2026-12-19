@@ -1,4 +1,5 @@
 import { isAddress, keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
+import { board as tokyoBoard, zeniJob } from "./contract.ts";
 import { DeskError } from "../errors.ts";
 import { CHAIN_ID, USDG } from "../chain.ts";
 
@@ -124,12 +125,12 @@ async function readJson(response: Response, url: string, limit: number): Promise
 
 /** The board as one agent's worker uses it: one job's listing, and the agent's sign-in. */
 export function createGateway(options: GatewayOptions) {
-  const { job, login } = boardGateway(options);
+  const { job, login } = boardGateway(options, true);
   return { job, login };
 }
 
 /** The board's whole API as the desk uses it, its list of open jobs included. */
-export function boardGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions) {
+export function boardGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions, manual = false) {
   const url = URL.parse(origin);
   if (!url || url.protocol !== "https:" || url.port || origin !== url.origin ||
       typeof site !== "string" || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
@@ -169,7 +170,12 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
   function parse(id: number, item: Row, { accepted = false, lapsed = false } = {}): BoardJob {
     const status = accepted ? "accepted" : "open";
     if (item.kind !== "report" || item.available !== true || item.status !== status) throw new ListingProblem("listing", "No matching USDG report job");
-    if (item.token !== "USDG" || !same(item.tokenAddress, USDG)) throw new ListingProblem("token", "The board job pays in a token other than USDG.");
+    // Tokyo omits tokenAddress for ZENI in the public feed. The worker checks the contract address on chain.
+    const zeni = manual && !lapsed && id === zeniJob.id && board === tokyoBoard && origin === zeniJob.origin;
+    if (zeni ? item.token !== "ZENI" || ("tokenAddress" in item && !same(item.tokenAddress, zeniJob.token))
+      : item.token !== "USDG" || !same(item.tokenAddress, USDG)) {
+      throw new ListingProblem("token", zeni ? "Expected the approved ZENI report." : "The board job pays in a token other than USDG.");
+    }
     if (typeof item.reward !== "string" || !/^[1-9][0-9]{0,77}$/.test(item.reward) || BigInt(item.reward) >= 1n << 256n) {
       throw new ListingProblem("listing", "No matching USDG report job");
     }
@@ -188,6 +194,10 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
       if (!Number.isFinite(end) || new Date(end).toISOString() !== iso) throw new Error("Invalid board job reservation");
       if (accepted || end > now() * 1000) reservation = { reservedFor: hold.name.untrustedText, reservedUntil: end / 1000 };
       else if (!lapsed) throw new Error("Invalid or expired board job reservation");
+    }
+    if (zeni && (paramsHash !== zeniJob.paramsHash || deadline !== zeniJob.deadline || BigInt(item.reward) !== zeniJob.reward ||
+      reservation.reservedFor !== zeniJob.name || reservation.reservedUntil !== zeniJob.reservedUntil)) {
+      throw new ListingProblem("listing", "The ZENI listing or reservation differs from the approved report.");
     }
     return { id, status, ...reservation, reward: BigInt(item.reward), deadline, params, paramsHash };
   }

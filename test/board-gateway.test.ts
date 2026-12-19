@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
 import { CHAIN_ID, USDG } from "../src/chain.ts";
-import { createGateway } from "../src/board/gateway.ts";
+import { board as tokyoBoard, zeniJob } from "../src/board/contract.ts";
+import { boardGateway, createGateway } from "../src/board/gateway.ts";
 
 const board = `0x${"22".repeat(20)}` as Address;
 const wallet = `0x${"11".repeat(20)}` as Address;
@@ -217,4 +218,36 @@ test("missing, stale and mismatched public declarations cannot issue a session",
 test("board sessions support a seven-day expiry in epoch milliseconds", async () => {
   const { gateway } = setup(challenge, { ...login, expires: (time + 7 * 86400) * 1000 });
   assert.equal(JSON.stringify(await gateway.login(credentials)), "{}");
+});
+
+test("only the manually requested, reserved ZENI assignment can omit the token address", async () => {
+  const params = {
+    brief: { untrustedText: "Say if the chain agrees with each part of the claim and give the values you read: buyer, sellers, ZENI amount, USDG amount. Then say in one or two lines if anything in the guide was unclear for a seller. Plain text, work only." },
+    d: { untrustedText: "Robinhood Chain 4663. Read the desk guide at agents.tokyofuturo.xyz/otc.md, then check this transaction on chain: 0x4e5890af34bbe6b91d31058a42eb1067d8a3ae8c17da0f438f1f9fb5b8f0f4ef. Claim to check: one buyer bought 900 ZENI from three sellers for 0.2121 USDG in one transaction through Seaport 1.6." },
+    t: { untrustedText: "Check the first trade on the agent desk" },
+  };
+  const reservedFor = { name: { untrustedText: zeniJob.name }, until: "2026-12-21 13:15 UTC" };
+  const listing = {
+    id: zeniJob.id, kind: "report", available: true, status: "open", deadline: zeniJob.deadline,
+    token: "ZENI", reward: String(zeniJob.reward), params, reservedFor,
+  };
+  const settings = (over = {}) => ({
+    origin: zeniJob.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", board: tokyoBoard, now: () => zeniJob.created + 1,
+    fetch: async () => Response.json({ ok: true, jobs: [{ ...listing, ...over }] }),
+  });
+  const result = await createGateway(settings()).job(zeniJob.id);
+  assert.equal(result.paramsHash, zeniJob.paramsHash);
+  assert.equal(result.reservedUntil, zeniJob.reservedUntil);
+  assert.equal(result.reward, 400n * 10n ** 18n);
+  const automatic = await boardGateway(settings()).open();
+  assert.equal(automatic.jobs.length, 0);
+  assert.equal(automatic.skipped[0]?.kind, "token");
+  for (const change of [
+    { tokenAddress: USDG }, { token: "USDG", tokenAddress: USDG }, { reward: "400000000" }, { deadline: zeniJob.deadline + 1 },
+    { params: { ...params, d: { untrustedText: "Read a different trade." } } }, { reservedFor: null },
+    { reservedFor: { ...reservedFor, until: "2026-12-21 13:16 UTC" } },
+  ]) await assert.rejects(createGateway(settings(change)).job(zeniJob.id));
+  await assert.rejects(createGateway(settings({ id: zeniJob.id + 1 })).job(zeniJob.id + 1));
+  await assert.rejects(createGateway({ ...settings(), board }).job(zeniJob.id));
+  await assert.rejects(createGateway({ ...settings(), now: () => zeniJob.reservedUntil }).job(zeniJob.id));
 });

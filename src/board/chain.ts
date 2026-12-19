@@ -6,7 +6,7 @@ import { bindingOf, identityAbi } from "../registry.ts";
 import { poolGas, type poolFloor } from "../funding.ts";
 import { gasFee, MIN_GAS, type Agent, type AgentPool } from "../agents.ts";
 import { evidenceHashOf } from "../evidence.ts";
-import { abi, board, codeHash, requireBoard } from "./contract.ts";
+import { abi, board, codeHash, requireBoard, zeniJob } from "./contract.ts";
 import { boardFleet } from "./fleet.ts";
 import { createGateway } from "./gateway.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
@@ -65,16 +65,16 @@ export function dedicatedBoard(env: NodeJS.ProcessEnv) {
 
 export type Operation = "approve" | "accept" | "deliver" | "revoke" | "claim" | "appeal";
 export type Call =
-  | { operation: "approve" | "revoke" }
+  | { operation: "approve" | "revoke"; job?: number }
   | { operation: "accept"; job: number; ticket: { deadline: bigint; signature: Hex } }
   | { operation: "deliver"; job: number; reportHash: Hash }
   | { operation: "claim" | "appeal"; job: number };
 
-function transaction(call: Call, bond: bigint) {
+function transaction(call: Call, bond: bigint, token: Address) {
   switch (call.operation) {
     case "approve":
     case "revoke":
-      return { to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, call.operation === "approve" ? bond : 0n] }) };
+      return { to: token, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, call.operation === "approve" ? bond : 0n] }) };
     case "accept":
       return { to: board, data: encodeFunctionData({ abi, functionName: "accept", args: [BigInt(call.job), call.ticket.deadline, call.ticket.signature] }) };
     case "deliver":
@@ -124,9 +124,10 @@ export type BoardFloor = Floor | (() => Floor);
  * The writes and balance reads of one worker wallet on the board. `bond` is the job's exact bond: the approval never
  * allows more, so an acceptance sent twice cannot lock a second bond.
  */
-export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) {
+export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor, asset: "USDG" | "ZENI" = "USDG") {
   const { reads } = chains;
-  const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
+  const token = asset === "ZENI" ? zeniJob.token : USDG;
+  const allowance = () => reads.readContract({ address: token, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
 
   async function reverted(hash: Hash) {
     const receipt = await reads.getTransactionReceipt({ hash });
@@ -146,16 +147,25 @@ export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) 
   }
 
   async function funded(bond: bigint, gasWei: bigint) {
-    const [balance, gas, approved, fee] = await Promise.all([
+    const [balance, gas, approved, fee, zeni] = await Promise.all([
       reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
       reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
+      asset === "ZENI" && Promise.all([
+        reads.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
+        reads.readContract({ address: token, abi: erc20Abi, functionName: "decimals" }),
+        reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] }),
+      ]),
     ]);
     const { bondFloor, bonds, pooled = false } = typeof floor === "function" ? floor() : floor;
     // At least one job's gas stays for desk work, so the agent can still open the next hire it is quoted. With the bond
     // pool on (`pooled`), the pool sends each job its gas as the job needs it, and the agent keeps only its floor.
     const jobs = pooled ? 0n : poolGas(bonds > 1n ? bonds : 1n, fee);
     const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
-    requireBoard(fee > 0n && balance >= bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
+    if (zeni) {
+      requireBoard(zeni[1] === zeniJob.decimals && zeni[0] >= bond && bond === zeniJob.bond, "Check the ZENI bond and decimals.");
+      requireBoard(zeni[2] === 0n, "The board already has a USDG allowance.");
+    }
+    requireBoard(fee > 0n && balance >= bondFloor + (zeni ? 0n : bond) && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
   }
 
@@ -181,7 +191,11 @@ export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) 
   }
 
   async function send(agent: Agent, call: Call, bond: bigint, reserve: (wei: bigint) => void, record: (tx: Hash, nonce: number) => void) {
-    const tx = transaction(call, bond);
+    if (asset === "ZENI") {
+      requireBoard(chains.chain.id === CHAIN_ID && call.job === zeniJob.id && bond === zeniJob.bond && agent.id === BigInt(zeniJob.agentId)
+        && isAddressEqual(wallet, zeniJob.wallet) && isAddressEqual(agent.account.address, wallet), "Wrong ZENI assignment.");
+    }
+    const tx = transaction(call, bond, token);
     const [estimate, price] = await Promise.all([reads.estimateGas({ ...tx, account: wallet }), reads.getGasPrice()]);
     const gas = sendGas(estimate);
     const gasPrice = sendGas(price);
@@ -201,14 +215,38 @@ export function boardWallet(chains: Chains, wallet: Address, floor: BoardFloor) 
 
 export type BoardWallet = ReturnType<typeof boardWallet>;
 
+export function zeniReader(s: BoardSettings) {
+  return s.agentId === zeniJob.agentId && s.wallet === zeniJob.wallet && s.name === zeniJob.name
+    && s.poster === zeniJob.poster && s.board === board && s.origin === zeniJob.origin && s.site === "tokyofuturo.xyz" && s.title === "Tokyo Futuro";
+}
+
 export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: BoardFloor) {
   const { reads } = chains;
   const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
   const bond = BigInt(s.rewardMicro / 20);
   const worker = boardWallet(chains, s.wallet, floor);
+  const zeni = zeniReader(s) ? boardWallet(chains, s.wallet, floor, "ZENI") : null;
+  function account(jobId?: number) {
+    if (jobId !== zeniJob.id) return { wallet: worker, bond };
+    requireBoard(zeni && chains.chain.id === CHAIN_ID, "The ZENI report is reserved for its approved Reader.");
+    return { wallet: zeni, bond: zeniJob.bond };
+  }
   let readers: Witness | undefined;
+  const agreed = (jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId);
 
   async function job(jobId: number) {
+    if (jobId === zeniJob.id) {
+      account(jobId);
+      const at = await agreed(jobId);
+      const code = await reads.getCode({ address: zeniJob.token, blockNumber: at.block });
+      requireBoard(code && keccak256(code) === zeniJob.tokenCode, "Unrecognized ZENI code.");
+      requireBoard(at.code && at.kind === 255 && isAddressEqual(at.poster, zeniJob.poster) && isAddressEqual(at.token, zeniJob.token)
+        && at.paramsHash === zeniJob.paramsHash && at.created === zeniJob.created && at.deadline === zeniJob.deadline
+        && at.reward === zeniJob.reward, "Job terms differ from the approved ZENI report.");
+      return { block: String(at.block), job: jobId, paramsHash: at.paramsHash, created: at.created, deadline: at.deadline,
+        worker: at.worker, status: at.status, deliverable: at.deliverable, locked: String(at.locked), paused: at.paused,
+        houseFunded: at.houseFunded, termsMatch: at.bondBps === 500n && at.feeBps === 500n };
+    }
     const blockNumber = await reads.getBlockNumber({ cacheTime: 0 });
     const read = { address: board, abi, blockNumber } as const;
     const [row, paused, bondBps, feeBps, houseFunded] = await Promise.all([
@@ -227,11 +265,19 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   }
 
   return {
-    checkChain, reverted: worker.reverted, receipt: worker.receipt, standing: worker.standing, identity, job, allowance: worker.allowance,
+    checkChain, reverted: worker.reverted, receipt: worker.receipt, standing: worker.standing, identity, job,
+    allowance: (jobId?: number) => account(jobId).wallet.allowance(),
     /** The job as two chain readers on different hosts agree on it, for the steps an operator takes after a delivery. */
-    agreed: (jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId),
-    funded: () => worker.funded(bond, BigInt(s.gasWei)),
-    send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash, nonce: number) => void) => worker.send(agent, call, bond, reserve, record),
+    agreed,
+    async funded(jobId?: number) {
+      const current = account(jobId);
+      if (zeni && current.wallet === worker) requireBoard(await zeni.allowance() === 0n, "The board already has a ZENI allowance.");
+      await current.wallet.funded(current.bond, BigInt(s.gasWei));
+    },
+    async send(agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash, nonce: number) => void) {
+      const current = account(call.job);
+      await current.wallet.send(agent, call, current.bond, reserve, record);
+    },
   };
 }
 

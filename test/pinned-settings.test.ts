@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { zeniJob } from "../src/board/contract.ts";
 import assert from "node:assert/strict";
 import { getAddress, zeroAddress, type Address } from "viem";
 import { USDG } from "../src/chain.ts";
@@ -55,7 +56,11 @@ test("the desk refuses a pinned token agents pay in, ETH in the caps, or a holdi
   assert.equal(loadConfig(pinned({ SA_PINNED_HOLDINGS: one })).pinnedHoldingsCap, 70_020_000_000_000_000n);
   assert.throws(() => loadConfig({ ...base, ...sealed({ SA_PINNED_HOLDINGS: one }) }), /SA_PINNED_HOLDINGS_CAP is not/);
   assert.throws(() => loadConfig({ ...base, ...sealed({ SA_PINNED_HOLDINGS_CAP: "1" }) }), /SA_PINNED_HOLDINGS_CAP goes with SA_PINNED_HOLDINGS/);
-  assert.throws(() => loadConfig(pinned({ SA_PINNED_HOLDINGS: JSON.stringify([holding({ token: USDG, route: { router: ROUTER, quoter: QUOTER, pool: { ...POOL, currency1: USDG }, poolId: poolIdOf({ ...POOL, currency1: USDG }) } })]) })), /is one agents pay in/);
+  for (const token of [USDG, zeniJob.token]) {
+    const pool = { ...POOL, currency1: token };
+    const route = { router: ROUTER, quoter: QUOTER, pool, poolId: poolIdOf(pool) };
+    assert.throws(() => loadConfig(pinned({ SA_PINNED_HOLDINGS: JSON.stringify([holding({ token, route })]) })), /is one agents pay in/);
+  }
   const caps = (asset: Address) => JSON.stringify([{ chainId: 4663, asset, symbol: "X", decimals: 18, perPayment: "1", perJob: "1", perDay: "1" }]);
   assert.throws(() => loadConfig({ ...pinned({ SA_PINNED_HOLDINGS: one }), SA_CAPS: caps(TOKEN) }), /is one agents pay in/);
   assert.throws(() => loadConfig({ ...pinned({ SA_PINNED_HOLDINGS: one }), SA_CAPS: caps(zeroAddress) }), /SA_CAPS lets agents pay in ETH on the desk's chain/);
