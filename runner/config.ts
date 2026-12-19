@@ -22,6 +22,11 @@ export const configSchema = z.strictObject({
   rootDiskMiB: z.number().int().min(1_024).max(1 << 18).default(4_096),
   /** Below this much free disk the runner takes no work. */
   diskFloorGiB: z.number().int().min(10).max(10_000).default(20),
+  /**
+   * The kernel's memory pressure level at which the runner takes no work: 2, warning, where the Mac's own pressure guard
+   * starts stopping dev servers, or 4, critical, for a run someone watches.
+   */
+  pressureLevel: z.union([z.literal(2), z.literal(4)]).default(2),
   vfkit: z.string().regex(/^\/\S+$/, "vfkit is an absolute path.").default(DEFAULT_VFKIT),
 });
 export type Config = z.infer<typeof configSchema>;

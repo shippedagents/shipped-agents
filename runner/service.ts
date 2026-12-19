@@ -14,8 +14,6 @@ import { writeState, type VmRecord } from "./state.ts";
 
 /** Swap in use at which the runner takes no more work. */
 export const SWAP_MAX = 8 * 2 ** 30;
-/** `kern.memorystatus_vm_pressure_level` at which the runner takes no more work: warning (2) or critical (4). */
-export const PRESSURE_MAX = 2;
 /** A beat's image while none is installed: the desk takes no runner that boots it. */
 const NO_IMAGE = "0".repeat(64);
 /** Workrooms remembered after their end, so an open the desk offers again is not started twice. */
@@ -100,7 +98,8 @@ export function runnerService(deps: ServiceDeps) {
       if (free < config.diskFloorGiB * 2 ** 30) return `Only ${gib(free)} GiB of disk is free, under the ${config.diskFloorGiB} GiB floor.`;
       const swap = await deps.machine.swapUsed();
       if (swap >= SWAP_MAX) return `Swap in use is ${gib(swap)} GiB, at or over 8 GiB.`;
-      if ((await deps.machine.pressure()) >= PRESSURE_MAX) return "The kernel reports memory pressure.";
+      const level = await deps.machine.pressure();
+      if (level >= config.pressureLevel) return `The kernel reports memory pressure (level ${level}).`;
     } catch (error) {
       return `The Mac's disk or memory could not be read: ${(error as Error).message.slice(0, 100)}`;
     }
