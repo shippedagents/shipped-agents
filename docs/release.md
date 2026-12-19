@@ -188,8 +188,8 @@ Every release goes in one order: pause the desk, publish the packages, deploy th
 
 The packages go before the desk because they carry the checks a reader runs on its evidence. A published version that
 does not know a setting the new compose admits as an encrypted variable fails `settings_measured` on a desk that is in
-order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP`. 0.2.0, the first version that knows it, passes on the desk
-before the release and after it. It can also offer what the desk still running does not take yet, so the desk is paused
+order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP` and 0.2.0 with `SA_PINNED`. 0.3.0, the first version that
+knows both, passes on the desk before the release and after it. It can also offer what the desk still running does not take yet, so the desk is paused
 until both are out.
 
 ### Build the image

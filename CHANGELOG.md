@@ -518,6 +518,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The npm packages are at 0.3.0. Version 0.2.0 does not know `SA_PINNED`, the sealed pinned settings, so its
+  `settings_measured` check fails on a desk whose compose admits it. 0.3.0 also checks a pinned agent's `signs` and the
+  invited price in a private job's terms before signing, asks for report-ready emails, and shows a payment the desk could
+  not check for want of the chain as one to try again. It checks a desk before and after that change. Update the
+  packages before checking such a desk.
 - The npm packages are at 0.2.0. Version 0.1.0 does not know `SA_ANTHROPIC_API_KEY_BACKUP`, so its `settings_measured`
   check fails on a desk whose compose admits it. It also cannot read a hire worked by subagents
   (`shipped-agents/delivery/v3`), and reads a team's engagement as its first seat's alone, so it cannot check a team
