@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
 import { USDG } from "../src/chain.ts";
-import { configWith, DEV_PRICES, loadConfig } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, sealedHash, SEALED_SETTINGS } from "../src/config.ts";
 import { assertMeasured } from "../src/enclave.ts";
 import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
 import { settingChecks, startRefusal } from "../src/server.ts";
@@ -141,7 +141,8 @@ test("the release settings are every name the desk reads but SA_DEV, the shell's
   // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
   // The shell's settings run development desks alone, and a release refuses them.
   // Mainnet trading is refused in a release, like the shell's settings.
-  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && name !== "SA_TRADING_MAINNET" && !isSecretSetting(name)).sort();
+  // The pinned settings travel sealed in SA_PINNED, whose hash the release names.
+  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && name !== "SA_TRADING_MAINNET" && !isSecretSetting(name) && !(SEALED_SETTINGS as readonly string[]).includes(name)).sort();
   assert.deepEqual(desk, [...SETTINGS].sort());
 });
 
@@ -189,4 +190,17 @@ test("every setting the desk does not start without is passed by the documented 
     assert.ok(name in example.settings, `the desk does not start without ${name}, and deploy/release.example.json leaves it out`);
     assert.ok(compose.includes(`\`${name}\``), `the desk does not start without ${name}, and the page does not name it where the release file is written`);
   }
+});
+
+test("a release measures the pinned settings' hash alone, refuses them in the open, and passes SA_PINNED as a secret", () => {
+  assert.ok(SETTINGS.has("SA_PINNED_SHA256"));
+  for (const name of ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS", "SA_PINNED"]) assert.equal(SETTINGS.has(name), false, name);
+  assert.equal(isSecretSetting("SA_PINNED"), true);
+  const hash = sealedHash("{}");
+  const environment = measuredEnvironment(renderCompose(template, { ...release, settings: { ...release.settings, SA_PINNED_SHA256: hash } }), SERVICE)!;
+  assert.equal(environment.get("SA_PINNED"), "${SA_PINNED}");
+  assert.equal(environment.get("SA_PINNED_SHA256"), hash);
+  assert.equal(measuredEnvironment(renderCompose(template, release), SERVICE)!.has("SA_PINNED"), false, "a release that pins nothing admits no sealed settings");
+  for (const name of ["SA_PINNED_HOLDINGS", "SA_PINNED_SIGNING"]) assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, [name]: "[]" } }), new RegExp(`${name} travels sealed in SA_PINNED`));
+  assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, SA_PINNED: "{}" } }), /is a secret/);
 });

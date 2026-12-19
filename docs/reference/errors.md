@@ -141,7 +141,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_topup` | A top-up is at least … in all. (and 1 more) | `/v1/seats/{agentId}/topups` |
 | `bad_value` | Varies. | `/v1/seats/{agentId}/secrets` |
 | `bad_window` | The review window is between one hour and 60 days, in seconds. | `POST /v1/quotes` |
-| `below_hire_minimum` | A job hire on this desk is at least … USDG, whether one agent works it or it is split into parts. Ask for … USDG or more. Nothing was quoted. | `POST /v1/quotes` |
+| `below_hire_minimum` | A job hire on this desk is at least …. This quote is under it. Nothing was recorded or charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes` |
 | `below_minimum` | A job pays at least … USDG. | `POST /v1/quotes` |
 | `brief_over_price` | This hire's … parts together need more model use than this desk gives one hire, which leaves part … too little for its brief and the skills it names. Shorten the briefs, name fewer skills, or split the work into fewer parts. Nothing was quoted. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `checks_job_only` | Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer. Ask without checks, or hire a job. | `POST /v1/quotes` |
@@ -211,11 +211,12 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `no_workrooms` | This desk runs no workrooms, so it takes no files. | `/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom |
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. (and 3 more) | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
-| `not_found` | Not found. (and 25 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/ops/board-auto`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/ops/featured`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
+| `not_found` | Not found. (and 25 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/ops/board-auto`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/ops/featured`; `/v1/tasks`; `/v1/ops`; `/v1/ops/holdings`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_in_terms` | This quote's terms name no file called …. Upload each file under the name you gave it in the quote request. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
+| `not_pinned` | Agent … has no pinned holding: SA_PINNED_HOLDINGS does not name it. (and 1 more) | `/v1/ops/holdings` |
 | `trading_off` | This desk does not take trading mandates. | `/v1/seats` |
-| `unavailable` | No external board is enabled. (and 1 more) | `/v1/ops` |
+| `unavailable` | No external board is enabled. (and 3 more) | `/v1/ops` |
 | `unknown_bundle` | No bundle has that id. Ask for one first. | `/v1/bundles/{bundleId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `unknown_topup` | This seat has no top-up with that id. Ask for one first. (and 2 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
@@ -232,16 +233,23 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `agent_unavailable` | … Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 2 more) | `/v1/ops/holdings` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `board_hold` | Only a job that needs the operator can be closed. (and 30 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | Another restore check is in progress. (and 6 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
-| `changed` | The stored bundle does not match its hash. (and 1 more) | `/v1/catalog`; `/v1/ops` |
+| `busy` | Another restore check is in progress. (and 9 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
+| `buy_attempts` | … buys went out and none holds the token. Nothing more is sent. Read the attempts in ops holdings. | `/v1/ops/holdings` |
+| `buy_pending` | The chain readers do not yet agree that the buy … reverted, so no other is sent. Run ops holding buy … again to read where it stands. (and 2 more) | `/v1/ops/holdings` |
+| `changed` | The stored bundle does not match its hash. (and 2 more) | `/v1/catalog`; `/v1/ops`; `/v1/ops/holdings` |
 | `client_outdated` | This seat runs on your own model key, and version 0.1.0 of the Shipped Agents packages on npm cannot check a renewal that keeps it. Update yours and ask again, or renew on the desk's key with modelKey set to null. Nothing was signed. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `hire_ended` | This hire makes no more model calls, so its key is gone already. | `/v1/tasks/{taskId}/model-key` |
+| `hold_passed` | The holding's time, …, has passed. Nothing is bought. | `/v1/ops/holdings` |
+| `holding` | Varies. | `/v1/ops` |
+| `holding_unrecorded` | Agent …'s wallet holds the token although no buy of the desk's is recorded as landed. Find the transaction that bought it before marking the holding done. | `/v1/ops/holdings` |
+| `holding_until` | Agent … holds its token until …. It can be marked done only after that, on the desk's clock and the chain's. | `/v1/ops/holdings` |
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `job_ended` | Job … has been ruled on or has ended, so there is nothing to revise. | `POST /v1/tasks/{taskId}/revisions` |
@@ -250,6 +258,8 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
 | `needs_gas` | Varies. | `/v1/ops` |
+| `no_contract` | The router, the quoter or the token has no code on this chain. Nothing was sent. | `/v1/ops/holdings` |
+| `no_gas_price` | The chain gave no gas price. Nothing was sent. | `/v1/ops/holdings` |
 | `no_mandate` | This seat has carried no trading mandate, so there is nothing to stop. (and 1 more) | `/v1/seats` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `no_such_key` | This desk has …. Name one by its position, from 1. | `/v1/ops` |
@@ -266,7 +276,8 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_on_own_key` | This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey. (and 2 more) | `/v1/tasks/{taskId}/model-key`; `/v1/seats` |
 | `not_paused` | Pause the desk first, so no new job counts on this balance. (and 1 more) | `/v1/ops` |
 | `not_pending` | This submission is …. | `/v1/catalog` |
-| `not_pool` | Only a pool agent's surplus moves to the Safe this way. | `/v1/ops` |
+| `not_pool` | Only a pool agent's surplus moves to the Safe this way. (and 1 more) | `/v1/ops`; `/v1/ops/holdings` |
+| `not_ready` | Varies. | `/v1/ops/holdings` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_revisable` | Varies. | `/v1/tasks/{taskId}/revisions` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
@@ -280,6 +291,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `payment_used` | That payment authorization was already used. Nothing more was charged. Pay again from your wallet. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats/{agentId}/topups` |
 | `quote_paid` | This quote is paid, so nothing more is staged for it. Upload the folder from the seat console's Skills tab once the seat is recorded. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
+| `readers_disagree` | The chain readers do not agree at block …. Nothing was sent. Try again shortly. | `/v1/ops/holdings` |
 | `releasing` | This seat is already being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `renewal_not_open` | This seat runs until …. Renewal opens … days before that. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -288,6 +300,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `retired` | A retired agent's wallet is not rotated. (and 1 more) | `/v1/ops` |
 | `revision_under_way` | The agent is working on revision …. Send another note once it delivers again or that revision ends. (and 1 more) | `POST /v1/tasks/{taskId}/revisions` |
 | `revisions_used` | Job … has had its … revisions. Rule on step one as it stands. | `POST /v1/tasks/{taskId}/revisions` |
+| `route_refused` | The pinned route refused the buy in a simulation: … (and 1 more) | `/v1/ops/holdings` |
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `skill_changed` | This quote names the catalog skill …, which the desk no longer offers. Nothing was recorded or charged. Ask for a new quote without it. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -297,8 +310,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `too_many_schedules` | A seat keeps at most … schedules. Delete one first. | `/v1/seats` |
 | `too_often` | A seat runs at most … scheduled instructions a day, and this would make … on …. | `/v1/seats` |
 | `topup_used` | Varies. | `/v1/seats/{agentId}/topups` |
+| `two_readers` | A pinned buy reads the pool on chain readers on two hosts. Give the desk a second RPC host for the chain. (and 1 more) | `/v1/ops/holdings` |
 | `uploading` | … is being uploaded already. Wait for that upload to end, then try again if it failed. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `usage_cap` | … Top up with POST …/v1/seats/…/topups. | `/v1/seats` |
+| `wrong_chain` | The holding is pinned to chain …, and the desk runs on …. (and 1 more) | `/v1/ops/holdings` |
+| `wrong_wallet` | Agent …'s wallet is …, not the … SA_PINNED_HOLDINGS names. Nothing was sent. | `/v1/ops/holdings` |
 
 ### 410 Gone
 
@@ -348,6 +364,9 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `buy_not_sent` | … Run ops holding buy … to read where it stands before anything else. | `/v1/ops/holdings` |
+| `buy_reverted` | The buy … was mined and reverted: only its gas was spent. Run the dry run again before another. | `/v1/ops/holdings` |
+| `buy_unconfirmed` | The buy … was sent and its receipt has not come. Run ops holding buy … again to read where it stands; no other is sent while it may land. | `/v1/ops/holdings` |
 | `concede_failed` | The job could not be conceded: … | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `provider_failed` | Varies. | `POST /v1/inbound/email` |
 | `rotation_incomplete` | The rotation stopped: … Run it again: it carries on from the step it reached. | `/v1/ops` |
