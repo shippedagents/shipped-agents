@@ -17,7 +17,9 @@ before(async () => {
 });
 after(() => d.stop());
 
-const REASON = "Model provider incident 4412: hold new work";
+// The reason's marker has letters past f, so no address or hash a desk shows can hold it by chance.
+const MARKER = "quokka";
+const REASON = `Model provider incident ${MARKER}: hold new work`;
 const now = () => Math.floor(Date.now() / 1000);
 const brief = "Answer our partner inbox and keep notes on every thread.";
 const job = (client: string, reviewer: string) => ({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: now() + 2 * 3600, reviewer });
@@ -42,7 +44,7 @@ async function refused(res: Response, what: string) {
   assert.deepEqual(JSON.parse(text).error, "paused", what);
   assert.equal(JSON.parse(text).detail, PAUSED_DETAIL, what);
   assert.equal(res.headers.get("retry-after"), "900", `${what}: a retry hint`);
-  assert.ok(!text.includes("4412"), `${what}: the operator's reason is never shown to a client`);
+  assert.ok(!text.toLowerCase().includes(MARKER), `${what}: the operator's reason is never shown to a client`);
 }
 
 test("while paused the desk takes no new quote, accept or paid hire, and the holder of a seat keeps its messages, top-ups and renewal", async () => {
@@ -106,7 +108,7 @@ test("the pause shows in /v1/config for anyone, and with its reason only to oper
   assert.equal(paused.reason, REASON);
   const config = await (await d.request("/v1/config")).text();
   assert.equal((JSON.parse(config) as { paused: boolean }).paused, true);
-  assert.ok(!config.includes("4412"), "the public config says paused, never why");
+  assert.ok(!config.toLowerCase().includes(MARKER), "the public config says paused, never why");
 
   const status = (await (await ops("GET", "/v1/ops/status")).json()) as Record<string, unknown>;
   assert.equal(Object.keys(status)[0], "paused", "the status says it first");
@@ -116,7 +118,7 @@ test("the pause shows in /v1/config for anyone, and with its reason only to oper
   assert.ok(alert && alert.since === paused.since && alert.detail.includes(REASON), "an alert while it lasts");
 
   // Paused again with a new reason, it keeps the time it began.
-  const again = (await (await ops("POST", "/v1/ops/pause", { reason: "Still holding: incident 4412" })).json()) as { paused: { since: number } };
+  const again = (await (await ops("POST", "/v1/ops/pause", { reason: `Still holding: incident ${MARKER}` })).json()) as { paused: { since: number } };
   assert.equal(again.paused.since, paused.since);
 
   const resumed = (await (await ops("POST", "/v1/ops/resume", {})).json()) as { paused: null; resumed: { since: number } };
