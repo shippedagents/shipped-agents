@@ -1091,13 +1091,16 @@ function stepOneIn(file: string): string {
 }
 
 /** What became of a refund order, in a sentence or two with the transaction. */
-function collected({ amount, to, state, tx }: RefundCollected): string {
+function collected({ amount, to, state, tx, instead }: RefundCollected): string {
   const usdg = `${usdgText(amount)} USDG`;
   if (state === "sent") return `${usdg} went to ${to}: ${tx}`;
   if (state === "paid") return `The ${usdg} was already paid to ${to}, in ${tx}. Nothing was sent.`;
-  const owed = `The job was accepted, so the agent still owes you the ${usdg}, and the desk sends it by a direct transfer. If it does not arrive, give the desk's operator this transaction. Nothing was sent.`;
-  if (state === "cancelled") return `The agent's wallet cancelled this order in ${tx}, so it can pay nothing. ${owed}`;
-  return tx ? `This order's number was used in ${tx} without paying ${to}, so the order can pay nothing. ${owed}` : `USDG shows this order's number spent, and the transaction that spent it was not found. Nothing was sent. The history of ${to} shows whether the ${usdg} arrived.`;
+  if (!tx) return `USDG shows this order's number spent, and the transaction that spent it was not found. Nothing was sent. The history of ${to} shows whether the ${usdg} arrived.`;
+  const why = state === "cancelled" ? `The agent's wallet cancelled this order in ${tx}, so it can pay nothing.` : `This order's number was used in ${tx} without paying ${to}, so the order can pay nothing.`;
+  const then = instead
+    ? `The desk paid the ${usdg} to ${to} by a direct transfer instead, in ${instead}.`
+    : `The job was accepted, so the desk pays the ${usdg} to ${to} by a direct transfer instead. If it has not arrived, give the desk's operator that transaction.`;
+  return `${why} ${then} Nothing was sent.`;
 }
 
 /** Sends the order for a hire's failed parts: from step one as the desk serves it, or from a copy kept in a file. */

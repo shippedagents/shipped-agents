@@ -36,13 +36,19 @@ const schema = (db: DatabaseSync) =>
   `);
 
 /**
- * Whether an agent's wallet still has an order out: it is not emptied, rotated or retired until each is spent. A bond
- * pool that takes back what an agent holds beyond its jobs' needs skips such a wallet too, so an order never finds it
- * short.
+ * Whether an agent's wallet still has an order out: it is not emptied, rotated or retired until each is spent. The bond
+ * pool takes back no idle agent's surplus while it has one, and a bond it takes back leaves the orders' amounts in the
+ * wallet (`refundsHeld`), so an order never finds it short.
  */
 export function refundsOpen(db: DatabaseSync, agentId: string): boolean {
   schema(db);
   return db.prepare("select 1 from part_refunds where state = 'open' and agent_id = ? limit 1").get(agentId) !== undefined;
+}
+
+/** What an agent's open orders could draw on its wallet together, in USDG base units. */
+export function refundsHeld(db: DatabaseSync, agentId: string): bigint {
+  schema(db);
+  return (db.prepare("select refund from part_refunds where state = 'open' and agent_id = ?").all(agentId) as { refund: string }[]).reduce((sum, r) => sum + BigInt((JSON.parse(r.refund) as Refund).amount), 0n);
 }
 
 /** What a task shows of its refund: the order of one of its deliveries, or null when that one carries none. */

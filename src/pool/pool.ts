@@ -14,6 +14,8 @@ import { silent, type Logger } from "../log.ts";
 import { resolve } from "../payments.ts";
 import type { Policy } from "../policy.ts";
 import type { Terms } from "../quote.ts";
+import { PART_REFUND_TAKEN } from "../refund.ts";
+import { refundsHeld, refundsOpen } from "../refunds.ts";
 import { LIVE, type Store, type TaskRow } from "../store.ts";
 import { bondOf as bondOn } from "../terms-shape.ts";
 import { excessOf, freeOf, outOf, refusal, reservedOf, sendable, spendable, targetOf, type Hold, type PoolView, type Refusal } from "./book.ts";
@@ -754,12 +756,12 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
 
   /**
    * USDG in an agent's wallet that other work counts on: its floor and its board work's bonds, a bond on its way into
-   * another job, what it collected for a job not finished yet, and payments with no outcome. Read after the balance it
-   * is held against, so nothing in that balance goes uncounted.
+   * another job, what it collected for a job not finished yet, the refund orders it has out, and payments with no
+   * outcome. Read after the balance it is held against, so nothing in that balance goes uncounted.
    */
   function spokenFor(agent: Agent, seenAt: number): bigint {
     const book = books(agent.id);
-    let sum = floor + (boardWork?.keeps(agent.row.agent_id) ?? 0n);
+    let sum = floor + (boardWork?.keeps(agent.row.agent_id) ?? 0n) + refundsHeld(store.db, agent.row.agent_id);
     for (const task of store.tasks.forAgent(agent.row.agent_id)) {
       if (task.product !== "job" || final(task)) continue;
       const bonded = postedBy(task).some((e) => e.at < seenAt - CLOCK_SLACK);
@@ -809,12 +811,12 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
 
   /**
    * Takes back from an idle pool agent what it holds in USDG above its floor, such as board pay. Only while it has no
-   * work under way or waiting for its reviewer and no board allowance standing, so nothing it is about to post or sweep
-   * is taken.
+   * work under way or waiting for its reviewer, no board allowance standing and no refund order out, so nothing it is
+   * about to post, sweep or pay back is taken.
    */
   async function takeBack() {
     for (const agent of poolAgents()) {
-      if (agents.rotating(agent.row.agent_id) || returning.has(agent.row.agent_id)) continue;
+      if (agents.rotating(agent.row.agent_id) || returning.has(agent.row.agent_id) || refundsOpen(store.db, agent.row.agent_id)) continue;
       if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state) || t.state === "delivered")) continue;
       if (unresolved(books(agent.id)).length) continue;
       const wallet = agent.account.address;
@@ -923,7 +925,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     const list: { key: string; detail: string; since: number }[] = [];
     const lacks = missing();
     if (lacks !== null) empty = lacks > 0n ? empty ?? now() : null;
-    if (lacks && empty !== null) list.push({ key: "bond_pool:empty", detail: `The bond pool holds ${usdg(view()!.held)} and no bond is out to come back, so hires of its largest size go on without a bond until it has one. Send ${usdg(lacks)} to ${address}. Bonds lost in the last 7 days: ${usdg(lost(7 * DAY))}.`, since: empty });
+    if (lacks && empty !== null) list.push({ key: "bond_pool:empty", detail: `The bond pool holds ${usdg(view()!.held)} and no bond is out to come back, so hires of its largest size go on without a bond until it has one. Send ${usdg(lacks)} to ${address}. Lost in the last 7 days, to bonds and refund orders on jobs that owed none: ${usdg(lost(7 * DAY))}.`, since: empty });
     for (const [key, u] of unmet) if (now() - u.since > STUCK) list.push({ key: `bond_pool:floor:${key}`, detail: u.detail, since: u.since });
     for (const [wallet, d] of dry) if (now() - d.since > STUCK) list.push({ key: `bond_pool:agent_gas:${wallet.toLowerCase()}`, detail: d.detail, since: d.since });
     if (disagreeing && (snap === null || now() - disagreeing.since > STUCK)) list.push({ key: "bond_pool:readers", detail: `The bond pool has not had two agreeing chain readers since ${new Date(disagreeing.since * 1000).toISOString()}: ${disagreeing.error}`, since: disagreeing.since });
@@ -946,14 +948,20 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     return list;
   }
 
-  /** What bonds cost the pool in the last `seconds`: those a ruling or the agent's giving up sent to the client, and the fee on those that came back. */
+  /**
+   * What the pool lost in the last `seconds`: bonds a ruling or the agent's giving up sent to the client, the fee on those
+   * that came back, and refund orders their holders sent while the desk was down on jobs that owed none, which drew on
+   * the float the pool keeps in its agents' wallets.
+   */
   function lost(seconds: number): bigint {
     const ids = new Set(journal.payments((e) => e.kind === "topup" && e.scope.startsWith("task:")).filter((e) => e.status === "settled").map((e) => e.scope.slice(5)));
-    return [...ids].reduce((sum, id) => {
+    const bonds = [...ids].reduce((sum, id) => {
       const task = store.tasks.get(id);
       const posted = task && final(task) && (store.tasks.endedAt(id) ?? task.updated_at) > now() - seconds ? total(postedBy(task)) : 0n;
       return posted === 0n ? sum : sum + atLeast(posted - (gas?.settlement(id)?.bondBack ?? 0n), 0n);
     }, 0n);
+    const taken = store.agents.list().filter((r) => r.kind === "pool").flatMap((r) => books(r.agent_id).payments((e) => e.kind === "refund" && e.purpose === PART_REFUND_TAKEN && e.at > now() - seconds).filter((e) => e.status === "settled"));
+    return bonds + total(taken);
   }
 
   /** The pool as an operator reads it: balances, target, what it holds for which hire, and its limits. */

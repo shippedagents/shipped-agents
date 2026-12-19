@@ -498,27 +498,46 @@ test("an order its job owes whose number was cancelled pays nothing, so the agen
   }
 });
 
-test("the client's refund and the CLI say whether an order was paid or cancelled, with the transaction", async () => {
+test("the client's refund and the CLI say whether an order was paid or cancelled, and once the desk pays a cancelled one directly, that it did", async () => {
   const key = generatePrivateKey();
   const buyer = privateKeyToAccount(key);
   await h.mint(buyer.address, 1_000_000_000n);
   const { taskId, settle } = await hired(["One", "Two, missing"], { buyer });
-  const w = worker();
-  await w.tick();
-  await w.stop();
+  const first = worker();
+  await first.tick();
+  await first.stop();
   const kept = h.store.tasks.get(taskId)!.delivery!;
   await settle(true);
   const cancelled = await cancel(refundIn(taskId).order);
-  const alone = clientFor(buyer, { fetch: async () => { throw new Error("the desk is gone"); } });
-  assert.deepEqual(await alone.collectRefund(taskId, { stepOne: kept }), { amount: SHARE, to: getAddress(buyer.address), state: "cancelled", tx: cancelled });
+  const gone = async () => { throw new Error("the desk is gone"); };
+  const alone = clientFor(buyer, { fetch: gone });
+  const owed = { amount: SHARE, to: getAddress(buyer.address), state: "cancelled", tx: cancelled };
+  assert.deepEqual(await alone.collectRefund(taskId, { stepOne: kept }), { ...owed, instead: null });
   const dir = mkdtempSync(join(tmpdir(), "sa-refund-"));
-  try {
-    const file = join(dir, "step-one.json");
-    writeFileSync(file, kept);
+  const cli = async (fetch: typeof globalThis.fetch) => {
     const out: string[] = [];
-    const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), ask: async () => "", secret: async () => "", interactive: false, env: { SHIPPED_AGENTS_URL: "http://desk.test", SHIPPED_AGENTS_RPC: h.w.url, SHIPPED_AGENTS_CHAIN_ID: "31337", SHIPPED_AGENTS_HOME: dir, SHIPPED_AGENTS_KEY: key }, fetch: async () => { throw new Error("the desk is gone"); }, stdin: async () => "" } as unknown as Io;
-    assert.equal(await main(["refund", taskId, "--step-one", file, "--yes"], io, { transport: transport(), maxWait: 1 }), EXIT.ok);
-    assert.match(out.join("\n"), new RegExp(`The agent's wallet cancelled this order in ${cancelled}, so it can pay nothing\\. The job was accepted, so the agent still owes you the 25 USDG`));
+    const io = { out: (t: string) => out.push(t), err: (t: string) => out.push(t), ask: async () => "", secret: async () => "", interactive: false, env: { SHIPPED_AGENTS_URL: "http://desk.test", SHIPPED_AGENTS_RPC: h.w.url, SHIPPED_AGENTS_CHAIN_ID: "31337", SHIPPED_AGENTS_HOME: dir, SHIPPED_AGENTS_KEY: key }, fetch, stdin: async () => "" } as unknown as Io;
+    assert.equal(await main(["refund", taskId, "--step-one", join(dir, "step-one.json"), "--yes"], io, { transport: transport(), maxWait: 1 }), EXIT.ok);
+    return out.join("\n");
+  };
+  try {
+    writeFileSync(join(dir, "step-one.json"), kept);
+    const before = await cli(gone as typeof globalThis.fetch);
+    assert.match(before, new RegExp(`The agent's wallet cancelled this order in ${cancelled}, so it can pay nothing\\. The job was accepted, so the desk pays the 25 USDG to ${getAddress(buyer.address)} by a direct transfer instead\\. If it has not arrived, give the desk's operator that transaction\\. Nothing was sent\\.`));
+
+    const w = worker();
+    await passes(w, 4);
+    await w.stop();
+    const direct = (await clientFor(buyer).task(taskId)).refund!.tx!;
+    assert.notEqual(direct, cancelled);
+    assert.deepEqual(await clientFor(buyer).collectRefund(taskId, { stepOne: kept }), { ...owed, instead: direct });
+    const after = await cli(h.fetcher());
+    assert.match(after, new RegExp(`The agent's wallet cancelled this order in ${cancelled}, so it can pay nothing\\. The desk paid the 25 USDG to ${getAddress(buyer.address)} by a direct transfer instead, in ${direct}\\. Nothing was sent\\.`));
+    assert.doesNotMatch(after, /owes|has not arrived/, "a client who was paid is never told it is owed");
+
+    // A desk that names a transaction which moved nothing to the client is not taken at its word.
+    h.store.db.prepare("update part_refunds set tx = ? where task_id = ?").run(cancelled, taskId);
+    assert.equal((await clientFor(buyer).collectRefund(taskId, { stepOne: kept })).instead, null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

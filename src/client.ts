@@ -218,6 +218,11 @@ export interface RefundCollected {
   state: "sent" | "paid" | "cancelled" | "spent";
   /** The transaction that sent, paid, cancelled or spent it; null when none was found. */
   tx: Hash | null;
+  /**
+   * For an order that can pay nothing: the direct transfer that paid the client the same amount instead, as the desk
+   * names it and the chain shows it. Null while there is none, or the desk cannot be read.
+   */
+  instead: Hash | null;
 }
 
 const sha256Hex = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -1601,7 +1606,16 @@ export function createClient(options: ClientOptions = {}) {
     const spent = async (): Promise<RefundCollected> => {
       // From the delivery, as step one or the report gives it, or else from the job's opening.
       const found = await orderSpend(chain(), order, doc.delivered?.at ?? (doc as { deliveredAt?: number }).deliveredAt ?? Number(deed.createdAt));
-      return { amount, to, state: found?.how === "paid" ? "paid" : found?.how === "cancelled" ? "cancelled" : "spent", tx: found?.tx ?? null };
+      if (found?.how === "paid") return { amount, to, state: "paid", tx: found.tx, instead: null };
+      return { amount, to, state: found?.how === "cancelled" ? "cancelled" : "spent", tx: found?.tx ?? null, instead: await paidInstead() };
+    };
+    // An order that can pay nothing on an accepted job is paid by a direct transfer: the desk names it, the chain shows it.
+    const paidInstead = async (): Promise<Hash | null> => {
+      const named = await getTask(taskId).then((t) => (t.refund?.state === "paid" ? (t.refund.tx as Hash | null) : null), () => null);
+      if (!named) return null;
+      const receipt = await chain().getTransactionReceipt({ hash: named }).catch(() => null);
+      const moved = receipt?.status === "success" && parseEventLogs({ abi: REFUND_ABI, logs: receipt.logs, eventName: "Transfer" }).some((l) => isAddressEqual(l.address, USDG) && isAddressEqual(l.args.from, order.from) && isAddressEqual(l.args.to, to) && l.args.value === amount);
+      return moved ? named : null;
     };
     if (await numberSpent(order)) return spent();
     const { timestamp } = await chain().getBlock();
@@ -1629,7 +1643,7 @@ export function createClient(options: ClientOptions = {}) {
     const receipt = await landed(writer.writeContract({ address: USDG, abi: REFUND_ABI, functionName: "transferWithAuthorization", args: payArgs(order), chain: null } as never));
     // USDG takes a number that was spent in the meantime without an error and moves nothing: only its transfer is proof.
     const moved = parseEventLogs({ abi: REFUND_ABI, logs: receipt.logs, eventName: "Transfer" }).some((l) => isAddressEqual(l.address, USDG) && isAddressEqual(l.args.to, to) && l.args.value === amount);
-    return moved ? { amount, to, state: "sent", tx: receipt.transactionHash } : spent();
+    return moved ? { amount, to, state: "sent", tx: receipt.transactionHash, instead: null } : spent();
   }
 
   /** A seat or catalog action signed by the wallet: the message names the target, the time and the content's hash. */

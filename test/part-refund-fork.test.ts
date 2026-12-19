@@ -97,7 +97,7 @@ test("the desk's prompt payment spends the order's number on the live USDG, and 
   assert.equal(await pub.readContract({ address: USDG, abi: REFUND_ABI, functionName: "authorizationState", args: [other.agent.address, other.refund.order.nonce] }), true);
   assert.deepEqual(spentIn(cancelled, other.refund.order), { how: "cancelled", tx: cancelled.transactionHash }, "and the cancellation of its number");
   await other.shipped(other.reviewer).accept(other.id, "Three of five parts, as listed.");
-  assert.deepEqual(await alone(other.client).collectRefund("1", { stepOne: other.stepOne }), { amount: 40_000_000n, to: getAddress(other.client.address), state: "cancelled", tx: cancelled.transactionHash }, "the client is told it was cancelled, and in which transaction");
+  assert.deepEqual(await alone(other.client).collectRefund("1", { stepOne: other.stepOne }), { amount: 40_000_000n, to: getAddress(other.client.address), state: "cancelled", tx: cancelled.transactionHash, instead: null }, "the client is told it was cancelled, and in which transaction");
   await usdgFromWhale(LOCAL, other.agent.address, 40_000_000n);
   const held = await balance(other.client.address);
   await fork.setNextBlockTimestamp({ timestamp: BigInt(Math.max(refund.order.validAfter, other.refund.order.validAfter)) + 1n });
