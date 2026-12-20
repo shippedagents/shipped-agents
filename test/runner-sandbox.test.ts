@@ -111,6 +111,7 @@ server.listen(root + "/jobs/s.sock", () => { results["listen in jobs"] = "ok"; s
 function done() { process.stdout.write(JSON.stringify(results)); }
 `,
   );
+  rmSync("/private/tmp/sar-sandbox-probe", { force: true });
   const run = inSandbox(home, user, [process.execPath, probe, home.root, user, scratch, home.logs, homedir()]);
   assert.equal(run.status, 0, run.stderr);
   const results = JSON.parse(run.stdout) as Record<string, string>;
