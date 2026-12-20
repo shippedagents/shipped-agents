@@ -92,7 +92,7 @@ test("a host outside the hire's sites is refused by name, and so is a site or ho
   for (const [field, name] of [["sites", "desk.shippedagents.com"], ["sites", "shippedagents.com"], ["sites", "app.phala.network"], ["sites", "cloud.phala.com"], ["hosts", "x.phala.cloud"]] as const) {
     const [code, message] = messageOf(job(field === "sites" ? { sites: [name] } : { sites: ["example.com"], hosts: [name] }))!;
     assert.equal(code, "bad_runner", name);
-    assert.match(message!, new RegExp(`^${name.replaceAll(".", "\\.")} belongs to Shipped or to the cloud the desk runs on, which no hire may reach\\. Each of runner\\.${field} is a public host name`), name);
+    assert.ok(message!.startsWith(`${name} belongs to Shipped or to the cloud the desk runs on, which no hire may reach. Each of runner.${field} is a public host name`), `${name}: ${message}`);
   }
 });
 
