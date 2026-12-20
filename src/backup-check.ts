@@ -1,4 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statfsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statfsSync, unlinkSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -15,7 +17,9 @@ import { keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { backupBlobs, header } from "./seal.ts";
 
-const limit = { bytes: 16 * 1024 * 1024, files: 1024 };
+const MiB = 1024 * 1024;
+export const BACKUP_CHECK_MIB = 128;
+const limit = { bytes: BACKUP_CHECK_MIB * MiB, files: 1024 };
 const hex = z.string().regex(/^0x([0-9a-f]{2})+$/);
 const statement = z.strictObject({
   format: z.literal("shipped-agents/backup-check/v1"),
@@ -30,7 +34,7 @@ export const backupReceipt = z.strictObject({
   proof: z.strictObject({ type: z.literal("tdx"), quote: hex, attestation: hex }),
 });
 
-const tooLarge = () => new DeskError(413, "too_large", "A restore check takes up to 16 MiB.");
+const tooLarge = () => new DeskError(413, "too_large", `A restore check takes up to ${BACKUP_CHECK_MIB} MiB.`);
 const invalid = () => new DeskError(400, "bad_backup", "The archive, store or wallet checks failed. Take a fresh backup and check again.");
 
 function readBounded(path: string, maxBytes: number) {
@@ -58,7 +62,10 @@ export async function readBackup(path: string) {
   let prefix = "";
   let i = 0;
   let ended = false;
-  for await (const blob of backupBlobs([sealed])) {
+  function* chunks() {
+    for (let at = 0; at < sealed.length; at += MiB) yield sealed.subarray(at, at + MiB);
+  }
+  for await (const blob of backupBlobs(chunks())) {
     const { label } = header(blob);
     if (!i) prefix = /^(shipped-agents\/backup\/v2 [a-f0-9]{32}) 0 start$/.exec(label)?.[1] ?? "";
     if (ended || !prefix) throw invalid();
@@ -70,9 +77,17 @@ export async function readBackup(path: string) {
   return sealed;
 }
 
-async function upload(body: ReadableStream<Uint8Array>, digest: string) {
+// The sealed upload, restored files and a journal or reseal copy, with room for file rounding.
+export function backupScratch(bytes: number, stored = 0, fs = statfsSync("/tmp")) {
+  if (fs.type !== 0x01021994 || fs.bavail * fs.bsize < 3 * bytes + 8 * MiB - stored) {
+    throw new DeskError(503, "unavailable", "The restore check needs free tmpfs space in /tmp for three copies of the archive plus 8 MiB.");
+  }
+  return "/tmp";
+}
+
+async function upload(body: ReadableStream<Uint8Array>, digest: string, file: FileHandle, temporary: typeof backupScratch, expected: number | null) {
   const reader = body.getReader();
-  const buffer = Buffer.alloc(limit.bytes);
+  const hash = createHash("sha256");
   let length = 0;
   let expired = false;
   const timer = setTimeout(() => {
@@ -84,23 +99,20 @@ async function upload(body: ReadableStream<Uint8Array>, digest: string) {
       const chunk = await reader.read();
       if (expired) throw new DeskError(408, "timeout", "The backup did not arrive within 90 seconds.");
       if (chunk.done) break;
-      if (length + chunk.value.length > limit.bytes) throw tooLarge();
-      buffer.set(chunk.value, length);
-      length += chunk.value.length;
+      const next = length + chunk.value.byteLength;
+      if (next > limit.bytes) throw tooLarge();
+      if (expected !== null && next > expected) throw invalid();
+      temporary(next, length);
+      hash.update(chunk.value);
+      await file.writeFile(chunk.value);
+      length = next;
     }
   } finally {
     clearTimeout(timer);
     reader.releaseLock();
   }
-  const bytes = buffer.subarray(0, length);
-  if (sha256Hex(bytes).slice(2) !== digest) throw invalid();
-  return bytes;
-}
-
-function scratch() {
-  const fs = statfsSync("/tmp");
-  if (fs.type !== 0x01021994 || fs.bavail * fs.bsize < 3 * limit.bytes) throw new DeskError(503, "unavailable", "The restore check needs 48 MiB free in /tmp on tmpfs.");
-  return "/tmp";
+  if (!length || (expected !== null && length !== expected) || hash.digest("hex") !== digest) throw invalid();
+  temporary(length, length);
 }
 
 function boardFiles(dir: string) {
@@ -153,7 +165,7 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
 }
 
 /** The live desk is read only. Starting a paused desk here would still run settlement and registration. */
-export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Wallets, log: Logger, temporary = scratch) {
+export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Wallets, log: Logger, temporary = backupScratch) {
   let busy = false;
   return async (request: Request) => {
     const { headers, method, body } = request;
@@ -165,19 +177,28 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
     const operator = await auth.check({ method, path: url.pathname + url.search, headers, digest, localOnly: true });
     log.info("ops: request", { operator, method, path: url.pathname });
     if (enclave.mode !== "tdx") throw new DeskError(503, "unavailable", "Only an attested desk can verify a backup.");
-    if (Number(headers.get("content-length")) > limit.bytes) throw tooLarge();
+    const declared = headers.get("content-length");
+    if (declared !== null && !/^\d+$/.test(declared)) throw invalid();
+    const size = declared === null ? null : Number(declared);
+    if (size !== null && size > limit.bytes) throw tooLarge();
     if (busy) throw new DeskError(409, "busy", "Another restore check is in progress.");
     busy = true;
     try {
-      const bytes = await upload(body, digest);
-      const dir = mkdtempSync(join(temporary(), "restore-check-"));
+      const dir = mkdtempSync(join(temporary(size ?? 0), "restore-check-"));
       let receipt, board;
       try {
-        const { at, files } = await restoreBackup([bytes], dir, enclave, silent, undefined, limit);
+        // Keep only the open descriptor, so the signed bytes cannot be replaced before restore.
+        const path = join(dir, "upload");
+        await using file = await open(path, "wx+", 0o600);
+        unlinkSync(path);
+        await upload(body, digest, file, temporary, size);
+        const source = file.createReadStream({ start: 0, highWaterMark: MiB, autoClose: false });
+        const { at, files } = await restoreBackup(source, dir, enclave, silent, undefined, limit);
         board = boardFiles(dir);
         if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
         receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspect(dir, enclave, wallets) });
-      } catch {
+      } catch (error) {
+        if (error instanceof DeskError) throw error;
         throw invalid();
       } finally {
         rmSync(dir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
-import { backupReceipt } from "./backup-check.ts";
+import { BACKUP_CHECK_MIB, backupReceipt } from "./backup-check.ts";
 import { autoJobsQuery, autoRefusalsQuery } from "./board/auto.ts";
 import { otcRequest } from "./board/otc.ts";
 import { boardRequest } from "./board/worker.ts";
@@ -549,11 +549,11 @@ export const ROUTES: Route[] = [
   {
     method: "post", path: "/v1/ops/backup/verify", tag: "operator", auth: "operator",
     summary: "Check an isolated restore in the running enclave. Sign the archive SHA-256 as the body digest with the operator wallet and send it as X-Body-Sha256. Verify the returned quote against independent release pins.",
-    bytes: "The unmodified sealed backup, up to 16 MiB.",
+    bytes: `The unmodified sealed backup, up to ${BACKUP_CHECK_MIB} MiB.`,
     responses: {
       200: { description: "A TDX quote over the backup digest, operator nonce, backup time and counts.", schema: backupReceipt },
       400: problem("Invalid request or restore check failed."), 408: problem("Upload exceeded 90 seconds."), 409: problem("A check is running."),
-      413: problem("Archive exceeds 16 MiB."), 503: problem("The attested restore check is unavailable."),
+      413: problem(`Archive exceeds ${BACKUP_CHECK_MIB} MiB.`), 503: problem("The attested restore check is unavailable."),
     },
   },
   { method: "post", path: "/v1/ops/restore", summary: "Restore a backup. Only a desk started with SA_RESTORE=1 on an empty data directory takes one, before it makes any key; the body is the archive, and X-Body-Sha256 its sha256, which the operator signs in place of the body.", tag: "operator", auth: "operator", responses: { 200: { description: "Restored; the desk starts from it.", schema: z.strictObject({ restored: z.strictObject({ at: z.number().int(), files: z.number().int() }) }) }, 400: problem("Not a whole backup this desk can open; nothing was written."), 409: problem("This desk runs from its own data.") } },
