@@ -120,7 +120,12 @@ bundle=$PREFIX/shipped-runner.mjs
 [ -f "$bundle" ] || bundle=$to/app/shipped-runner.mjs
 [ -f "$bundle" ] || [ "$dry" = 1 ] || die "There is no runner bundle to install the agent from. Build one, then run: shipped-runner install --bundle <file>"
 printf '+ as %s: %q %q install --bundle %q\n' "$owner" "$node" "$bundle" "$bundle"
-if [ "$dry" = 0 ]; then as_owner "$node" "$bundle" install --bundle "$bundle"; fi
+# From a sudo session launchd may refuse the operator's own request to load into their login session; root may not.
+if [ "$dry" = 0 ] && ! as_owner "$node" "$bundle" install --bundle "$bundle"; then
+  agent=$owner_home/Library/LaunchAgents/$LABEL.plist
+  [ -f "$agent" ] || die "The launchd agent could not be installed. Run as $owner: shipped-runner install --bundle <file>"
+  run launchctl bootstrap "gui/$(id -u "$owner")" "$agent"
+fi
 
 echo "The runner's files, user, group and home"
 if [ -e "$PREFIX" ]; then run rm -rf "$PREFIX"; else note "no $PREFIX"; fi
