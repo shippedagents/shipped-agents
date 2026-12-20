@@ -69,8 +69,25 @@ test("confirming a Grok launch shows the whole environment and the separate spen
   assert.ok(command.length > 200);
   await assert.rejects(client.seat.message("7", command), Declined);
   assert.ok(steps[0]!.lines.includes(command));
+  assert.equal(steps[0]!.pays, 0n);
+  assert.deepEqual(steps[0]!.details, { agentId: "7", action: "grok.qa", text: command, operation: "build", externalCharges: true });
   assert.match(steps[0]!.lines.join(" "), /outside your seat/);
   assert.equal(signer.signed.length, 0);
+});
+
+test("a USDG limit alone cannot authorize an external launch or block a cancellation", async () => {
+  const { client, signer, desk } = setup({ limit: "0" });
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/seats/7/messages") ? Response.json({ taskId: randomUUID() }, { status: 202 }) : null);
+  for (const command of ["bot game", "build visit"]) {
+    await assert.rejects(client.seat.message("7", `/grok ${command} play.example.com`), Declined);
+  }
+  assert.equal(signer.signed.length, 0);
+  assert.ok(desk.requests.every((r) => !r.url.endsWith("/messages")));
+  const launch = randomUUID();
+  for (const text of ["ordinary message", "/grok prove play.example.com", `/grok status ${launch}`, `/grok cancel ${launch}`]) {
+    await client.seat.message("7", text);
+  }
+  assert.equal(signer.signed.length, 4);
 });
 
 test("the session client refuses Grok requests before sending them", async () => {
