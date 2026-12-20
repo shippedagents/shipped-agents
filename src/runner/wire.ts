@@ -50,9 +50,6 @@ const count = z.number().int().nonnegative();
 
 export { allowedHost, CODE_HOSTS, HOSTS_MAX, hostRefusal, hostsOutside, PROOF_PATH, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./names.ts";
 
-
-
-
 /** A proof file's text names `client` when one of its lines, trimmed, is that address in any case. */
 export const proofNames = (text: string, client: string) => text.split(/\r?\n/).some((line) => line.trim().toLowerCase() === client.toLowerCase());
 
