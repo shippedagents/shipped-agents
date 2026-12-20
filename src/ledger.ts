@@ -58,7 +58,7 @@ export interface CardRef {
 export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final"; from?: number; by?: number; seenIn?: Hash };
 
 type Body =
-  | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string })
+  | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string; bondWallet?: Address })
   | ({ type: "sent"; ref: number } & Sent)
   | { type: "settled"; ref: number; tx: Hash }
   | { type: "failed"; ref: number; reason: string };
@@ -152,9 +152,10 @@ interface LedgerOptions {
   now?: () => number;
   onRecover?: (message: string) => void;
   bondReturned?: (entry: Authorized) => boolean;
+  onBondError?: (agentId: string, seq: number) => void;
 }
 
-export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = () => {}, bondReturned }: LedgerOptions = {}) {
+export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = () => {}, bondReturned, onBondError }: LedgerOptions = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const release = lock(path);
   let fd: number;
@@ -188,8 +189,8 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     if (e.type === "settled" || e.type === "failed") outcomes.set(e.ref, e);
     if (e.type === "sent") sends.set(e.ref, e);
     if (e.type === "settled") {
-      const payment = entries[e.ref] as Authorized;
-      if (payment.kind === "bond") posted.set(payment.scope, (posted.get(payment.scope) ?? 0) + 1);
+      const payment = entries[e.ref];
+      if (payment?.type === "authorized" && payment.kind === "bond") posted.set(payment.scope, (posted.get(payment.scope) ?? 0) + 1);
     }
   }
 
@@ -215,7 +216,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
 
   function open(ref: number): Authorized {
     const entry = entries[ref];
-    if (!entry || entry.type !== "authorized") throw new LedgerError(`Entry ${ref} is not a payment.`);
+    if (!Number.isSafeInteger(ref) || !entry || entry.type !== "authorized") throw new LedgerError(`Entry ${ref} is not a payment.`);
     if (outcomes.has(ref)) throw new LedgerError(`Payment ${ref} is already ${outcomes.get(ref)!.type}.`);
     return entry;
   }
@@ -225,16 +226,26 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
 
   // A settled bond records money going out. Only a matching job settlement can confirm the return,
   // and a single settlement cannot release two postings for the same task.
-  function returned(e: Authorized) {
-    return outcomes.get(e.seq)?.type === "settled" && posted.get(e.scope) === 1 && bondReturned?.(e);
+  function returned(e: Authorized, self: Address) {
+    if (!bondReturned || outcomes.get(e.seq)?.type !== "settled" || posted.get(e.scope) !== 1 || e.bondWallet !== getAddress(self)) return false;
+    try {
+      return bondReturned(e) === true;
+    } catch {
+      onBondError?.(e.agentId, e.seq);
+      return false;
+    }
   }
 
-  function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }): Bonded[] {
+  function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }, self: Address): Bonded[] {
     const since = now() - DAY;
     const wanted = getAddress(asset);
-    return entries
-      .filter((e): e is Authorized => e.type === "authorized" && e.kind === "bond" && e.agentId === agentId && e.chainId === chainId && getAddress(e.asset) === wanted && e.at > since && outcomes.get(e.seq)?.type !== "failed" && !returned(e))
-      .map((e) => ({ amount: BigInt(e.amount), freesAt: e.at + DAY }));
+    const bonds: Bonded[] = [];
+    for (const e of entries) {
+      if (e.type !== "authorized" || e.kind !== "bond" || e.at <= since || e.agentId !== agentId) continue;
+      if (e.chainId !== chainId || getAddress(e.asset) !== wanted || outcomes.get(e.seq)?.type === "failed" || returned(e, self)) continue;
+      bonds.push({ amount: BigInt(e.amount), freesAt: e.at + DAY });
+    }
+    return bonds;
   }
 
   /** Sums `value` of the entries that pass `filter`, for one scope and over the last day, failed payments left out. */
@@ -307,7 +318,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
       checkPayee(policy, auth, self);
       checkCard(cardLimits, auth.amount * 10n ** BigInt(DOLLAR_DECIMALS - auth.card.decimals), cards(auth));
     } else if (auth.kind === "payment") check(policy, auth, spent(auth), self, dollars(policy, auth) as Spent);
-    else if (auth.kind === "bond") checkBond(policy, auth, self, { today: bondsToday(auth), ahead });
+    else if (auth.kind === "bond") checkBond(policy, auth, self, { today: bondsToday(auth, self), ahead });
     else if (auth.amount <= 0n) throw new LedgerError("An amount has to be more than zero.");
     if (auth.kind !== "payment" && auth.mark !== null) throw new LedgerError(`A ${auth.kind} carries no mark.`);
     const room = auth.kind === "payment" ? allowanceLeft(policy, auth.agentId) : null;
@@ -367,7 +378,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     authorize(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits): Authorized {
       checks(policy, self, auth, cardLimits);
       const { call, via, card, zero: _zero, ...rest } = auth;
-      const body = { ...rest, ...(call ? { call } : {}), ...(via ? { via: getAddress(via) } : {}), ...(card ? { card } : {}), type: "authorized" as const, to: getAddress(auth.to), asset: getAddress(auth.asset), amount: auth.amount.toString() };
+      const body = { ...rest, ...(auth.kind === "bond" ? { bondWallet: getAddress(self) } : {}), ...(call ? { call } : {}), ...(via ? { via: getAddress(via) } : {}), ...(card ? { card } : {}), type: "authorized" as const, to: getAddress(auth.to), asset: getAddress(auth.asset), amount: auth.amount.toString() };
       return append(body) as Authorized;
     },
     /**
@@ -449,7 +460,7 @@ export function verify(entries: readonly Entry[]): number | null {
     if (entry.type === "authorized" && !/^\d+$/.test(entry.amount)) return i;
     if (entry.type !== "authorized") {
       const target = entries[entry.ref];
-      if (entry.ref >= i || target?.type !== "authorized" || closed.has(entry.ref)) return i;
+      if (!Number.isSafeInteger(entry.ref) || entry.ref < 0 || entry.ref >= i || target?.type !== "authorized" || closed.has(entry.ref)) return i;
       if (entry.type !== "sent") closed.add(entry.ref);
     }
     prev = hash;

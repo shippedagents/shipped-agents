@@ -398,6 +398,11 @@ test("a job's report is released when the chain shows the work accepted 20 block
   await after.tick();
   assert.equal(w.store.tasks.get(id)!.state, "paid", "the money moves on the acceptance at the head");
   assert.equal(w.store.tasks.get(id)!.released_at, null, "the report waits while a reorg could still take the acceptance back");
+  for (const [ruling, remainderBps] of [[2, 0], [3, 5_000]] as const) {
+    deeds.set("77", { status: 4, ruling, remainderBps, balance: 11_000_000n, from: HEAD - 20n });
+    await after.tick();
+    assert.equal(w.store.tasks.get(id)!.released_at, null, "a shallow acceptance replaced by a refund or partial ruling stays unconfirmed");
+  }
   deeds.set("77", { status: 4, ruling: 1, remainderBps: 10_000, balance: 11_000_000n, from: HEAD - 20n });
   await after.tick();
   assert.notEqual(w.store.tasks.get(id)!.released_at, null, "released in the first pass that reads the acceptance 20 blocks deep");
@@ -1193,6 +1198,34 @@ test("a funded job waits unbonded while its agent works on something else, and i
   assert.deepEqual(posted, ["81"], "bonded once the agent is free");
   assert.notEqual(w.store.tasks.get(id)!.state, "awaiting_funds");
   assert.equal(w.store.tasks.get(id)!.notice, null);
+});
+
+test("losing proof of a prior bond return before posting gives the funded client its payment back", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  let confirmed = true;
+  w.books = openBooks(join(w.dir, "ledgers"), { bondReturned: () => confirmed });
+  const conceded: string[] = [];
+  const agent = agentIn(w, "1", {
+    get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }),
+    postBond: async () => assert.fail("the old bond counts again"),
+    concede: async (id: string) => void conceded.push(id),
+  });
+  bondIn(w, agent, "prior");
+  const policy = policyOf([], [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 10_000_000n }, workerBondBps: 1_000, bondDay: 1_000_000n }) });
+  w.books(agent.id).previewBond(policy, agent.account.address, { kind: "bond", agentId: "1", scope: "quote", client, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 4663, asset: USDG, amount: 1_000_000n, to: DEEDS }, 0n);
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "71", deadline: now + 86_400, bond: 1_000_000n, fundBy: now + 3_600 });
+  confirmed = false;
+  const { worker, logs } = workerIn(w, { run: async () => assert.fail("no run starts") }, { env: { SA_BOND_DAY: "1" } });
+  await worker.tick();
+  await worker.stop();
+  assert.ok(logs.some((line) => line.includes("all the bonds it may lock in a day")));
+  assert.deepEqual(conceded, ["71"]);
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"]);
+  assert.match(task.error!, /whole payment back/);
+  assert.equal(w.books(agent.id).payments((e) => e.scope === `task:${id}`).length, 0);
 });
 
 test("of two funded jobs, the agent bonds one and the other waits; one still waiting past its fund-by time is given up with nothing posted", async () => {

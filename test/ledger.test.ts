@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Address, Hash } from "viem";
+import { hashJson } from "@shippedcalls/sdk";
 import { DEEDS } from "../src/chain.ts";
 import { books, DAY, ledger, LedgerError } from "../src/ledger.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
@@ -107,6 +108,23 @@ test("a ledger with an entry edited, removed or garbled, or a line inserted, ref
     writeFileSync(path, `${text}\n`);
     assert.throws(() => ledger(path), LedgerError);
   }
+});
+
+test("a dangling or ill-typed settlement reference fails verification and releases the writer lock", () => {
+  const path = fresh();
+  const book = ledger(path);
+  const entry = book.authorize(policy, self, pay(1n));
+  const sent = book.sent(entry.seq, { tx: tx(1) });
+  book.close();
+  const valid = readFileSync(path, "utf8");
+  for (const ref of [99, -1, "0", sent.seq]) {
+    const row = { seq: 2, at: sent.at, type: "settled", prev: sent.hash, tx: tx(1), ref };
+    writeFileSync(path, valid + JSON.stringify({ ...row, hash: hashJson(row) }) + "\n");
+    assert.throws(() => ledger(path), /breaks at entry 2/);
+    assert.equal(existsSync(path + ".lock"), false);
+  }
+  writeFileSync(path, valid);
+  ledger(path).close();
 });
 
 test("outcomes follow the payment: sent, then settled or failed, once", () => {
@@ -233,6 +251,19 @@ test("a day of bonds is bounded by the day cap, or one largest bond when that is
   assert.throws(() => smallBook.authorize(small, self, bond(1_000_000n, "task:10")), { code: "over_bond_day_cap", at: clock + DAY });
   smallBook.fail(bonds[0]!.seq, "The bond did not land.");
   smallBook.authorize(small, self, bond(1_000_000n, "task:10"));
+});
+
+test("a failed return lookup keeps the posting charged and leaves other agents free", () => {
+  const bond = { ...pay(1_000_000n), kind: "bond" as const, to: DEEDS, mark: null };
+  const desk = policyOf([], [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 10_000_000n }, workerBondBps: 1_000 }) });
+  const failed: number[] = [];
+  const book = ledger(fresh(), { bondReturned: () => { throw new Error("read failed"); }, onBondError: (_, seq) => failed.push(seq) });
+  const entry = book.authorize(desk, self, bond);
+  book.settle(entry.seq, tx(1));
+  assert.throws(() => book.previewBond(desk, self, bond, 0n), { code: "over_bond_day_cap" });
+  assert.deepEqual(failed, [entry.seq]);
+  book.previewBond(desk, self, { ...bond, agentId: "8" }, 0n);
+  book.close();
 });
 
 test("a return cannot release an unsettled posting or two postings under the same scope", () => {
