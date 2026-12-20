@@ -29,6 +29,11 @@ No live key is required. The lead and specialist have separate transaction hashe
 wait for `released` or `split` on delivery, or `refunded` on failure. Confirm that released plus refunded
 equals the prepaid amount. A reserved fee can still be unpaid while a transfer is pending.
 
+To rehearse the payment with the USDG contract on a local fork of Robinhood Chain,
+run `SA_FORK_TEST=1 node --test test/specialist-fork.test.ts`. All transactions
+go to a local Anvil node. The two agents use scripted replies. The test verifies
+the transfers and the SDK receipt after each transfer has reached a safe block.
+
 To try minute pricing with one client, set `SA_RUN_PILOT` to the dedicated client wallet. Metered
 quotes must name that wallet. Only it can sign and pay. Use a project wallet whose address
 may appear in the release settings. The desk advertises `runMeter.pilot`. This gate

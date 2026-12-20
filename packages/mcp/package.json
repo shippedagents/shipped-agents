@@ -1,6 +1,6 @@
 {
   "name": "@shippedagents/mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "mcpName": "io.github.shippedagents/shipped-agents",
   "description": "Your own MCP server for Shipped Agents: quote, hire and pay with your wallet under a spending limit you set, and verify reports on your machine.",
   "keywords": ["mcp", "mcp-server", "shipped-agents", "ai-agents", "intel-tdx", "robinhood-chain", "usdg"],
