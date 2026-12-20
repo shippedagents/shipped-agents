@@ -1,13 +1,15 @@
 import { sha256, stringToBytes, type Hash } from "viem";
 import { hashJson } from "@shippedcalls/sdk";
 
+export const grokRequest = (text: string) => ({ action: "grok.qa", text, externalCharges: true });
+
 /**
  * The content hash each signed action on a seat or a catalog listing covers. The messages that carry it are the desk's
  * own, from src/signing.ts.
  */
 export const contentHash = {
   message: (text: string): Hash => sha256(stringToBytes(text)),
-  grok: (text: string): Hash => hashJson({ action: "grok.qa", text, externalCharges: true }),
+  grok: (text: string): Hash => hashJson(grokRequest(text)),
   bundle: (bundle: unknown): Hash => hashJson(bundle),
   selectSkill: (product: string): Hash => hashJson({ action: "skill.select", product }),
   removeSkill: (name: string): Hash => hashJson({ action: "skill.remove", name }),
