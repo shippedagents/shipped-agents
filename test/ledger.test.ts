@@ -204,7 +204,7 @@ test("a job's bond is held to the bond rule, not the purchase caps: 150 USDG on 
   assert.equal(book.entries().length, before, "nothing refused is recorded, so nothing is signed");
 });
 
-test("a day of bonds is bounded by the day cap, or one largest bond when that is more, with promised bonds counted and returned ones not freeing room", () => {
+test("a day of bonds is bounded by the day cap, or one largest bond when that is more, with promised bonds counted and no return inferred from a posting", () => {
   const bond = (amount: bigint, scope: string) => ({ ...pay(amount, scope), kind: "bond" as const, mark: null, purpose: "Worker bond on the job", to: DEEDS });
   let clock = 3_000_000;
   // Jobs up to 1,500 USDG: one 150 USDG bond is more than the 10 USDG day cap, so it is the day's room.
@@ -218,7 +218,7 @@ test("a day of bonds is bounded by the day cap, or one largest bond when that is
   assert.equal(book.entries().length, before, "nothing refused is recorded, so nothing is signed");
   book.authorize(big, self, pay(5_000_000n, "task:b"));
   clock += 3_600;
-  assert.throws(() => book.authorize(big, self, bond(1_000_000n, "task:b")), full, "a bond the job paid back does not free the day, as a settled payment does not");
+  assert.throws(() => book.authorize(big, self, bond(1_000_000n, "task:b")), full, "settlement of the posting alone does not prove a return");
   clock = 3_000_000 + DAY + 1;
   book.authorize(big, self, bond(150_000_000n, "task:b"));
 
@@ -233,6 +233,21 @@ test("a day of bonds is bounded by the day cap, or one largest bond when that is
   assert.throws(() => smallBook.authorize(small, self, bond(1_000_000n, "task:10")), { code: "over_bond_day_cap", at: clock + DAY });
   smallBook.fail(bonds[0]!.seq, "The bond did not land.");
   smallBook.authorize(small, self, bond(1_000_000n, "task:10"));
+});
+
+test("a return cannot release an unsettled posting or two postings under the same scope", () => {
+  const bond = (scope: string) => ({ ...pay(500_000n, scope), kind: "bond" as const, to: DEEDS, mark: null });
+  const desk = policyOf([], [], { bond: bondRule({ chainId: 4663, prices: { jobMax: 10_000_000n }, workerBondBps: 1_000 }) });
+  const book = ledger(fresh(), { bondReturned: () => true });
+  const a = book.authorize(desk, self, bond("task:a"));
+  book.sent(a.seq, { tx: tx(1) });
+  const b = book.authorize(desk, self, bond("task:a"));
+  const blocked = () => assert.throws(() => book.previewBond(desk, self, bond("task:b"), 0n), { code: "over_bond_day_cap" });
+  blocked();
+  book.settle(a.seq, tx(1));
+  book.settle(b.seq, tx(2));
+  blocked();
+  book.close();
 });
 
 test("SA_BOND_DAY sets a day of bonds apart from the purchase caps: two 150 USDG bonds a day while the agent buys no more than before", () => {

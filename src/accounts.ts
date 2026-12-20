@@ -1,10 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { formatUnits, getAddress, parseUnits, TransactionReceiptNotFoundError, type Address, type Hash, type TransactionReceipt } from "viem";
-import { on, USDG, type Chains, type Meter, type SignedSend } from "./chain.ts";
+import { DEEDS, on, USDG, type Chains, type Meter, type SignedSend } from "./chain.ts";
 import { assetOf, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { spendingNow, type GasPurpose } from "./gas.ts";
-import type { Books } from "./ledger.ts";
+import type { Authorized, Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
 import type { Product, Store, TaskRow } from "./store.ts";
@@ -67,6 +67,15 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   if (!(db.prepare("pragma table_info(job_settlements)").all() as { name: string }[]).some((c) => c.name === "part_refund")) db.exec("alter table job_settlements add column part_refund text not null default '0'");
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+
+  // Settlement can be recorded before the sweep, and a paid task can still await the acceptance depth.
+  const returned = db.prepare(`
+    select s.credit, s.part_refund, s.revenue
+    from tasks t join job_settlements s on s.task_id = t.id and s.job_id = t.job_id
+    where t.id = ? and t.agent_id = ? and lower(t.client) = ? and t.product = 'job'
+      and t.state = 'paid' and t.outcome = 'accepted' and t.earned = 1 and t.released_at is not null
+      and t.funded_at is not null and t.bond_seq is null
+      and s.bond = ? and s.bond_back = s.bond and s.at >= ?`);
 
   function landed(chainId: number, receipt: TransactionReceipt) {
     const l1 = (receipt as { l1Fee?: bigint | string | null }).l1Fee;
@@ -151,6 +160,14 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       // Versions of one transaction share a nonce: the mined one is its cost, and while none is, the first stands for it.
       const rows = all<{ at: number; fee: string | null }>("select min(at) as at, max(fee) as fee from gas where chain_id = ? and wallet = ? and at > ? and state in ('sent', 'mined') group by nonce order by at", chainId, wallet.toLowerCase(), since);
       return rows.map((r) => ({ at: r.at, wei: r.fee === null ? null : BigInt(r.fee) }));
+    },
+    bondReturned(entry: Authorized): boolean {
+      if (!entry.scope.startsWith("task:") || !entry.client || entry.to !== DEEDS || entry.asset !== USDG) return false;
+      const row = returned.get(entry.scope.slice(5), entry.agentId, entry.client.toLowerCase(), entry.amount, entry.at);
+      if (!row) return false;
+      // A refund on failed parts must leave the entire bond intact.
+      const net = BigInt(String(row.credit)) - BigInt(String(row.part_refund)) - BigInt(entry.amount);
+      return net >= 0n && net.toString() === row.revenue;
     },
     /** How a job's settlement split what it held, as booked, or null for one that paid the agent nothing. */
     settlement(taskId: string): { revenue: bigint; bondBack: bigint } | null {

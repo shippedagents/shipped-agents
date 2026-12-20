@@ -148,7 +148,13 @@ export function readEntries(path: string): { entries: Entry[]; torn: number; siz
   return { entries, torn, size: Buffer.byteLength(text), unterminated: tail !== "" && torn === 0 };
 }
 
-export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = (_message: string) => {} } = {}) {
+interface LedgerOptions {
+  now?: () => number;
+  onRecover?: (message: string) => void;
+  bondReturned?: (entry: Authorized) => boolean;
+}
+
+export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = () => {}, bondReturned }: LedgerOptions = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const release = lock(path);
   let fd: number;
@@ -175,11 +181,16 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
 
   const outcomes = new Map<number, Entry & { type: "settled" | "failed" }>();
   const sends = new Map<number, Entry & { type: "sent" }>();
+  const posted = new Map<string, number>();
   for (const e of entries) index(e);
 
   function index(e: Entry) {
     if (e.type === "settled" || e.type === "failed") outcomes.set(e.ref, e);
     if (e.type === "sent") sends.set(e.ref, e);
+    if (e.type === "settled") {
+      const payment = entries[e.ref] as Authorized;
+      if (payment.kind === "bond") posted.set(payment.scope, (posted.get(payment.scope) ?? 0) + 1);
+    }
   }
 
   function append(body: Body): Entry {
@@ -212,15 +223,17 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   // Only purchases count against the caps: a bond is held to its own rule (`checkBond`).
   const counted = (e: Entry): e is Authorized => e.type === "authorized" && e.kind === "payment" && outcomes.get(e.seq)?.type !== "failed";
 
-  /**
-   * The agent's bonds in one asset over the last day, oldest first, as payments count: authorized and not failed. A
-   * bond the job paid back still counts, as a settled payment does.
-   */
+  // A settled bond records money going out. Only a matching job settlement can confirm the return,
+  // and a single settlement cannot release two postings for the same task.
+  function returned(e: Authorized) {
+    return outcomes.get(e.seq)?.type === "settled" && posted.get(e.scope) === 1 && bondReturned?.(e);
+  }
+
   function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }): Bonded[] {
     const since = now() - DAY;
     const wanted = getAddress(asset);
     return entries
-      .filter((e): e is Authorized => e.type === "authorized" && e.kind === "bond" && e.agentId === agentId && e.chainId === chainId && getAddress(e.asset) === wanted && e.at > since && outcomes.get(e.seq)?.type !== "failed")
+      .filter((e): e is Authorized => e.type === "authorized" && e.kind === "bond" && e.agentId === agentId && e.chainId === chainId && getAddress(e.asset) === wanted && e.at > since && outcomes.get(e.seq)?.type !== "failed" && !returned(e))
       .map((e) => ({ amount: BigInt(e.amount), freesAt: e.at + DAY }));
   }
 
@@ -445,7 +458,7 @@ export function verify(entries: readonly Entry[]): number | null {
 }
 
 /** One ledger per agent, opened once per process so every caller shares the same headroom. */
-export function books(dir: string, options: { onRecover?: (message: string) => void } = {}) {
+export function books(dir: string, options: LedgerOptions = {}) {
   const open = new Map<string, Ledger>();
   const get = (agentId: bigint | string): Ledger => {
     const key = agentId.toString();

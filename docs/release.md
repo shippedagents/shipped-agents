@@ -273,9 +273,9 @@ Six optional settings decide how a release opens and which jobs it takes:
   to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
   Leave the setting out of the next release, because with it every start pauses the desk again
   ([Pause new work](operate/operations.md#pause-new-work)).
-- `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
-  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
-  `SA_HIRE_BOND_CAP`.
+- `SA_BOND_DAY` sets a rolling 24-hour limit on each agent's job bonds in USDG. The [bond rule](concepts/spend-policy.md)
+  frees room early for a confirmed full return on a paid job. The limit must cover at least one bond on the largest
+  job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to `SA_HIRE_BOND_CAP`.
 - `SA_HIRE_MIN`: the least a job hire comes to, in USDG, and with it a client may split a hire into parts. One agent
   works every part, so a hire has at most `SA_HIRE_PARTS_PER_AGENT` parts, from 2 to 10 (unset, 10, or as many parts
   at `SA_PRICE_JOB_MIN` as fit in `SA_PRICE_JOB_MAX` if fewer). `SA_PRICE_JOB_MIN` becomes the least a part pays. The
