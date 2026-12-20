@@ -9,6 +9,9 @@ import type { DraftInput } from "./quote-request.ts";
 import { DELIVERY_FORMATS, DELIVERY_V1, listsParts, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
+import { verifiesSpecialist } from "./specialist-proof.ts";
+import { checkSplitReceipt } from "./client/split-receipt.ts";
+import { matchesRunBill } from "./meter.ts";
 import { plural } from "./plural.ts";
 import type { AcceptedView, Advice, bundleQuoteSchema, bundleViewSchema, Capacity, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
@@ -362,7 +365,7 @@ export function createClient(options: ClientOptions = {}) {
   };
 
   const chainTransport = (): Transport => {
-    const urls = typeof options.rpc === "string" ? [options.rpc] : (options.rpc ?? (chainId === HOME_CHAIN ? RPC_URLS : []));
+    const urls = typeof options.rpc === "string" ? options.rpc.split(",").map(url => url.trim()).filter(Boolean) : (options.rpc ?? (chainId === HOME_CHAIN ? RPC_URLS : []));
     if (!options.transport && urls.length === 0) throw new ShippedError("no_rpc", `Pass rpc: the client has no public RPC for chain ${chainId}.`);
     return options.transport ?? (urls.length === 1 ? httpTransport(urls[0]) : fallback(urls.map((u) => httpTransport(u))));
   };
@@ -442,6 +445,14 @@ export function createClient(options: ClientOptions = {}) {
     const onOwnKey = renewing && named && (await onRead(request.agentId!, (headers) => api.get<{ modelKey?: unknown }>(`/v1/seats/${agent(request.agentId!)}`, { headers }))).modelKey !== undefined;
     const month = renewing && (!named || onOwnKey) ? await signedCaps(request.agentId!, view, s.address, f) : undefined;
     const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current: named ? undefined : month, keySent, ownKey: month?.ownKey === true });
+    const second = view.terms.meter?.specialist;
+    if (second && !signed) {
+      const record = await agentRecord(second.agentId);
+      const wallet = (record.identity as { wallet?: string } | undefined)?.wallet;
+      if (record.agentId !== second.agentId || !wallet || wallet.toLowerCase() !== second.wallet.toLowerCase()) {
+        throw new CheckFailed("agent", "The specialist wallet does not match the agent's public record. Nothing was signed.");
+      }
+    }
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -505,7 +516,7 @@ export function createClient(options: ClientOptions = {}) {
     const t = view.terms;
     const words = wordsOf(view);
     const price = priceOf(view);
-    const product = t.product === "job" ? `the job "${words.title}"` : t.product === "run" ? `a commissioned run of ${words.docsUrl}` : `a ${t.seatDays}-day seat`;
+    const product = t.product === "job" ? `the job "${words.title}"` : t.mode === "task" ? "a one-off task" : t.product === "run" ? `a commissioned run of ${words.docsUrl}` : `a ${t.seatDays}-day seat`;
     const lines = [`Sign the engagement for ${product} with agent ${t.agentId} (EIP-712, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}).`];
     if (t.product === "job") {
       const review = t.review!;
@@ -517,7 +528,13 @@ export function createClient(options: ClientOptions = {}) {
           : `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
       );
     } else if (t.product === "run") {
-      lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
+      lines.push(t.meter
+        ? `Prepay ${usdgText(price)} USDG over x402 into the desk's till ${till} for up to ${t.meter.minutes} minutes at ${usdgText(BigInt(t.meter.perMinute))} USDG per started minute. Unused minutes come back to you on delivery, and the full amount if the run fails.`
+        : `Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
+      if (t.mode === "task") lines.push(`API spending is limited to ${usdgText(BigInt(t.meter!.apiBudget!))} USDG within the price, through selected skills only.`);
+      const second = t.meter?.specialist;
+      if (second) lines.push(`The lead can hire agent ${second.agentId} (${second.wallet}) once for ${usdgText(BigInt(second.fee))} USDG. Only the lead's active minutes, delivered specialist work and settled API purchases are charged. The rest comes back to you.`, `Specialist brief: ${words.specialistBrief}`);
+      if (t.meter?.payout && !second) lines.push(`The earned amount goes to the agent wallet ${t.agentWallet}.`);
     } else {
       const usage = (t as { bill?: TermsBill | null }).bill?.usage;
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
@@ -560,7 +577,7 @@ export function createClient(options: ClientOptions = {}) {
    */
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
-    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, ...(request.parts ? { parts: request.parts } : {}), client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, ...(request.parts ? { parts: request.parts } : {}), client } : request.product === "run" ? { product: "run", mode: request.mode, skills: request.skills, apiBudget: request.apiBudget, specialist: request.specialist, docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, minutes: request.minutes, client } : { product: "seat", brief, client };
     // A local key signs for a full review without asking anyone; a wallet that would prompt is never asked here.
     const advice = await checkBrief(draft, { signal, sign: options.wallet !== undefined && !isProvider(options.wallet) }).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
@@ -1073,11 +1090,41 @@ export function createClient(options: ClientOptions = {}) {
     const stepOne = deliveryRaw ? await stepOneFormat((served as { deliverable?: { termsHash?: string } } | null)?.deliverable?.termsHash) : undefined;
     const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw, stepOne }, runCheck, missing);
     if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+    const d = offline.report.deliverable;
+    let split: Terms | undefined;
+    if (task.product === "run" || d.meter !== undefined || d.specialist !== undefined || task.payment?.specialist) {
+      try {
+        const terms = await termsOf(d.termsHash);
+        if (terms?.meter?.specialist || d.specialist !== undefined || task.payment?.specialist) {
+          split = terms;
+          const ok = terms.product === "run" && await verifiesSpecialist(terms, d, f.chainId);
+          offline.checks.push({ name: "specialist", ok, detail: ok ? "The specialist fee and API expenses match the evidence." : "Specialist work or expenses could not be verified." });
+        }
+        if (terms?.product !== "run" || terms.meter !== undefined || d.meter !== undefined) {
+          const ok = task.product === "run" && terms?.product === "run" && matchesRunBill(terms, d.meter);
+          offline.checks.push({ name: "meter", ok, detail: ok ? "The charge and refund match the reported seconds and signed rate." : "The bill does not match the terms or the reported time." });
+        }
+      } catch (error) {
+        if (error instanceof CheckFailed || error instanceof SyntaxError) offline.checks.push({ name: "meter", ok: false, detail: "The run terms are invalid." });
+        else if (error instanceof ShippedError) offline.notChecked.push({ name: "meter", detail: "Could not read the run terms." });
+        else throw error;
+      }
+    }
     let ledger: PublicClient | null = null;
     try {
       ledger = chain();
     } catch (error) {
       if (!(error instanceof ShippedError)) throw error;
+    }
+    if (split) {
+      try {
+        const receipt = await checkSplitReceipt(ledger, task, split, d, tillOf(f));
+        offline.checks.push(...receipt.checks);
+        offline.notChecked.push(...receipt.notChecked);
+      } catch (error) {
+        if (error instanceof CheckFailed) offline.checks.push({ name: "split_receipt", ok: false, detail: error.message });
+        else offline.notChecked.push({ name: "split_receipt", detail: "Could not check the payment receipt." });
+      }
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const asked = await subagentsAsked(offline.report);
@@ -1386,6 +1433,7 @@ export function createClient(options: ClientOptions = {}) {
 
   /** The terms a delivered task was hired under, read from the desk by the hash its envelope or step one carries. */
   async function termsOf(termsHash: string): Promise<Terms> {
+    if (!/^0x[0-9a-f]{64}$/i.test(termsHash)) throw new CheckFailed("terms", "Invalid terms hash.");
     const document = (await api.send("GET", `/v1/terms/${termsHash}`)).text;
     if (keccak256(stringToBytes(document)) !== termsHash) throw new CheckFailed("terms", "The terms the desk serves do not hash to the terms on the report. Nothing was sent.");
     return JSON.parse(document) as Terms;

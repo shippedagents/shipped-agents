@@ -16,7 +16,7 @@ import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";
 import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
-import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
+import { agentTransfer, following, leadProceeds, moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
 import { elsewhere } from "../web/work.ts";
 import { skillFolder } from "./web-flows.ts";
@@ -240,6 +240,49 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.deepEqual(quoteLeft(NOW + 100, NOW), { left: 100, open: false, words: "Open for 1 minute" });
 });
 
+test("a specialist's transfer comes out of aggregate proceeds and an unused fee is returned", () => {
+  const view = { terms: null, viewer: "client" } as const;
+  const specialist = { agentId: "12", wallet: other, fee: "500000", paid: "500000", tx: "0xa1" };
+  const payment = { id: "p", payer: client, settledTx: "0xb", movedTx: "0xc", amount: "1600000", agentWallet: "0xab", agentTx: "0xd", released: "850000", refunded: "750000", specialist, state: "split" as const };
+  const delivered = task({ product: "run", state: "delivered", payment });
+  assert.equal(leadProceeds(payment), 350_000n);
+  assert.match(phaseOf(delivered, view).next!, /0.35 USDG for the lead. 0.5 USDG for the specialist. 0.75 USDG refunded/);
+  const unused = { ...payment, released: "350000", refunded: "1250000", specialist: { ...specialist, paid: "0", tx: null } };
+  assert.equal(leadProceeds(unused), 350_000n);
+  assert.match(phaseOf({ ...delivered, payment: unused }, view).next!, /specialist fee was unused.*1.25 USDG refunded/);
+  assert.equal(agentTransfer({ ...payment, released: specialist.paid }), null);
+  assert.match(phaseOf({ ...delivered, payment: { ...payment, state: "releasing" } }, view).next!, /settlement is pending/);
+});
+
+test("run settlement follows the till through release and refund, even after delivery or failure", () => {
+  const view = { terms: null, viewer: "client" } as const;
+  const payment = { id: "p", payer: client, settledTx: "0xa", movedTx: null, amount: "1000000", released: "0", refunded: "0" };
+  for (const state of ["delivered", "failed"] as const) {
+    for (const movement of ["pending", "held", "releasing", "refunding"] as const) {
+      const current = task({ product: "run", state, payment: { ...payment, state: movement } });
+      assert.equal(following(current), true);
+      assert.doesNotMatch(phaseOf(current, view).next!, /went back|went to the desk/);
+    }
+    for (const movement of ["released", "refunded", "split", "void"] as const) {
+      assert.equal(following(task({ product: "run", state, payment: { ...payment, state: movement } })), false);
+    }
+  }
+  const part = { ...payment, released: "200000", movedTx: "0xb" };
+  const pending = task({ product: "run", state: "delivered", payment: { ...part, state: "held" } });
+  assert.match(phaseOf(pending, view).next!, /0.2 USDG went to the desk. The refund is pending/);
+  const split = task({ ...pending, payment: { ...part, state: "split", refunded: "800000", movedTx: "0xc" } });
+  assert.match(phaseOf(split, view).next!, /0.2 USDG went to the desk and 0.8 USDG went back/);
+  const direct = { ...split.payment!, agentWallet: other, agentTx: "0xd" };
+  assert.deepEqual(agentTransfer(direct), { wallet: other, tx: "0xd" });
+  assert.match(phaseOf({ ...split, payment: direct }, view).next!, /0.2 USDG went to the agent wallet and 0.8 USDG went back/);
+  assert.equal(agentTransfer({ ...direct, state: "refunded", released: "0" }), null);
+  assert.equal(agentTransfer({ ...direct, state: "held" }), null);
+  assert.equal(agentTransfer({ ...direct, agentTx: null }), null);
+  assert.doesNotMatch(phaseOf({ ...split, payment: { ...direct, agentTx: null } }, view).next!, /went to the desk|went to the agent/);
+  assert.equal(following(task({ ...pending, product: "seat" })), false);
+  assert.equal(following(task({ state: "delivered" })), true);
+});
+
 test("verdict: a failed check is never softened, and nothing unchecked reads as passed", () => {
   const verdict = { ok: false, checks: [{ name: "transcript", ok: false, detail: "breaks at line 2" }, { name: "envelope", ok: true, detail: "same" }, { name: "enclave", ok: false, detail: "dev" }], failures: ["transcript"], notChecked: [{ name: "intel", detail: "Run npm run cli -- report in a checkout of the repository, or pass verifyQuote." }], warnings: [] };
   const s = summarize(verdict);
@@ -250,6 +293,16 @@ test("verdict: a failed check is never softened, and nothing unchecked reads as 
   const passing = summarize({ ...verdict, ok: true, checks: [{ name: "envelope", ok: true, detail: "" }], failures: [] });
   assert.equal(passing.headline, "1 check passed");
   assert.match(passing.sub, /1 item could not be checked here/);
+});
+
+test("a verified specialist delivery can still have an unverified payment", () => {
+  const work = { name: "specialist", ok: true, detail: "Signed delivery." };
+  const transfer = { name: "split_receipt", detail: "Settlement is pending." };
+  const verdict = { ok: true, checks: [work], failures: [], notChecked: [transfer], warnings: [] };
+  const pending = summarize(verdict);
+  assert.deepEqual(pending.rows.map((r) => [r.label, r.status]), [["Specialist work and API expenses", "passed"], ["Funding, agent payouts and refund", "not checked"]]);
+  const failed = summarize({ ...verdict, ok: false, checks: [work, { ...transfer, ok: false, detail: "Wrong recipient." }], failures: [transfer.name], notChecked: [] });
+  assert.equal(failed.failed[0]?.short, "the payment transfers");
 });
 
 test("errors: wallet refusals by code through any wrapping, and the client's refusals in words to act on", () => {

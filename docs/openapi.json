@@ -516,6 +516,58 @@
                       ],
                       "additionalProperties": false
                     },
+                    "runMeter": {
+                      "description": "Prepay a time limit and get unused minutes back on delivery.",
+                      "type": "object",
+                      "properties": {
+                        "pilot": {
+                          "description": "Only the designated pilot wallet can commission and pay for metered work.",
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "perMinute": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "minMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "maxMinutes": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "tasks": {
+                          "description": "Supports one-off tasks with mode set to task, a minute ceiling and no docs URL.",
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "specialists": {
+                          "description": "A task may authorize one fixed-fee specialist under the same payment.",
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "apiMax": {
+                          "description": "Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent.",
+                          "type": "string",
+                          "pattern": "^\\d+$"
+                        },
+                        "payout": {
+                          "description": "The agent wallet receives the charge for metered runs. If absent the desk receives it.",
+                          "type": "string",
+                          "const": "agent"
+                        }
+                      },
+                      "required": [
+                        "perMinute",
+                        "minMinutes",
+                        "maxMinutes"
+                      ],
+                      "additionalProperties": false
+                    },
                     "workerBondBps": {
                       "type": "integer",
                       "minimum": -9007199254740991,
@@ -922,7 +974,7 @@
     },
     "/v1/quotes": {
       "post": {
-        "summary": "Ask for a quote: a job, a commissioned run or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
+        "summary": "Ask for a job, a product test, a one-off task by the minute or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
         "tags": [
           "hire"
         ],
@@ -1157,6 +1209,55 @@
                         "type": "string",
                         "format": "uri"
                       },
+                      "mode": {
+                        "description": "For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl.",
+                        "type": "string",
+                        "const": "task"
+                      },
+                      "skills": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 64
+                        }
+                      },
+                      "specialist": {
+                        "description": "Allow the lead to hire this other agent once for this private brief. The fee and API allowance are added to the time ceiling. Unused funds are refunded.",
+                        "type": "object",
+                        "properties": {
+                          "agent": {
+                            "type": "string",
+                            "pattern": "^[1-9]\\d{0,19}$"
+                          },
+                          "fee": {
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "brief": {
+                            "type": "string",
+                            "minLength": 20,
+                            "maxLength": 1500
+                          }
+                        },
+                        "required": [
+                          "agent",
+                          "fee",
+                          "brief"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "apiBudget": {
+                        "description": "Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero.",
+                        "type": "string",
+                        "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                      },
+                      "minutes": {
+                        "description": "Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run.",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1440
+                      },
                       "brief": {
                         "type": "string",
                         "minLength": 20,
@@ -1277,7 +1378,6 @@
                     "required": [
                       "product",
                       "client",
-                      "docsUrl",
                       "brief"
                     ],
                     "additionalProperties": false
@@ -1617,6 +1717,67 @@
                                 "x402"
                               ]
                             },
+                            "mode": {
+                              "description": "A one-off task charged by the minute without a starting docs URL.",
+                              "type": "string",
+                              "const": "task"
+                            },
+                            "meter": {
+                              "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                              "type": "object",
+                              "properties": {
+                                "minutes": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1440
+                                },
+                                "perMinute": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "payout": {
+                                  "description": "Release the charge to the agent wallet in these terms.",
+                                  "type": "string",
+                                  "const": "agent"
+                                },
+                                "specialist": {
+                                  "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string",
+                                      "pattern": "^\\d{1,78}$"
+                                    },
+                                    "wallet": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "apiBudget": {
+                                  "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                  "type": "string",
+                                  "pattern": "^\\d+$"
+                                }
+                              },
+                              "required": [
+                                "minutes",
+                                "perMinute"
+                              ],
+                              "additionalProperties": false
+                            },
                             "skills": {
                               "type": "array",
                               "items": {
@@ -1626,7 +1787,7 @@
                               }
                             },
                             "catalog": {
-                              "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                              "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -2007,6 +2168,67 @@
                                 "x402"
                               ]
                             },
+                            "mode": {
+                              "description": "A one-off task charged by the minute without a starting docs URL.",
+                              "type": "string",
+                              "const": "task"
+                            },
+                            "meter": {
+                              "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                              "type": "object",
+                              "properties": {
+                                "minutes": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 1440
+                                },
+                                "perMinute": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "payout": {
+                                  "description": "Release the charge to the agent wallet in these terms.",
+                                  "type": "string",
+                                  "const": "agent"
+                                },
+                                "specialist": {
+                                  "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string",
+                                      "pattern": "^\\d{1,78}$"
+                                    },
+                                    "wallet": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-fA-F]{40}$"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "apiBudget": {
+                                  "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                  "type": "string",
+                                  "pattern": "^\\d+$"
+                                }
+                              },
+                              "required": [
+                                "minutes",
+                                "perMinute"
+                              ],
+                              "additionalProperties": false
+                            },
                             "skills": {
                               "type": "array",
                               "items": {
@@ -2016,7 +2238,7 @@
                               }
                             },
                             "catalog": {
-                              "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                              "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                               "type": "array",
                               "items": {
                                 "type": "object",
@@ -2337,6 +2559,11 @@
                               "minLength": 1,
                               "maxLength": 1500
                             },
+                            "specialistBrief": {
+                              "type": "string",
+                              "minLength": 20,
+                              "maxLength": 1500
+                            },
                             "docsUrl": {
                               "anyOf": [
                                 {
@@ -2347,7 +2574,7 @@
                                   "type": "null"
                                 }
                               ],
-                              "description": "A run's docs address; null for a job or a seat."
+                              "description": "A commissioned product run's docs address. Null for other hires."
                             },
                             "uploads": {
                               "maxItems": 20,
@@ -2996,9 +3223,58 @@
                         "type": "string",
                         "const": "run"
                       },
+                      "mode": {
+                        "description": "For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl.",
+                        "type": "string",
+                        "const": "task"
+                      },
+                      "specialist": {
+                        "description": "Allow the lead to hire this other agent once for this private brief. The fee and API allowance are added to the time ceiling. Unused funds are refunded.",
+                        "type": "object",
+                        "properties": {
+                          "agent": {
+                            "type": "string",
+                            "pattern": "^[1-9]\\d{0,19}$"
+                          },
+                          "fee": {
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "brief": {
+                            "type": "string",
+                            "minLength": 20,
+                            "maxLength": 1500
+                          }
+                        },
+                        "required": [
+                          "agent",
+                          "fee",
+                          "brief"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "skills": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 64
+                        }
+                      },
+                      "apiBudget": {
+                        "description": "Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero.",
+                        "type": "string",
+                        "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                      },
                       "docsUrl": {
                         "type": "string",
                         "format": "uri"
+                      },
+                      "minutes": {
+                        "description": "Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run.",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1440
                       },
                       "brief": {
                         "type": "string",
@@ -3021,7 +3297,6 @@
                     },
                     "required": [
                       "product",
-                      "docsUrl",
                       "brief"
                     ],
                     "additionalProperties": false
@@ -3920,6 +4195,67 @@
                                     "x402"
                                   ]
                                 },
+                                "mode": {
+                                  "description": "A one-off task charged by the minute without a starting docs URL.",
+                                  "type": "string",
+                                  "const": "task"
+                                },
+                                "meter": {
+                                  "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                                  "type": "object",
+                                  "properties": {
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 1440
+                                    },
+                                    "perMinute": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "payout": {
+                                      "description": "Release the charge to the agent wallet in these terms.",
+                                      "type": "string",
+                                      "const": "agent"
+                                    },
+                                    "specialist": {
+                                      "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                      "type": "object",
+                                      "properties": {
+                                        "agentId": {
+                                          "type": "string",
+                                          "pattern": "^\\d{1,78}$"
+                                        },
+                                        "wallet": {
+                                          "type": "string",
+                                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                                        },
+                                        "fee": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        }
+                                      },
+                                      "required": [
+                                        "agentId",
+                                        "wallet",
+                                        "fee"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "apiBudget": {
+                                      "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                      "type": "string",
+                                      "pattern": "^\\d+$"
+                                    }
+                                  },
+                                  "required": [
+                                    "minutes",
+                                    "perMinute"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "skills": {
                                   "type": "array",
                                   "items": {
@@ -3929,7 +4265,7 @@
                                   }
                                 },
                                 "catalog": {
-                                  "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                                  "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                                   "type": "array",
                                   "items": {
                                     "type": "object",
@@ -4310,6 +4646,67 @@
                                     "x402"
                                   ]
                                 },
+                                "mode": {
+                                  "description": "A one-off task charged by the minute without a starting docs URL.",
+                                  "type": "string",
+                                  "const": "task"
+                                },
+                                "meter": {
+                                  "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                                  "type": "object",
+                                  "properties": {
+                                    "minutes": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 1440
+                                    },
+                                    "perMinute": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "payout": {
+                                      "description": "Release the charge to the agent wallet in these terms.",
+                                      "type": "string",
+                                      "const": "agent"
+                                    },
+                                    "specialist": {
+                                      "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                      "type": "object",
+                                      "properties": {
+                                        "agentId": {
+                                          "type": "string",
+                                          "pattern": "^\\d{1,78}$"
+                                        },
+                                        "wallet": {
+                                          "type": "string",
+                                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                                        },
+                                        "fee": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        }
+                                      },
+                                      "required": [
+                                        "agentId",
+                                        "wallet",
+                                        "fee"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "apiBudget": {
+                                      "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                      "type": "string",
+                                      "pattern": "^\\d+$"
+                                    }
+                                  },
+                                  "required": [
+                                    "minutes",
+                                    "perMinute"
+                                  ],
+                                  "additionalProperties": false
+                                },
                                 "skills": {
                                   "type": "array",
                                   "items": {
@@ -4319,7 +4716,7 @@
                                   }
                                 },
                                 "catalog": {
-                                  "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                                  "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                                   "type": "array",
                                   "items": {
                                     "type": "object",
@@ -4640,6 +5037,11 @@
                                   "minLength": 1,
                                   "maxLength": 1500
                                 },
+                                "specialistBrief": {
+                                  "type": "string",
+                                  "minLength": 20,
+                                  "maxLength": 1500
+                                },
                                 "docsUrl": {
                                   "anyOf": [
                                     {
@@ -4650,7 +5052,7 @@
                                       "type": "null"
                                     }
                                   ],
-                                  "description": "A run's docs address; null for a job or a seat."
+                                  "description": "A commissioned product run's docs address. Null for other hires."
                                 },
                                 "uploads": {
                                   "maxItems": 20,
@@ -5262,7 +5664,54 @@
                                     "released": {
                                       "type": "string",
                                       "pattern": "^\\d+$",
-                                      "description": "What has moved to revenue so far."
+                                      "description": "What has reached the desk or the designated agent wallet so far."
+                                    },
+                                    "agentWallet": {
+                                      "description": "For direct payouts, the agent wallet in the signed terms.",
+                                      "type": "string"
+                                    },
+                                    "specialist": {
+                                      "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                      "type": "object",
+                                      "properties": {
+                                        "agentId": {
+                                          "type": "string"
+                                        },
+                                        "wallet": {
+                                          "type": "string"
+                                        },
+                                        "fee": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "paid": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "tx": {
+                                          "type": [
+                                            "string",
+                                            "null"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "agentId",
+                                        "wallet",
+                                        "fee",
+                                        "paid",
+                                        "tx"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    "agentTx": {
+                                      "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     },
                                     "refunded": {
                                       "type": "string",
@@ -5276,7 +5725,7 @@
                                       ]
                                     },
                                     "movedTx": {
-                                      "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                      "description": "The latest transfer out of the till, including a refund.",
                                       "type": [
                                         "string",
                                         "null"
@@ -5818,6 +6267,67 @@
                             "x402"
                           ]
                         },
+                        "mode": {
+                          "description": "A one-off task charged by the minute without a starting docs URL.",
+                          "type": "string",
+                          "const": "task"
+                        },
+                        "meter": {
+                          "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                          "type": "object",
+                          "properties": {
+                            "minutes": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 1440
+                            },
+                            "perMinute": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "payout": {
+                              "description": "Release the charge to the agent wallet in these terms.",
+                              "type": "string",
+                              "const": "agent"
+                            },
+                            "specialist": {
+                              "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                              "type": "object",
+                              "properties": {
+                                "agentId": {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
+                                },
+                                "wallet": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                                },
+                                "fee": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                }
+                              },
+                              "required": [
+                                "agentId",
+                                "wallet",
+                                "fee"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "apiBudget": {
+                              "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                              "type": "string",
+                              "pattern": "^\\d+$"
+                            }
+                          },
+                          "required": [
+                            "minutes",
+                            "perMinute"
+                          ],
+                          "additionalProperties": false
+                        },
                         "skills": {
                           "type": "array",
                           "items": {
@@ -5827,7 +6337,7 @@
                           }
                         },
                         "catalog": {
-                          "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                          "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                           "type": "array",
                           "items": {
                             "type": "object",
@@ -6208,6 +6718,67 @@
                             "x402"
                           ]
                         },
+                        "mode": {
+                          "description": "A one-off task charged by the minute without a starting docs URL.",
+                          "type": "string",
+                          "const": "task"
+                        },
+                        "meter": {
+                          "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                          "type": "object",
+                          "properties": {
+                            "minutes": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 1440
+                            },
+                            "perMinute": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "payout": {
+                              "description": "Release the charge to the agent wallet in these terms.",
+                              "type": "string",
+                              "const": "agent"
+                            },
+                            "specialist": {
+                              "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                              "type": "object",
+                              "properties": {
+                                "agentId": {
+                                  "type": "string",
+                                  "pattern": "^\\d{1,78}$"
+                                },
+                                "wallet": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$"
+                                },
+                                "fee": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                }
+                              },
+                              "required": [
+                                "agentId",
+                                "wallet",
+                                "fee"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "apiBudget": {
+                              "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                              "type": "string",
+                              "pattern": "^\\d+$"
+                            }
+                          },
+                          "required": [
+                            "minutes",
+                            "perMinute"
+                          ],
+                          "additionalProperties": false
+                        },
                         "skills": {
                           "type": "array",
                           "items": {
@@ -6217,7 +6788,7 @@
                           }
                         },
                         "catalog": {
-                          "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                          "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                           "type": "array",
                           "items": {
                             "type": "object",
@@ -6625,6 +7196,11 @@
                       "minLength": 1,
                       "maxLength": 1500
                     },
+                    "specialistBrief": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 1500
+                    },
                     "docsUrl": {
                       "anyOf": [
                         {
@@ -6635,7 +7211,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "A run's docs address; null for a job or a seat."
+                      "description": "A commissioned product run's docs address. Null for other hires."
                     },
                     "uploads": {
                       "maxItems": 20,
@@ -7247,7 +7823,54 @@
                                 "released": {
                                   "type": "string",
                                   "pattern": "^\\d+$",
-                                  "description": "What has moved to revenue so far."
+                                  "description": "What has reached the desk or the designated agent wallet so far."
+                                },
+                                "agentWallet": {
+                                  "description": "For direct payouts, the agent wallet in the signed terms.",
+                                  "type": "string"
+                                },
+                                "specialist": {
+                                  "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string"
+                                    },
+                                    "wallet": {
+                                      "type": "string"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "paid": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "tx": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee",
+                                    "paid",
+                                    "tx"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "agentTx": {
+                                  "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "refunded": {
                                   "type": "string",
@@ -7261,7 +7884,7 @@
                                   ]
                                 },
                                 "movedTx": {
-                                  "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                  "description": "The latest transfer out of the till, including a refund.",
                                   "type": [
                                     "string",
                                     "null"
@@ -7821,7 +8444,54 @@
                                 "released": {
                                   "type": "string",
                                   "pattern": "^\\d+$",
-                                  "description": "What has moved to revenue so far."
+                                  "description": "What has reached the desk or the designated agent wallet so far."
+                                },
+                                "agentWallet": {
+                                  "description": "For direct payouts, the agent wallet in the signed terms.",
+                                  "type": "string"
+                                },
+                                "specialist": {
+                                  "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string"
+                                    },
+                                    "wallet": {
+                                      "type": "string"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "paid": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "tx": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee",
+                                    "paid",
+                                    "tx"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "agentTx": {
+                                  "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "refunded": {
                                   "type": "string",
@@ -7835,7 +8505,7 @@
                                   ]
                                 },
                                 "movedTx": {
-                                  "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                  "description": "The latest transfer out of the till, including a refund.",
                                   "type": [
                                     "string",
                                     "null"
@@ -8579,7 +9249,54 @@
                                 "released": {
                                   "type": "string",
                                   "pattern": "^\\d+$",
-                                  "description": "What has moved to revenue so far."
+                                  "description": "What has reached the desk or the designated agent wallet so far."
+                                },
+                                "agentWallet": {
+                                  "description": "For direct payouts, the agent wallet in the signed terms.",
+                                  "type": "string"
+                                },
+                                "specialist": {
+                                  "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string"
+                                    },
+                                    "wallet": {
+                                      "type": "string"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "paid": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "tx": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee",
+                                    "paid",
+                                    "tx"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "agentTx": {
+                                  "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "refunded": {
                                   "type": "string",
@@ -8593,7 +9310,7 @@
                                   ]
                                 },
                                 "movedTx": {
-                                  "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                  "description": "The latest transfer out of the till, including a refund.",
                                   "type": [
                                     "string",
                                     "null"
@@ -9068,7 +9785,54 @@
                                 "released": {
                                   "type": "string",
                                   "pattern": "^\\d+$",
-                                  "description": "What has moved to revenue so far."
+                                  "description": "What has reached the desk or the designated agent wallet so far."
+                                },
+                                "agentWallet": {
+                                  "description": "For direct payouts, the agent wallet in the signed terms.",
+                                  "type": "string"
+                                },
+                                "specialist": {
+                                  "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                  "type": "object",
+                                  "properties": {
+                                    "agentId": {
+                                      "type": "string"
+                                    },
+                                    "wallet": {
+                                      "type": "string"
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "paid": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "tx": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "agentId",
+                                    "wallet",
+                                    "fee",
+                                    "paid",
+                                    "tx"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "agentTx": {
+                                  "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "refunded": {
                                   "type": "string",
@@ -9082,7 +9846,7 @@
                                   ]
                                 },
                                 "movedTx": {
-                                  "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                  "description": "The latest transfer out of the till, including a refund.",
                                   "type": [
                                     "string",
                                     "null"
@@ -9902,6 +10666,67 @@
                                       "x402"
                                     ]
                                   },
+                                  "mode": {
+                                    "description": "A one-off task charged by the minute without a starting docs URL.",
+                                    "type": "string",
+                                    "const": "task"
+                                  },
+                                  "meter": {
+                                    "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                                    "type": "object",
+                                    "properties": {
+                                      "minutes": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 1440
+                                      },
+                                      "perMinute": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "payout": {
+                                        "description": "Release the charge to the agent wallet in these terms.",
+                                        "type": "string",
+                                        "const": "agent"
+                                      },
+                                      "specialist": {
+                                        "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                        "type": "object",
+                                        "properties": {
+                                          "agentId": {
+                                            "type": "string",
+                                            "pattern": "^\\d{1,78}$"
+                                          },
+                                          "wallet": {
+                                            "type": "string",
+                                            "pattern": "^0x[0-9a-fA-F]{40}$"
+                                          },
+                                          "fee": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          }
+                                        },
+                                        "required": [
+                                          "agentId",
+                                          "wallet",
+                                          "fee"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "apiBudget": {
+                                        "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                        "type": "string",
+                                        "pattern": "^\\d+$"
+                                      }
+                                    },
+                                    "required": [
+                                      "minutes",
+                                      "perMinute"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "skills": {
                                     "type": "array",
                                     "items": {
@@ -9911,7 +10736,7 @@
                                     }
                                   },
                                   "catalog": {
-                                    "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                                    "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                                     "type": "array",
                                     "items": {
                                       "type": "object",
@@ -10292,6 +11117,67 @@
                                       "x402"
                                     ]
                                   },
+                                  "mode": {
+                                    "description": "A one-off task charged by the minute without a starting docs URL.",
+                                    "type": "string",
+                                    "const": "task"
+                                  },
+                                  "meter": {
+                                    "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                                    "type": "object",
+                                    "properties": {
+                                      "minutes": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 1440
+                                      },
+                                      "perMinute": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "payout": {
+                                        "description": "Release the charge to the agent wallet in these terms.",
+                                        "type": "string",
+                                        "const": "agent"
+                                      },
+                                      "specialist": {
+                                        "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                                        "type": "object",
+                                        "properties": {
+                                          "agentId": {
+                                            "type": "string",
+                                            "pattern": "^\\d{1,78}$"
+                                          },
+                                          "wallet": {
+                                            "type": "string",
+                                            "pattern": "^0x[0-9a-fA-F]{40}$"
+                                          },
+                                          "fee": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          }
+                                        },
+                                        "required": [
+                                          "agentId",
+                                          "wallet",
+                                          "fee"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "apiBudget": {
+                                        "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                                        "type": "string",
+                                        "pattern": "^\\d+$"
+                                      }
+                                    },
+                                    "required": [
+                                      "minutes",
+                                      "perMinute"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "skills": {
                                     "type": "array",
                                     "items": {
@@ -10301,7 +11187,7 @@
                                     }
                                   },
                                   "catalog": {
-                                    "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                                    "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                                     "type": "array",
                                     "items": {
                                       "type": "object",
@@ -10622,6 +11508,11 @@
                                     "minLength": 1,
                                     "maxLength": 1500
                                   },
+                                  "specialistBrief": {
+                                    "type": "string",
+                                    "minLength": 20,
+                                    "maxLength": 1500
+                                  },
                                   "docsUrl": {
                                     "anyOf": [
                                       {
@@ -10632,7 +11523,7 @@
                                         "type": "null"
                                       }
                                     ],
-                                    "description": "A run's docs address; null for a job or a seat."
+                                    "description": "A commissioned product run's docs address. Null for other hires."
                                   },
                                   "uploads": {
                                     "maxItems": 20,
@@ -11531,7 +12422,54 @@
                                           "released": {
                                             "type": "string",
                                             "pattern": "^\\d+$",
-                                            "description": "What has moved to revenue so far."
+                                            "description": "What has reached the desk or the designated agent wallet so far."
+                                          },
+                                          "agentWallet": {
+                                            "description": "For direct payouts, the agent wallet in the signed terms.",
+                                            "type": "string"
+                                          },
+                                          "specialist": {
+                                            "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                            "type": "object",
+                                            "properties": {
+                                              "agentId": {
+                                                "type": "string"
+                                              },
+                                              "wallet": {
+                                                "type": "string"
+                                              },
+                                              "fee": {
+                                                "type": "string",
+                                                "pattern": "^\\d+$",
+                                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                              },
+                                              "paid": {
+                                                "type": "string",
+                                                "pattern": "^\\d+$",
+                                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                              },
+                                              "tx": {
+                                                "type": [
+                                                  "string",
+                                                  "null"
+                                                ]
+                                              }
+                                            },
+                                            "required": [
+                                              "agentId",
+                                              "wallet",
+                                              "fee",
+                                              "paid",
+                                              "tx"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          "agentTx": {
+                                            "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
                                           },
                                           "refunded": {
                                             "type": "string",
@@ -11545,7 +12483,7 @@
                                             ]
                                           },
                                           "movedTx": {
-                                            "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                            "description": "The latest transfer out of the till, including a refund.",
                                             "type": [
                                               "string",
                                               "null"
@@ -12152,7 +13090,54 @@
                                   "released": {
                                     "type": "string",
                                     "pattern": "^\\d+$",
-                                    "description": "What has moved to revenue so far."
+                                    "description": "What has reached the desk or the designated agent wallet so far."
+                                  },
+                                  "agentWallet": {
+                                    "description": "For direct payouts, the agent wallet in the signed terms.",
+                                    "type": "string"
+                                  },
+                                  "specialist": {
+                                    "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                    "type": "object",
+                                    "properties": {
+                                      "agentId": {
+                                        "type": "string"
+                                      },
+                                      "wallet": {
+                                        "type": "string"
+                                      },
+                                      "fee": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "paid": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "tx": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "agentId",
+                                      "wallet",
+                                      "fee",
+                                      "paid",
+                                      "tx"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "agentTx": {
+                                    "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   },
                                   "refunded": {
                                     "type": "string",
@@ -12166,7 +13151,7 @@
                                     ]
                                   },
                                   "movedTx": {
-                                    "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                    "description": "The latest transfer out of the till, including a refund.",
                                     "type": [
                                       "string",
                                       "null"
@@ -12644,7 +13629,54 @@
                                   "released": {
                                     "type": "string",
                                     "pattern": "^\\d+$",
-                                    "description": "What has moved to revenue so far."
+                                    "description": "What has reached the desk or the designated agent wallet so far."
+                                  },
+                                  "agentWallet": {
+                                    "description": "For direct payouts, the agent wallet in the signed terms.",
+                                    "type": "string"
+                                  },
+                                  "specialist": {
+                                    "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                    "type": "object",
+                                    "properties": {
+                                      "agentId": {
+                                        "type": "string"
+                                      },
+                                      "wallet": {
+                                        "type": "string"
+                                      },
+                                      "fee": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "paid": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "tx": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "agentId",
+                                      "wallet",
+                                      "fee",
+                                      "paid",
+                                      "tx"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "agentTx": {
+                                    "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   },
                                   "refunded": {
                                     "type": "string",
@@ -12658,7 +13690,7 @@
                                     ]
                                   },
                                   "movedTx": {
-                                    "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                    "description": "The latest transfer out of the till, including a refund.",
                                     "type": [
                                       "string",
                                       "null"
@@ -13259,7 +14291,54 @@
                             "released": {
                               "type": "string",
                               "pattern": "^\\d+$",
-                              "description": "What has moved to revenue so far."
+                              "description": "What has reached the desk or the designated agent wallet so far."
+                            },
+                            "agentWallet": {
+                              "description": "For direct payouts, the agent wallet in the signed terms.",
+                              "type": "string"
+                            },
+                            "specialist": {
+                              "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                              "type": "object",
+                              "properties": {
+                                "agentId": {
+                                  "type": "string"
+                                },
+                                "wallet": {
+                                  "type": "string"
+                                },
+                                "fee": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "paid": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "tx": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "agentId",
+                                "wallet",
+                                "fee",
+                                "paid",
+                                "tx"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "agentTx": {
+                              "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             },
                             "refunded": {
                               "type": "string",
@@ -13273,7 +14352,7 @@
                               ]
                             },
                             "movedTx": {
-                              "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                              "description": "The latest transfer out of the till, including a refund.",
                               "type": [
                                 "string",
                                 "null"
@@ -28908,7 +29987,82 @@
                                 "type": "integer",
                                 "minimum": -9007199254740991,
                                 "maximum": 9007199254740991,
-                                "description": "Commissioned runs whose report was delivered."
+                                "description": "Lead runs whose report was delivered."
+                              },
+                              "runs": {
+                                "description": "This desk's observations. Absent when there are none. Timing medians are null without timed runs.",
+                                "type": "object",
+                                "properties": {
+                                  "open": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991,
+                                    "description": "Current lead runs in payment, opening or working."
+                                  },
+                                  "timed": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991,
+                                    "description": "Settled, delivered lead runs with both start and delivery times."
+                                  },
+                                  "medianStartSeconds": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Median time from task creation to the first recorded model turn, including payment, opening and queue time."
+                                  },
+                                  "medianDeliverySeconds": {
+                                    "anyOf": [
+                                      {
+                                        "type": "number",
+                                        "minimum": 0
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Median time from task creation to delivery, including the wait to start."
+                                  },
+                                  "paidLeads": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991,
+                                    "description": "Delivered runs with a confirmed payout to the lead wallet and an itemized fee."
+                                  },
+                                  "paidSpecialistCalls": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 9007199254740991,
+                                    "description": "Specialist assignments with a confirmed fee transfer."
+                                  },
+                                  "leadPaid": {
+                                    "type": "string",
+                                    "pattern": "^\\d+$",
+                                    "description": "Lead payouts in USDG base units, excluding specialist fees and separately billed API costs."
+                                  },
+                                  "specialistPaid": {
+                                    "type": "string",
+                                    "pattern": "^\\d+$",
+                                    "description": "Confirmed specialist fees in USDG base units."
+                                  }
+                                },
+                                "required": [
+                                  "open",
+                                  "timed",
+                                  "medianStartSeconds",
+                                  "medianDeliverySeconds",
+                                  "paidLeads",
+                                  "paidSpecialistCalls",
+                                  "leadPaid",
+                                  "specialistPaid"
+                                ],
+                                "additionalProperties": false
                               },
                               "seatMonths": {
                                 "type": "integer",
@@ -31018,7 +32172,54 @@
                                   "released": {
                                     "type": "string",
                                     "pattern": "^\\d+$",
-                                    "description": "What has moved to revenue so far."
+                                    "description": "What has reached the desk or the designated agent wallet so far."
+                                  },
+                                  "agentWallet": {
+                                    "description": "For direct payouts, the agent wallet in the signed terms.",
+                                    "type": "string"
+                                  },
+                                  "specialist": {
+                                    "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                                    "type": "object",
+                                    "properties": {
+                                      "agentId": {
+                                        "type": "string"
+                                      },
+                                      "wallet": {
+                                        "type": "string"
+                                      },
+                                      "fee": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "paid": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "tx": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "agentId",
+                                      "wallet",
+                                      "fee",
+                                      "paid",
+                                      "tx"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "agentTx": {
+                                    "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   },
                                   "refunded": {
                                     "type": "string",
@@ -31032,7 +32233,7 @@
                                     ]
                                   },
                                   "movedTx": {
-                                    "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                                    "description": "The latest transfer out of the till, including a refund.",
                                     "type": [
                                       "string",
                                       "null"
@@ -31971,7 +33172,54 @@
                         "released": {
                           "type": "string",
                           "pattern": "^\\d+$",
-                          "description": "What has moved to revenue so far."
+                          "description": "What has reached the desk or the designated agent wallet so far."
+                        },
+                        "agentWallet": {
+                          "description": "For direct payouts, the agent wallet in the signed terms.",
+                          "type": "string"
+                        },
+                        "specialist": {
+                          "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                          "type": "object",
+                          "properties": {
+                            "agentId": {
+                              "type": "string"
+                            },
+                            "wallet": {
+                              "type": "string"
+                            },
+                            "fee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "paid": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "tx": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "agentId",
+                            "wallet",
+                            "fee",
+                            "paid",
+                            "tx"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "agentTx": {
+                          "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "refunded": {
                           "type": "string",
@@ -31985,7 +33233,7 @@
                           ]
                         },
                         "movedTx": {
-                          "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                          "description": "The latest transfer out of the till, including a refund.",
                           "type": [
                             "string",
                             "null"
@@ -39281,7 +40529,54 @@
                   "released": {
                     "type": "string",
                     "pattern": "^\\d+$",
-                    "description": "What has moved to revenue so far."
+                    "description": "What has reached the desk or the designated agent wallet so far."
+                  },
+                  "agentWallet": {
+                    "description": "For direct payouts, the agent wallet in the signed terms.",
+                    "type": "string"
+                  },
+                  "specialist": {
+                    "description": "The reserved fee and confirmed transfer to the second agent. Included in released.",
+                    "type": "object",
+                    "properties": {
+                      "agentId": {
+                        "type": "string"
+                      },
+                      "wallet": {
+                        "type": "string"
+                      },
+                      "fee": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      "paid": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      "tx": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "agentId",
+                      "wallet",
+                      "fee",
+                      "paid",
+                      "tx"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "agentTx": {
+                    "description": "The initial transfer to the agent wallet, once confirmed. The desk controls the wallet.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "refunded": {
                     "type": "string",
@@ -39295,7 +40590,7 @@
                     ]
                   },
                   "movedTx": {
-                    "description": "The transaction that moved the payment out of the till, to revenue or back to the payer.",
+                    "description": "The latest transfer out of the till, including a refund.",
                     "type": [
                       "string",
                       "null"
@@ -39731,6 +41026,67 @@
                       "x402"
                     ]
                   },
+                  "mode": {
+                    "description": "A one-off task charged by the minute without a starting docs URL.",
+                    "type": "string",
+                    "const": "task"
+                  },
+                  "meter": {
+                    "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                    "type": "object",
+                    "properties": {
+                      "minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1440
+                      },
+                      "perMinute": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      "payout": {
+                        "description": "Release the charge to the agent wallet in these terms.",
+                        "type": "string",
+                        "const": "agent"
+                      },
+                      "specialist": {
+                        "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string",
+                            "pattern": "^\\d{1,78}$"
+                          },
+                          "wallet": {
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F]{40}$"
+                          },
+                          "fee": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "wallet",
+                          "fee"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "apiBudget": {
+                        "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                        "type": "string",
+                        "pattern": "^\\d+$"
+                      }
+                    },
+                    "required": [
+                      "minutes",
+                      "perMinute"
+                    ],
+                    "additionalProperties": false
+                  },
                   "skills": {
                     "type": "array",
                     "items": {
@@ -39740,7 +41096,7 @@
                     }
                   },
                   "catalog": {
-                    "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                    "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -40121,6 +41477,67 @@
                       "x402"
                     ]
                   },
+                  "mode": {
+                    "description": "A one-off task charged by the minute without a starting docs URL.",
+                    "type": "string",
+                    "const": "task"
+                  },
+                  "meter": {
+                    "description": "A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure.",
+                    "type": "object",
+                    "properties": {
+                      "minutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1440
+                      },
+                      "perMinute": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      "payout": {
+                        "description": "Release the charge to the agent wallet in these terms.",
+                        "type": "string",
+                        "const": "agent"
+                      },
+                      "specialist": {
+                        "description": "Signed reservation for one other agent, payable only on delivery of its work.",
+                        "type": "object",
+                        "properties": {
+                          "agentId": {
+                            "type": "string",
+                            "pattern": "^\\d{1,78}$"
+                          },
+                          "wallet": {
+                            "type": "string",
+                            "pattern": "^0x[0-9a-fA-F]{40}$"
+                          },
+                          "fee": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                          }
+                        },
+                        "required": [
+                          "agentId",
+                          "wallet",
+                          "fee"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "apiBudget": {
+                        "description": "The total USDG an agent may pay for x402 calls on a one-off task. Included in the price.",
+                        "type": "string",
+                        "pattern": "^\\d+$"
+                      }
+                    },
+                    "required": [
+                      "minutes",
+                      "perMinute"
+                    ],
+                    "additionalProperties": false
+                  },
                   "skills": {
                     "type": "array",
                     "items": {
@@ -40130,7 +41547,7 @@
                     }
                   },
                   "catalog": {
-                    "description": "A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
+                    "description": "The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version.",
                     "type": "array",
                     "items": {
                       "type": "object",
@@ -40451,6 +41868,11 @@
                     "minLength": 1,
                     "maxLength": 1500
                   },
+                  "specialistBrief": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 1500
+                  },
                   "docsUrl": {
                     "anyOf": [
                       {
@@ -40461,7 +41883,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "A run's docs address; null for a job or a seat."
+                    "description": "A commissioned product run's docs address. Null for other hires."
                   },
                   "uploads": {
                     "maxItems": 20,
@@ -41156,6 +42578,55 @@
                 "type": "string",
                 "format": "uri"
               },
+              "mode": {
+                "description": "For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl.",
+                "type": "string",
+                "const": "task"
+              },
+              "skills": {
+                "maxItems": 20,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              },
+              "specialist": {
+                "description": "Allow the lead to hire this other agent once for this private brief. The fee and API allowance are added to the time ceiling. Unused funds are refunded.",
+                "type": "object",
+                "properties": {
+                  "agent": {
+                    "type": "string",
+                    "pattern": "^[1-9]\\d{0,19}$"
+                  },
+                  "fee": {
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  },
+                  "brief": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 1500
+                  }
+                },
+                "required": [
+                  "agent",
+                  "fee",
+                  "brief"
+                ],
+                "additionalProperties": false
+              },
+              "apiBudget": {
+                "description": "Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero.",
+                "type": "string",
+                "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+              },
+              "minutes": {
+                "description": "Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run.",
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1440
+              },
               "brief": {
                 "type": "string",
                 "minLength": 20,
@@ -41276,7 +42747,6 @@
             "required": [
               "product",
               "client",
-              "docsUrl",
               "brief"
             ],
             "additionalProperties": false

@@ -13,7 +13,7 @@ import { listOf } from "../verdict.ts";
 import { checkPicked, readPicked, type Report } from "../skills.ts";
 import { retryable, walkDropped, type DroppedEntry, type Staged } from "../uploads.ts";
 import { Addr, Button, described, download, Field, Loading, Notice, ProblemNotice, Stamp } from "../ui.tsx";
-import { FolderPick } from "./seat-tools.tsx";
+import { FolderPick } from "./skill-folder.tsx";
 
 // A seat's own skills in the build sheet: a folder dropped or chosen, checked in the page before anything leaves it,
 // staged with its files kept in this browser, and uploaded once the seat is active.

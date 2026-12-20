@@ -112,9 +112,9 @@ function moduleOf([file]: { path: string; contents: Uint8Array }[]) {
   return { name, bytes: file!.contents, integrity: `sha384-${sha(file!.contents, "sha384", "base64")}` };
 }
 
-/** Deferred UI shares the app's context and JSX runtime. Only imports through its host are allowed. */
-async function uiModule(name: "workroom" | "team") {
-  const parts = `web/pages/${name}-parts.tsx`;
+/** Deferred UI shares the app's context and JSX runtime. Only its own files and imports through its host are allowed. */
+async function uiModule(name: "workroom" | "team" | "seat" | "start" | "list" | "terms" | "task", parts = `web/pages/${name}-parts.tsx`, own: string[] = []) {
+  const local = new Set(own.map((path) => resolve(ROOT, path)));
   const source = `web/pages/${name}-host.ts`;
   const names = Object.values((await build({ absWorkingDir: ROOT, entryPoints: [source], bundle: false, write: false, metafile: true, outdir: "dist", format: "esm", logLevel: "silent" })).metafile.outputs)[0]!.exports;
   const host = resolve(ROOT, source);
@@ -125,6 +125,7 @@ async function uiModule(name: "workroom" | "team") {
       b.onResolve({ filter: new RegExp(`^${name}$`) }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: name } : undefined));
       b.onResolve({ filter: /.*/ }, (args) => {
         if (args.namespace === name) return args.path === "host" ? { path: "host", namespace: name } : undefined;
+        if (local.has(resolve(args.resolveDir, args.path))) return;
         if (args.path === "preact/jsx-runtime" || resolve(args.resolveDir, args.path) === host) return { path: "host", namespace: name };
         return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The ${name} module takes what it uses from the app: export it from ${source}.` }] };
       });
@@ -255,11 +256,20 @@ async function runCheckModule() {
 }
 
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
-  const figure = await figureModule();
-  const workroom = await uiModule("workroom");
-  const team = await uiModule("team");
-  const checker = await checkerModule();
-  const runCheck = await runCheckModule();
+  const modules = {
+    FIGURE3D: await figureModule(),
+    WORKROOM: await uiModule("workroom"),
+    START_FORM: await uiModule("start"),
+    LIST_FORM: await uiModule("list"),
+    TEAM_FORM: await uiModule("team"),
+    TERMS_FORM: await uiModule("terms"),
+    TASK_ACTIONS: await uiModule("task"),
+    SEAT_TOOLS: await uiModule("seat", "web/pages/seat-tools.tsx", ["web/schedule.ts", "src/schedule.ts", "src/plural.ts", "src/errors.ts"]),
+    SKILL_CHECKER: await checkerModule(),
+    RUN_CHECK: await runCheckModule(),
+  };
+  const define: Record<string, string> = { "process.env.NODE_ENV": '"production"' };
+  for (const [key, file] of Object.entries(modules)) define[key] = JSON.stringify({ src: `/web/${file.name}`, integrity: file.integrity });
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { app: "web/main.tsx", styles: "web/styles.css" },
@@ -280,7 +290,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), TEAM_FORM: JSON.stringify({ src: `/web/${team.name}`, integrity: team.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }), RUN_CHECK: JSON.stringify({ src: `/web/${runCheck.name}`, integrity: runCheck.integrity }) },
+    define,
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
@@ -288,11 +298,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
 
   const files = new Map<string, Uint8Array>();
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
-  for (const file of [figure, figure.clip, figure.still]) files.set(file.name, file.bytes);
-  files.set(workroom.name, workroom.bytes);
-  files.set(team.name, team.bytes);
-  files.set(checker.name, checker.bytes);
-  files.set(runCheck.name, runCheck.bytes);
+  for (const file of [...Object.values(modules), modules.FIGURE3D.clip, modules.FIGURE3D.still]) files.set(file.name, file.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
   // The app's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
@@ -361,7 +367,7 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", TEAM_FORM: "null", WORKROOM: "null", SKILL_CHECKER: "null", RUN_CHECK: "null" },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", START_FORM: "null", LIST_FORM: "null", SEAT_TOOLS: "null", TEAM_FORM: "null", TERMS_FORM: "null", TASK_ACTIONS: "null", WORKROOM: "null", SKILL_CHECKER: "null", RUN_CHECK: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: [englishOnly, unusedZod],
     logLevel: "silent",

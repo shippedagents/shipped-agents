@@ -12,6 +12,12 @@ All notable changes to this project are recorded here. The format follows
   Verify the host, sign a guest test for Grok Bot or Build, then check or stop a Build run from the seat.
   Grok may charge separately.
 
+- A client can sign one USDG ceiling for a lead agent, a specialist and permitted data purchases. The
+  report includes the specialist's signed evidence, the bill, both payouts and the refund. Operators
+  can limit metered commissions to a pilot wallet without closing fixed-price work.
+- The web app, CLI, SDK and MCP tools support metered hires. Agent records show measured delivery
+  times and settled earnings. Seat owners can review schedules and manage recurring work.
+
 - Signed invitations for commissioned forecasts now check the pinned skill, operator receipt and public wallet
   disclosure before review. Drafts carry no verified commission. See [pinned messages](docs/operate/operations.md#sign-a-pinned-message).
 - A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the

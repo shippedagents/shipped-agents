@@ -15,7 +15,7 @@ import { deskHiring, quoteView, remoteHiring, type Hiring } from "../src/hiring.
 import { createMcpServer, mountMcp, MCP_VERSION, NO_KEYS, type McpOptions, type Verify } from "../src/mcp.ts";
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
-import { fakeDesk, recording } from "./fake-desk.ts";
+import { fakeDesk, recording, SPECIALIST_WALLET } from "./fake-desk.ts";
 import { hireWorld } from "./hire-world.ts";
 
 type Result = { content: { type: string; text: string }[]; isError?: boolean };
@@ -310,6 +310,9 @@ test("a payment the desk could not check because the chain did not answer comes 
     const { spending: _, ...status } = body(await call(mcp, "wallet_status", {}));
     assert.deepEqual(status, { wallet: buyer.address, limit: "14", spent: "0", left: "14" });
 
+    const changed = await call(mcp, "commission_run", { ...run, resumeQuoteId: quoteId, minutes: 10 });
+    assert.match(text(changed), /^bad_resume:/);
+    assert.equal(await h.balance(buyer.address), before);
     const paid = body(await call(mcp, "commission_run", { ...run, resumeQuoteId: quoteId }));
     assert.equal(paid.quoteId, quoteId);
     assert.equal(before - (await h.balance(buyer.address)), 2_000_000n);
@@ -409,4 +412,248 @@ test("over stdio it stays read-and-quote until both a key and a limit are set", 
   } finally {
     await zero.close();
   }
+});
+
+test("planning checks the live roster and budget before a metered quote and signs nothing", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10" } });
+  desk.tamper.intercept = (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/agents") return Response.json({ agents: [
+      { agentId: "1", free: true, takes: ["run", "job"] },
+      { agentId: "2", free: false, takes: ["run"] },
+      { agentId: "3", free: true, takes: ["seat"] },
+    ] });
+    if (path === "/v1/capacity") return Response.json({ agents: 0 });
+  };
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const mcp = await connected({ client, hiring: remoteHiring("https://desk.test", desk.fetch) });
+  const plan = body(await call(mcp, "plan_hire", { product: "run", maxPrice: "0.99", minutes: 10 }));
+  assert.equal(plan.upFrontUSDG, "1");
+  assert.equal(plan.available, 1);
+  assert.equal(plan.meter.perMinuteUSDG, "0.1");
+  assert.equal(plan.console, "https://desk.test/hire#product=run&minutes=10");
+  assert.equal(plan.reserved, false);
+  assert.ok(plan.blockers.some((s: string) => s.includes("budget")));
+  assert.equal(body(await call(mcp, "plan_hire", { product: "job" })).available, 0);
+  assert.equal(body(await call(mcp, "plan_hire", { product: "seat" })).upFrontUSDG, "3");
+  assert.match(text(await call(mcp, "plan_hire", { product: "run", minutes: 2 })), /bad_minutes/);
+  assert.match(text(await call(mcp, "plan_hire", { product: "job", minutes: 10 })), /meter_unavailable/);
+  assert.ok(desk.requests.every((r) => r.method === "GET"));
+  const quote = body(await call(mcp, "quote", { product: "run", client: job.client, minutes: 10, docsUrl: "https://docs.example.com/", brief: "Test the quickstart and list each blocked step." }));
+  assert.deepEqual(quote.terms.meter, { minutes: 10, perMinute: "100000" });
+  assert.equal(quote.terms.price.amount, "1000000");
+  assert.equal(desk.payments.length, 0);
+});
+
+test("MCP plans and quotes one-off tasks with an included API limit and no docs URL", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10" } });
+  desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents: [] }) : undefined;
+  const shipped = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const mcp = await connected({ client: shipped, hiring: remoteHiring("https://desk.test", desk.fetch) });
+  const task = { product: "run", mode: "task", minutes: 10, skills: ["prices"], apiBudget: "0.05" };
+  const plan = body(await call(mcp, "plan_hire", task));
+  assert.equal(plan.console, "https://desk.test/hire#product=run&mode=task&minutes=10&apiBudget=0.05&skills=prices");
+  assert.equal(plan.upFrontUSDG, "1");
+  const ask = { ...task, client, brief: "Summarize last week's exchange prices with sources." };
+  const quote = body(await call(mcp, "quote", ask));
+  assert.equal(quote.terms.mode, "task");
+  assert.equal(quote.terms.price.amount, "1000000");
+  assert.deepEqual(quote.terms.skills, task.skills);
+  assert.deepEqual(quote.terms.meter, { minutes: 10, perMinute: "100000", apiBudget: "50000" });
+  const before = desk.requests.length;
+  for (const change of [{ minutes: undefined }, { docsUrl: "https://example.org" }, { mode: undefined, docsUrl: "https://example.org" }]) {
+    assert.ok((await call(mcp, "quote", { ...ask, ...change })).isError);
+  }
+  assert.equal(desk.requests.length, before);
+  assert.equal(desk.payments.length, 0);
+});
+
+test("commission_run checks task pricing and refuses a changed budget, skills or mode on resume", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent" } });
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit: "1" });
+  const mcp = await connected({ client: shipped, signing: { address: signer.address, limit: 1_000_000n } });
+  const brief = "Summarize last week's exchange prices with sources.";
+  const task = { mode: "task", minutes: 10, skills: ["prices"], apiBudget: "0.05", ownPayees: [agentWallet], brief };
+  for (const ask of [{ ...task, minutes: undefined }, { ...task, docsUrl: "https://example.org" }, { brief, docsUrl: "https://example.org", skills: [] }]) {
+    assert.ok((await call(mcp, "commission_run", ask)).isError);
+  }
+  assert.equal(desk.requests.length, 0);
+  assert.ok((await call(mcp, "commission_run", { ...task, maxPrice: "0.99" })).isError);
+  assert.equal(desk.payments.length, 0);
+  const result = await call(mcp, "commission_run", { ...task, maxPrice: "1" });
+  assert.ok(!result.isError, text(result));
+  const paid = body(result);
+  assert.equal(paid.price, "1");
+  assert.equal(paid.mode, "task");
+  assert.deepEqual(paid.meter, { minutes: 10, perMinute: "100000", apiBudget: "50000", payout: "agent" });
+  assert.equal(shipped.spent(), 1_000_000n);
+  assert.equal(desk.payments.length, 1);
+  const before = desk.requests.length;
+  for (const change of [{ apiBudget: "0" }, { skills: ["other"] }, { minutes: 9 }, { mode: undefined, skills: undefined, apiBudget: undefined, docsUrl: "https://example.org" }]) {
+    const changed = await call(mcp, "commission_run", { ...task, ...change, resumeQuoteId: paid.quoteId });
+    assert.match(text(changed), /^bad_resume:/);
+  }
+  assert.equal(desk.requests.length, before);
+  const repeated = body(await call(mcp, "commission_run", { ...task, resumeQuoteId: paid.quoteId }));
+  assert.equal(repeated.task.id, paid.task.id);
+  assert.equal(desk.payments.length, 1);
+});
+
+test("MCP shows a specialist's exact ceiling and honors the approved terms on resume", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent" } });
+  const agents = ["12", "13"].map(agentId => ({ agentId, free: true, takes: ["run"] }));
+  desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit: "1.250001" });
+  const mcp = await connected({ client: shipped, signing: { address: signer.address, limit: 1_250_001n }, hiring: remoteHiring("https://desk.test", desk.fetch) });
+  const brief = "Summarize last week's exchange prices with sources.";
+  const specialist = { agent: "13", fee: "0.200001", brief: "Compare the closing prices for the last two Fridays." };
+  const task = { mode: "task", agent: "12", minutes: 10, apiBudget: "0.05", skills: ["prices"], specialist };
+  const plan = body(await call(mcp, "plan_hire", { product: "run", ...task, specialist: { agent: "13", fee: specialist.fee } }));
+  assert.equal(plan.upFrontUSDG, "1.250001");
+  assert.equal(plan.available, 1);
+  const quote = body(await call(mcp, "quote", { product: "run", ...task, client, brief }));
+  assert.equal(quote.private.specialistBrief, specialist.brief);
+  assert.equal(quote.terms.specialistBrief, undefined);
+  assert.equal(quote.terms.price.amount, "1250001");
+  assert.deepEqual(quote.terms.meter.specialist, { agentId: "13", wallet: SPECIALIST_WALLET, fee: "200001" });
+  const count = desk.requests.length;
+  for (const change of [
+    { mode: undefined, docsUrl: "https://example.org" }, { agent: "013" }, { specialist: { ...specialist, fee: "0" } },
+    { specialist: { ...specialist, brief: "short" } }, { specialist: { ...specialist, wallet: agentWallet } },
+  ]) assert.ok((await call(mcp, "commission_run", { ...task, brief, ...change })).isError);
+  assert.equal(desk.requests.length, count);
+  assert.ok((await call(mcp, "commission_run", { ...task, brief, maxPrice: "1.25" })).isError);
+  assert.equal(desk.payments.length, 0);
+  assert.equal(shipped.spent(), 0n);
+  const result = await call(mcp, "commission_run", { ...task, brief, maxPrice: plan.upFrontUSDG });
+  assert.ok(!result.isError, text(result));
+  const paid = body(result);
+  assert.deepEqual(paid.meter.specialist, quote.terms.meter.specialist);
+  assert.equal(paid.price, plan.upFrontUSDG);
+  assert.equal(shipped.spent(), 1_250_001n);
+  const before = desk.requests.length;
+  for (const revised of [undefined, { ...specialist, fee: "0.01" }, { ...specialist, agent: "14" }, { ...specialist, brief }]) {
+    const changed = await call(mcp, "commission_run", { ...task, brief, specialist: revised, resumeQuoteId: paid.quoteId });
+    assert.match(text(changed), /^bad_resume:/);
+  }
+  assert.equal(desk.requests.length, before);
+  assert.equal(desk.payments.length, 1);
+});
+
+test("a large roster is searchable in one read per page without fetching every agent record", async () => {
+  const desk = fakeDesk();
+  const agents = Array.from({ length: 200 }, (_, i) => ({
+    agentId: String(i + 1), takes: [i < 190 ? "run" : "seat"], free: i !== 0, skills: i % 2 ? [{ name: "Research" }] : [],
+  }));
+  desk.tamper.intercept = (request) => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const mcp = await connected({ client });
+  const filter = { product: "run", skill: "research" };
+  const first = body(await call(mcp, "find_agents", filter));
+  assert.equal(first.total, 95);
+  assert.equal(first.agents.length, 10);
+  assert.equal(first.next, "20");
+  agents[19]!.free = false;
+  const second = body(await call(mcp, "find_agents", { ...filter, after: first.next }));
+  assert.equal(second.agents[0].agentId, "22");
+  const last = body(await call(mcp, "find_agents", { product: "seat" }));
+  assert.equal(last.total, 10);
+  assert.equal(last.next, null);
+  assert.equal(desk.requests.length, 3);
+});
+
+test("find_agents applies minimum run samples and confirmed specialist counts before paging", async () => {
+  const desk = fakeDesk();
+  const agents = Array.from({ length: 28 }, (_, i) => ({
+    agentId: String(i + 1), free: i !== 0, takes: ["run"], skills: [{ name: "Research" }],
+    record: i === 1 ? {} : { runs: { timed: i, paidSpecialistCalls: i % 2 } },
+  }));
+  desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const mcp = await connected({ client: createClient({ desk: "https://desk.test", fetch: desk.fetch }) });
+  const criteria = { product: "run", skill: "research", minTimedRuns: 5, minPaidSpecialistCalls: 1 };
+  const first = body(await call(mcp, "find_agents", criteria));
+  assert.equal(first.total, 12);
+  assert.equal(first.agents[0].agentId, "6");
+  assert.equal(first.next, "24");
+  const second = body(await call(mcp, "find_agents", { ...criteria, after: first.next }));
+  assert.deepEqual(second.agents.map((a: { agentId: string }) => a.agentId), ["26", "28"]);
+  assert.equal(second.next, null);
+  assert.match(text(await call(mcp, "find_agents", { ...criteria, product: "seat" })), /bad_request/);
+  assert.equal(desk.requests.length, 2);
+});
+
+test("Priors credit is a separate, explicit mainnet read with an optional owner handoff", async () => {
+  const desk = fakeDesk();
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const seen: string[] = [];
+  const priors: NonNullable<McpOptions["priors"]> = async (agentId) => {
+    seen.push(agentId);
+    return { agentId, chain: "eip155:4663", timestamp: 1234, block: 100, verdict: "no record", record: null, url: `https://priors.trade/agent?id=${agentId}` };
+  };
+  const mcp = await connected({ client, priors });
+  assert.equal((await call(mcp, "priors_credit", { agentId: "1&x=2" })).isError, true);
+  assert.deepEqual(seen, []);
+  const first = body(await call(mcp, "priors_credit", { agentId: "26970" }));
+  assert.equal(first.record, null);
+  assert.equal(first.ownerSetup, undefined);
+  assert.equal(first.autoRepay, undefined);
+  const own = body(await call(mcp, "priors_credit", { agentId: "42", ownerSetup: true }));
+  assert.equal(own.ownerSetup, "https://priors.trade/invite?id=42&bond=42#bond");
+  assert.equal(own.autoRepay.ownerReviewUrl, "https://go.priors.trade/account#ac-auto");
+  const dev = await connected({ client, priors, runtime: "scripted" });
+  assert.ok(!(await dev.listTools()).tools.some((t) => t.name === "priors_credit"));
+  assert.deepEqual(seen, ["26970", "42"]);
+  assert.ok(desk.requests.every((r) => r.method === "GET"));
+});
+
+test("Priors loan reviews require explicit ownership and reject extra fields before contacting Priors", async () => {
+  const desk = fakeDesk();
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
+  const seen: unknown[] = [];
+  const prepare: NonNullable<McpOptions["prepare"]> = async (ask) => {
+    seen.push(ask);
+    throw new DeskError(409, "priors_not_ready", "No offer.");
+  };
+  const mcp = await connected({ client, prepare });
+  const loan = { agentId: "42", amount: "12.5", days: 7 };
+  for (const args of [loan, { ...loan, ownerConfirmed: false }, { ...loan, ownerConfirmed: true, days: 3 }, { ...loan, ownerConfirmed: true, privateKey: "refuse" }]) {
+    assert.ok((await call(mcp, "priors_prepare_borrow", args)).isError);
+  }
+  assert.ok((await call(mcp, "priors_prepare_repay", { ...loan, ownerConfirmed: true })).isError);
+  assert.deepEqual(seen, []);
+  assert.match(text(await call(mcp, "priors_prepare_borrow", { ...loan, ownerConfirmed: true })), /^priors_not_ready:/);
+  assert.match(text(await call(mcp, "priors_prepare_repay", { agentId: "42", ownerConfirmed: true })), /^priors_not_ready:/);
+  assert.deepEqual(seen, [{ action: "borrow", ...loan }, { action: "repay", agentId: "42" }]);
+  assert.equal(desk.payments.length, 0);
+});
+
+test("only seats enabled for recurring work can be scheduled from a signing MCP server", async () => {
+  const desk = fakeDesk();
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch, wallet: signer.wallet, limit: "1" });
+  const signing = { address: signer.address, limit: 1_000_000n };
+  const hosted = await connected({ client });
+  const normal = await connected({ client, signing });
+  const enabled = await connected({ client, signing: { ...signing, scheduleSeats: ["12"] } });
+  assert.ok(!(await hosted.listTools()).tools.some((t) => t.name.startsWith("seat_")));
+  const tools = (await normal.listTools()).tools.map((t) => t.name);
+  assert.ok(tools.includes("seat_schedules"));
+  assert.ok(!tools.includes("seat_add_schedule") && !tools.includes("seat_delete_schedule"));
+  const instruction = { text: "Check the docs and report any changes.", days: ["mon"], times: ["08:00"], timeZone: "UTC" };
+  const scheduleId = "fe3bd44c-c051-44f4-97a3-270b405ac83c";
+  assert.equal((await call(enabled, "seat_add_schedule", { agentId: "13", ...instruction })).isError, true);
+  assert.equal((await call(enabled, "seat_delete_schedule", { agentId: "13", scheduleId })).isError, true);
+  assert.equal(signer.signed.length, 0);
+  desk.tamper.intercept = (request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/seats/12/schedules") return Response.json(request.method === "GET" ? { schedules: [] } : { schedule: { id: scheduleId } });
+    if (path === `/v1/seats/12/schedules/${scheduleId}/delete`) return Response.json({ deleted: scheduleId });
+  };
+  assert.deepEqual(body(await call(enabled, "seat_schedules", { agentId: "12" })).schedules, []);
+  assert.equal(body(await call(enabled, "seat_add_schedule", { agentId: "12", ...instruction })).schedule.id, scheduleId);
+  assert.equal(body(await call(enabled, "seat_delete_schedule", { agentId: "12", scheduleId })).deleted, scheduleId);
+  assert.equal(signer.signed.length, 3);
+  assert.equal(client.spent(), 0n);
 });

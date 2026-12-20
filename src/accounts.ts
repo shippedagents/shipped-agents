@@ -223,8 +223,8 @@ export type GasBook = ReturnType<typeof gasBook>;
  *   agent beyond the bond the agent posted (all of it when it posted none), Shipped's fee on it included.
  * - made_good: the part of that payback the registry did not credit the agent over the bond it kept, Shipped's fee,
  *   which came out of the agent's float. With a bond posted, that fee is its lost bond instead.
- * - revenue: what Shipped earned. That is the till's releases for runs and seats, and each job's pay as its agent sweeps
- *   it to the revenue wallet or the bond pool: what the registry paid for the job less the bond it returned, net of
+ * - revenue: what Shipped earned. The till releases runs and seats to revenue or, labelled agent_wallet, to the run's
+ *   worker. A specialist's fee is credited to its own agent as specialist_wallet. A job earns as the agent sweeps it to revenue or the bond pool: pay less the bond returned, net of
  *   every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
  *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue, these three fees and a
@@ -364,8 +364,11 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
     for (const p of all<{ task_id: string; amount: string; created_at: number }>("select task_id, amount, created_at from till_payments where settle_tx is not null and created_at >= ? and created_at < ?", period.from, period.to)) {
       add({ item: "taken", label: "", taskId: p.task_id, ...home, units: BigInt(p.amount), at: p.created_at });
     }
-    for (const m of all<{ task_id: string; kind: string; value: string; created_at: number }>("select p.task_id, m.kind, m.value, m.created_at from till_moves m join till_payments p on p.id = m.payment_id where m.state = 'done' and m.created_at >= ? and m.created_at < ?", period.from, period.to)) {
-      add({ item: m.kind === "release" ? "revenue" : "refunded", label: "", taskId: m.task_id, ...home, units: BigInt(m.value), at: m.created_at });
+    for (const m of all<{ task_id: string; agent_wallet: string | null; specialist: string | null; kind: string; value: string; created_at: number }>(
+      "select p.task_id, p.agent_wallet, case when m.kind = 'release' and m.to_address = p.specialist_wallet then p.specialist_id end as specialist, m.kind, m.value, m.created_at from till_moves m join till_payments p on p.id = m.payment_id where m.state = 'done' and m.created_at >= ? and m.created_at < ?", period.from, period.to,
+    )) {
+      const label = m.specialist ? "specialist_wallet" : m.kind === "release" && m.agent_wallet ? "agent_wallet" : "";
+      add({ item: m.kind === "release" ? "revenue" : "refunded", label, taskId: m.task_id, agentId: m.specialist, ...home, units: BigInt(m.value), at: m.created_at });
     }
 
     const bonds = new Map<string, { units: bigint; chainId: number; asset: Address }>();
@@ -389,6 +392,11 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
           if (taskId && !parts) paidBack.set(taskId, (paidBack.get(taskId) ?? 0n) + base.units);
         }
         if (e.kind === "sweep" || e.kind === "return") {
+          // A run earned when the till paid its worker. Moving that balance again is an internal transfer.
+          if (taskId && taskOf(taskId)?.product === "run" && db.prepare("select 1 from till_payments where task_id = ? and agent_tx is not null").get(taskId)) {
+            if (e.kind === "return") add({ ...base, item: "to_pool", label: "" });
+            continue;
+          }
           // An agent sends the bond pool the bond a job gave back together with the job's pay, and its surplus. Only the
           // pay is revenue: the rest is the pool's own money, moving between Shipped's wallets.
           const split = taskId ? all<{ bond_back: string; revenue: string }>("select bond_back, revenue from job_settlements where task_id = ?", taskId)[0] : undefined;

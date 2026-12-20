@@ -2,6 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { submitHash, type ProductInput } from "../src/catalog.ts";
+import { roster as readRoster, runRecords } from "../src/roster.ts";
 import { rosterSchema } from "../src/shapes.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
@@ -114,6 +115,72 @@ test("a failed runtime refresh withdraws the seat and any unspent quote until it
   d.unverified.delete(seat);
   assert.equal(await offered(), true);
   assert.equal(await d.desk.payable(q.quoteId, signature), null);
+});
+
+test("run records separate settled delivery times from confirmed worker fees and reimbursements", async () => {
+  const agent = await d.addAgent("pool");
+  const second = await d.addAgent("pool");
+  const { db } = d.store;
+  const leadTx = `0x${"a".repeat(64)}`;
+  const secondTx = `0x${"b".repeat(64)}`;
+  const task = db.prepare(`insert into tasks (id, product, quote_id, agent_id, client, payment_key, state, created_at, updated_at, brief, deliverable)
+    values (?, 'run', ?, ?, 'client', ?, ?, 100, 999, 'a private prompt', ?)`);
+  const pay = db.prepare(`insert into till_payments (id, task_id, quote_id, amount, authorization, block, state, released, refunded, agent_wallet, agent_tx,
+    specialist_id, specialist_fee, specialist_paid, specialist_tx, created_at, updated_at)
+    values (?, ?, ?, ?, '{}', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`);
+  const turn = db.prepare(`insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos)
+    values (?, ?, ?, ?, 'model', 0, 0, 0, 0, 0, 0, 0, 0)`);
+  const delivery = db.prepare("insert into task_events (task_id, at, to_state) values (?, ?, 'delivered')");
+  const bill = JSON.stringify({ meter: { apiSpend: "10000" }, specialist: { brief: "a private assignment" } });
+  db.exec("savepoint run_records");
+  try {
+    task.run("a", "a", agent, "a", "delivered", bill);
+    pay.run("a", "a", "a", "600000", "split", "410000", "190000", "wallet", leadTx, second, "100000", "100000", secondTx);
+    turn.run("a", agent, 2, 107);
+    turn.run("a", agent, 1, 103);
+    delivery.run("a", 145);
+    delivery.run("a", 200);
+
+    task.run("b", "b", agent, "b", "delivered", bill);
+    pay.run("b", "b", "b", "310000", "split", "210000", "100000", "wallet", `0x${"c".repeat(64)}`, second, "100000", "0", null);
+    turn.run("b", agent, 1, 106);
+    delivery.run("b", 166);
+
+    const big = "999999999999999999";
+    task.run("c", "c", agent, "c", "delivered", null);
+    pay.run("c", "c", "c", big, "released", big, "0", "wallet", `0x${"d".repeat(64)}`, null, null, "0", null);
+    turn.run("c", agent, 1, 112);
+    delivery.run("c", 108);
+
+    for (const state of ["failed", "refunded", "held", "broken", "missing", "foreign"]) {
+      task.run(state, state, agent, state, state === "failed" ? state : "delivered", bill);
+      const status = state === "refunded" || state === "held" ? state : "released";
+      pay.run(state, state === "foreign" ? "another" : state, state, "200000", status, state === "broken" ? "1e5" : "200000", "0", "wallet", null, second, "100000", "100000", state === "missing" ? null : secondTx);
+      if (state !== "missing") {
+        turn.run(state, agent, 1, 500);
+        delivery.run(state, 800);
+      }
+    }
+    for (const state of ["paying", "opening", "working"]) task.run(state, state, agent, state, state, null);
+
+    const agents = readRoster({ store: d.store, ready: () => true, skills: () => ({ current: [], history: [] }) });
+    rosterSchema.parse({ agents });
+    const lead = agents.find(a => a.agentId === agent)!.record.runs;
+    assert.deepEqual(lead, {
+      timed: 2, open: 3, medianStartSeconds: 4.5, medianDeliverySeconds: 55.5,
+      paidLeads: 3, leadPaid: (BigInt(big) + 500000n).toString(), paidSpecialistCalls: 0, specialistPaid: "0",
+    });
+    const specialist = agents.find(a => a.agentId === second)!.record.runs;
+    assert.deepEqual(specialist, {
+      timed: 0, open: 0, medianStartSeconds: null, medianDeliverySeconds: null,
+      paidLeads: 0, leadPaid: "0", paidSpecialistCalls: 1, specialistPaid: "100000",
+    });
+    assert.deepEqual([...runRecords(d.store, second)], [[second, specialist]]);
+    assert.deepEqual([...runRecords(d.store, agent)], [[agent, lead]]);
+    assert.doesNotMatch(JSON.stringify(agents), /private prompt|private assignment/);
+  } finally {
+    db.exec("rollback to run_records; release run_records");
+  }
 });
 
 async function listProduct(id: string) {

@@ -1101,3 +1101,30 @@ test("readRaw revalidates an envelope cached before a revision", async () => {
   assert.equal((await client.readRaw(task.id)).envelopeRaw, "revised envelope");
   assert.deepEqual(caches, ["no-cache", "no-cache"]);
 });
+
+test("a metered run signs the ceiling, checks the rate, and refuses an unrequested pricing mode", async () => {
+  const env = { SA_PRICE_RUN_MINUTE: "0.100001" };
+  const { desk, signer, client } = setup({}, fakeDesk({ env }));
+  const request = { ...runOf(signer.address), minutes: 10 };
+  await assert.rejects(client.commissionRun(request, { maxPrice: "1" }), OverLimit);
+  assert.equal(signer.signed.length, 0);
+  const { hire } = await client.commissionRun(request, { maxPrice: "1.00001" });
+  assert.equal(hire.quote.terms.price.amount, "1000010");
+  assert.equal(desk.payments[0]!.authorization.value, "1000010");
+  assert.equal(client.spent(), 1_000_010n);
+  for (const rate of ["100000", null]) {
+    const d = fakeDesk({ env });
+    d.tamper.config = (c) => ({ ...c, runMeter: rate && { perMinute: rate, minMinutes: 7, maxMinutes: 120 } });
+    const buyer = setup({}, d);
+    await assert.rejects(buyer.client.commissionRun({ ...runOf(buyer.signer.address), minutes: 10 }), (e: unknown) => e instanceof CheckFailed && e.check === "price");
+    assert.equal(buyer.signer.signed.length, 0);
+  }
+  for (const minutes of [undefined, 11]) {
+    const buyer = setup({}, fakeDesk({ env }));
+    const saved = await buyer.client.quote({ ...runOf(buyer.signer.address), minutes: 10 });
+    const asked = { ...runOf(buyer.signer.address), minutes };
+    const resume: Hire = { product: "run", request: asked, quote: saved, signature: null, taskId: null, jobId: null, funded: null };
+    await assert.rejects(buyer.client.commissionRun(asked, { resume }), (e: unknown) => e instanceof CheckFailed && e.check === "price");
+    assert.equal(buyer.signer.signed.length, 0);
+  }
+});
