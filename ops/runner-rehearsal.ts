@@ -249,7 +249,7 @@ async function main() {
   const refused = await browse(qa, { action: "wait", session: "desktop", text: "Refused: 4001" });
   assert.equal(refused.error, null, "the page shows the wallet refused the transaction");
   const elsewhere = await browse(qa, { action: "click", session: "desktop", target: { role: "link", name: "Elsewhere" } });
-  assert.ok(elsewhere.blocked.some((b) => b.url.includes("elsewhere.example.org")) || elsewhere.error?.code === "blocked", "another site is blocked");
+  assert.ok(elsewhere.blocked.some((b) => URL.canParse(b.url) && new URL(b.url).hostname === "elsewhere.example.org") || elsewhere.error?.code === "blocked", "another site is blocked");
   const desktopClosed = await browse(qa, { action: "close", session: "desktop" });
   await browse(qa, { action: "open", session: "phone", viewport: "phone", visit: "first", wallet: true, url });
   await browse(qa, { action: "click", session: "phone", target: { role: "button", name: "Sign in" } });
