@@ -37,6 +37,16 @@ test("base64 that goes on past a value still hides it, short of its last charact
   assert.ok(scrubbed.length - "[secret:STAGING_PASSWORD]".length <= 4, scrubbed);
 });
 
+test("base64 wrapped the way base64 and openssl write it hides the value too, cut across chunks or not", () => {
+  // `printf %s "$DEPLOYER_KEY" | base64` encodes the 66 characters of the key as 88, wrapped at 76.
+  const encoded = Buffer.from(KEY).toString("base64");
+  for (const width of [76, 64]) {
+    const wrapped = `${encoded.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n")}\n`;
+    assert.match(scrubText(wrapped, patterns), /^\[secret:DEPLOYER_KEY\][A-Za-z0-9+/]?=*\n$/, `wrapped at ${width}`);
+    for (const size of [1, 7, 64]) assert.doesNotMatch(streamed(Buffer.from(wrapped), size), new RegExp(encoded.slice(8, 40).replace(/[+/]/g, "\\$&")), `wrapped at ${width}, in pieces of ${size}`);
+  }
+});
+
 test("a value cut across chunks is found whole, wherever the cut falls and however small the pieces", () => {
   const text = Buffer.from(`before ${KEY} middle correct horse battery after ${KEY.toUpperCase().replace("0X", "0x")}`);
   const want = "before [secret:DEPLOYER_KEY] middle [secret:STAGING_PASSWORD] after [secret:DEPLOYER_KEY]";
