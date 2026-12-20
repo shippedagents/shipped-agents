@@ -87,7 +87,8 @@ free_id() {
 # A directory-service attribute, set only when it differs.
 ensure_attr() {
   local current
-  current=$(dscl . -read "$1" "$2" 2>/dev/null | sed "1s/^$2:[[:space:]]*//" | tr '\n' ' ' | sed 's/^ *//;s/ *$//') || true
+  # dscl names an attribute outside its standard set dsAttrTypeNative:<name>, as it does IsHidden.
+  current=$(dscl . -read "$1" "$2" 2>/dev/null | sed -E "1s/^(dsAttrTypeNative:)?$2:[[:space:]]*//" | tr '\n' ' ' | sed 's/^ *//;s/ *$//') || true
   if [ "$current" = "$3" ]; then return; fi
   run dscl . -create "$1" "$2" "$3"
 }
