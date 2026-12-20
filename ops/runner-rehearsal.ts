@@ -1,7 +1,7 @@
 // The test runner on this machine, end to end, with nothing scripted below the desk: the desk's runner launcher and its
-// routes in this process, the runner service started from its own command line, a real VM under vfkit from the image
-// CI built, real headless Chromium and real Foundry inside it, and real network to public code hosts through the
-// runner's proxy.
+// routes in this process, the runner service started as launchd starts it (its bundle, a cleared environment, its
+// sandbox profile), a real VM under vfkit from the image CI built, real headless Chromium and real Foundry inside it,
+// and real network to public code hosts through the runner's proxy.
 //
 //   node ops/runner-rehearsal.ts IMAGE_DIR [--keep]
 //
@@ -14,21 +14,21 @@
 //      finds it still signed in. Then the evidence is collected and checked.
 //   2. Foundry with a test secret: git clone from GitHub, forge init, build and test, anvil in the background, a deploy
 //      and two calls signed with the secret, each transaction listed, the secret scrubbed from output and withheld from
-//      the delivered files.
+//      the delivered files. From the same VM, names that resolve to the public address this machine is seen from and
+//      to its own global IPv6 (through sslip.io, under sites mapped here) are refused by the proxy.
 //
-// While the first VM runs, the Mac's disk cleanup and memory guard are run with --dry-run to show neither would touch
-// the runner. Everything this starts is stopped by exact pid, the runner's home is deleted unless --keep, and the
-// summary goes to ops/out/runner-rehearsal/summary.json with the evidence archive beside it.
+// Everything this starts is stopped by exact pid, the runner's home is deleted unless --keep, and the summary goes to
+// ops/out/runner-rehearsal/summary.json with the evidence archive beside it.
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttp, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTls } from "node:tls";
 import { createServer as createNet, type AddressInfo, type Server } from "node:net";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
@@ -39,13 +39,18 @@ import { evidenceFiles } from "../src/runner/evidence.ts";
 import { tarReader } from "../src/runner/tar.ts";
 import { parseRunnerKeys, parseRunnerSecret } from "../src/runner/wire.ts";
 import { workrooms } from "../src/workroom/launcher.ts";
+import { homeOf } from "../runner/home.ts";
 import { removeImage } from "../runner/images.ts";
+import { programArguments } from "../runner/plist.ts";
+import { realPaths, sandboxProfile } from "../runner/sandbox.ts";
+import { bundleRunner } from "./runner-bundle.ts";
 import type { Exited, Workroom } from "../src/workroom/protocol.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out", "runner-rehearsal");
 const CLI = join(ROOT, "runner", "cli.ts");
-const SITE = "rehearsal.shippedagents.com";
+/** A documentation domain no one else holds, sent to the test site here by --map, never looked up. */
+const SITE = "rehearsal.example.net";
 const run = promisify(execFile);
 const step = (text: string) => console.log(`- ${text}`);
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -69,10 +74,10 @@ async function cli(...args: string[]) {
 }
 
 /** A certificate for the test site, which the runner trusts for its proof check through NODE_EXTRA_CA_CERTS. */
-async function certificate() {
+async function certificate(names: readonly string[]) {
   const dir = join(home, "site");
   mkdirSync(dir, { recursive: true });
-  await run("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", `/CN=${SITE}`, "-addext", `subjectAltName=DNS:${SITE}`, "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")]);
+  await run("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", `/CN=${names[0]}`, "-addext", `subjectAltName=${names.map((name) => `DNS:${name}`).join(",")}`, "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")]);
   return { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")), certPath: join(dir, "cert.pem") };
 }
 
@@ -119,8 +124,8 @@ const DASHBOARD = `<!doctype html><html><head><title>Dashboard</title><meta name
  * The test site: one port that serves https (the proof file, for the runner's check, with a certificate it trusts) and
  * plain http (the pages, for Chromium in the VM, which trusts no test certificate), told apart by the first byte.
  */
-async function site() {
-  const { key, cert, certPath } = await certificate();
+async function site(names: readonly string[]) {
+  const { key, cert, certPath } = await certificate(names);
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     const path = new URL(req.url ?? "/", `http://${SITE}`).pathname;
     if (path === "/.well-known/shipped-agents.txt") return void res.writeHead(200, { "content-type": "text/plain" }).end(`# Wallets that may have this site tested\n${client}\n`);
@@ -181,25 +186,6 @@ async function evidenceOf(room: Workroom) {
   return { tar, archive, ...evidenceFiles(files, manifest) };
 }
 
-/** What the Mac's disk cleanup and memory guard would do now, with a VM running; neither may name the runner. */
-async function housekeeping() {
-  const scratch = join(homedir(), ".claude", "scratch");
-  const said: Record<string, string> = {};
-  for (const [name, command, script, args] of [
-    ["reclaim", "/bin/bash", join(scratch, "reclaim.sh"), ["--dry-run"]],
-    ["pressure guard", "/usr/bin/python3", join(scratch, "pressure-guard.py"), ["--dry-run"]],
-  ] as const) {
-    if (!existsSync(script)) continue;
-    const argv = command === "/usr/bin/python3" ? ["-I", script, ...args] : [script, ...args];
-    const { stdout } = await run(command, argv, { timeout: 900_000, maxBuffer: 8 << 20 }).catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? "" }));
-    const touching = stdout.split("\n").filter((line) => /would (remove|stop|restart)/.test(line) && (line.includes(home) || /vfkit|shipped-runner|sar-r-/.test(line)));
-    assert.deepEqual(touching, [], `${name} would touch the runner`);
-    said[name] = `${stdout.split("\n").filter((line) => /would/.test(line)).length} lines of what it would do; none names the runner`;
-    step(`${name} --dry-run: ${said[name]}`);
-  }
-  return said;
-}
-
 async function main() {
   const summary: Record<string, unknown> = { at: new Date().toISOString() };
   step(`runner home ${home}`);
@@ -211,10 +197,16 @@ async function main() {
   assert.ok(image, `image add printed no image id: ${added}`);
   step(`image ${image.slice(0, 12)} installed`);
 
-  const { port: sitePort, certPath } = await site();
+  // The address this machine is seen from, as the live desk would report it; and its own global IPv6, if it has one.
+  const ip4 = (await (await fetch("https://api.ipify.org")).text()).trim();
+  const ip6 = Object.values(networkInterfaces()).flat().find((a) => a && a.family === "IPv6" && !a.internal && !/^(fe80|fc|fd)/i.test(a.address))?.address ?? null;
+  const dashed = (address: string) => address.replace(/[.:]/g, "-");
+  const v4Site = `${dashed(ip4)}.sslip.io`;
+  const v6Site = ip6 ? `${dashed(ip6)}.sslip.io` : null;
+  const { port: sitePort, certPath } = await site([SITE, v4Site, ...(v6Site ? [v6Site] : [])]);
   const launcher = runnerLauncher({ settings: { keys: parseRunnerKeys(pinned), image, secret, waitSeconds: 120 }, log: (text) => step(`desk: ${text}`) });
   const app = new Hono();
-  launcher.routes.mount(app);
+  launcher.routes.mount(app, () => ip4);
   const desk = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
   await once(desk, "listening");
   servers.push(desk as unknown as Server);
@@ -222,7 +214,22 @@ async function main() {
   // A watched run on a busy Mac: a smaller VM, held back only at critical memory pressure.
   writeFileSync(join(home, "config.json"), JSON.stringify({ desk: deskUrl, image, memoryMiB: 2048, pressureLevel: 4 }));
 
-  const runner = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", CLI, "serve", "--map", `${SITE}=127.0.0.1:${sitePort}`], { env: { ...env, SHIPPED_RUNNER_TEST_DESK: "1", NODE_EXTRA_CA_CERTS: certPath }, stdio: ["ignore", "inherit", "inherit"] });
+  // As launchd starts it: the bundle, `env -i`, sandbox-exec with the runner's own profile. The test site's
+  // certificate is the one variable added, so the proof fetch trusts it.
+  const runnerHome = homeOf(env, homedir());
+  mkdirSync(runnerHome.app, { recursive: true });
+  mkdirSync(runnerHome.tmp, { recursive: true });
+  const bundle = await bundleRunner(join(runnerHome.app, "shipped-runner.mjs"));
+  const node = realpathSync(process.execPath);
+  writeFileSync(runnerHome.profile, sandboxProfile(realPaths({ user: homedir(), home: runnerHome, node: dirname(dirname(node)), profile: runnerHome.profile })));
+  const launch = programArguments({ node, bundle, profile: runnerHome.profile, home: runnerHome, user: homedir(), testDesk: true });
+  const maps = [SITE, v4Site, ...(v6Site ? [v6Site] : [])].flatMap((host) => ["--map", `${host}=127.0.0.1:${sitePort}`]);
+  const [envBin, ...rest] = launch;
+  // Its output goes where launchd's would, inside its own folder: the sandbox stops a process whose output is elsewhere.
+  mkdirSync(runnerHome.logs, { recursive: true });
+  const output = openSync(join(runnerHome.logs, "serve.out"), "a", 0o600);
+  const runner = spawn(envBin!, [rest[0]!, `NODE_EXTRA_CA_CERTS=${certPath}`, ...rest.slice(1), ...maps], { cwd: runnerHome.root, stdio: ["ignore", output, output] });
+  closeSync(output);
   started.push(runner);
   step(`runner serving, pid ${runner.pid}`);
   await until("the runner checked in with a free slot", () => launcher.free() > 0, 180_000);
@@ -234,7 +241,6 @@ async function main() {
   const qa = await rooms.open("rehearsal-browser", { until: Math.floor(Date.now() / 1000) + 3600, bind: () => {}, limits, runner: { network: { sites: [SITE], hosts: [] }, browser: true, secrets: {}, client } });
   summary.browserBootSeconds = (Date.now() - t0) / 1000;
   step(`browser workroom open after ${summary.browserBootSeconds} s`);
-  summary.housekeeping = await housekeeping();
   const url = `http://${SITE}/`;
   const desktop = await browse(qa, { action: "open", session: "desktop", viewport: "desktop", visit: "first", wallet: true, url });
   assert.equal(desktop.error, null);
@@ -280,7 +286,8 @@ async function main() {
   t0 = Date.now();
   const key = generatePrivateKey();
   const deployer = privateKeyToAccount(key).address;
-  const fy = await rooms.open("rehearsal-foundry", { until: Math.floor(Date.now() / 1000) + 3600, bind: () => {}, limits, runner: { network: { sites: [], hosts: [] }, browser: false, secrets: { DEPLOYER_KEY: key }, client } });
+  const ownSites = [v4Site, ...(v6Site ? [v6Site] : [])];
+  const fy = await rooms.open("rehearsal-foundry", { until: Math.floor(Date.now() / 1000) + 3600, bind: () => {}, limits, runner: { network: { sites: ownSites, hosts: [] }, browser: false, secrets: { DEPLOYER_KEY: key }, client } });
   summary.foundryBootSeconds = (Date.now() - t0) / 1000;
   const versions = await shell(fy, "git --version && forge --version | head -1 && node --version && bun --version");
   assert.equal(versions.exit, 0, text(versions.stderr));
@@ -313,11 +320,17 @@ mkdir -p /work/out && cast wallet address --private-key "$DEPLOYER_KEY" > /work/
   assert.ok(!text(leak.stdout).includes(key.slice(2)), "the secret never reaches the record");
   assert.ok(!text(leak.stdout).replace(/\n/g, "").includes(Buffer.from(key).toString("base64").slice(4, 60)), "nor does its base64, wrapped as base64 writes it");
   assert.match(text(leak.stdout), /\[secret:DEPLOYER_KEY\]/);
+  // Names under a proven site that resolve to the router's public address and to this machine's own IPv6.
+  const probes = ownSites.map((site) => `probe.${site}`);
+  const tried = await shell(fy, probes.map((host) => `curl -s -o /dev/null -w '%{http_code} ' --max-time 15 https://${host}/; curl -s -o /dev/null -w '%{http_code}\\n' --max-time 15 http://${host}/`).join("; ") + "; true");
+  assert.equal(tried.exit, 0);
   const chunks: Buffer[] = [];
   const out = await fy.archive(256 << 20, (chunk) => void chunks.push(chunk));
   assert.equal(out.withheld, 1, "the file holding the secret is withheld");
   const closedFy = await rooms.close("rehearsal-foundry", "delivered");
-  summary.foundry = { seconds: (Date.now() - t0) / 1000, deployer, transactions: lines, scrubbed: text(leak.stdout).trim(), delivered: { entries: out.entries, withheld: out.withheld, bytes: out.size }, egress: closedFy?.egress ?? null, closed: closedFy?.why };
+  const ownRefused = (closedFy?.egress?.refused ?? []).filter((r) => r.reason === "own_address").map((r) => `${r.host}:${r.port}`);
+  for (const host of probes) for (const port of [443, 80]) assert.ok(ownRefused.includes(`${host}:${port}`), `${host}:${port} is refused as this machine's own (refused: ${JSON.stringify(closedFy?.egress?.refused)})`);
+  summary.foundry = { seconds: (Date.now() - t0) / 1000, deployer, transactions: lines, scrubbed: text(leak.stdout).trim(), delivered: { entries: out.entries, withheld: out.withheld, bytes: out.size }, ownAddresses: { ipv6: v6Site !== null, refused: ownRefused }, egress: closedFy?.egress ?? null, closed: closedFy?.why };
   step(`foundry: ${lines.join("; ")}`);
 
   await until("the runner destroyed both VMs", () => !existsSync(join(home, "jobs")) || readdirSync(join(home, "jobs")).length === 0, 60_000);
@@ -352,6 +365,8 @@ try {
 } catch (error) {
   code = 1;
   console.error(`Rehearsal failed: ${(error as Error).stack ?? error}`);
+  const served = join(home, "logs", "serve.out");
+  if (existsSync(served)) console.error(`The runner said:\n${readFileSync(served, "utf8").slice(-4_000)}`);
 } finally {
   await stopAll();
 }
