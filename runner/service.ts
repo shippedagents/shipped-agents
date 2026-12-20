@@ -89,7 +89,7 @@ export function runnerService(deps: ServiceDeps) {
     if (existsSync(home.stop)) return "The runner is draining: its STOP file is in place.";
     if (!config.image) return "No VM image is installed.";
     const image = await deps.imageRefusal();
-    if (image) return `The VM image fails its check: ${image}`;
+    if (image) return image;
     if (deskImage && deskImage !== config.image) return "The desk takes another VM image.";
     const launcher = await deps.launcher.refusal();
     if (launcher) return launcher;

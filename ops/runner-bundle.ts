@@ -23,7 +23,7 @@ export async function bundleRunner(outfile = RUNNER_BUNDLE): Promise<string> {
     format: "esm",
     target: "node24",
     banner: { js: "#!/usr/bin/env node" },
-    define: { "process.env.SHIPPED_RUNNER_COMMIT": JSON.stringify(commit) },
+    define: { RUNNER_COMMIT: JSON.stringify(commit) },
     legalComments: "none",
     logLevel: "warning",
   });

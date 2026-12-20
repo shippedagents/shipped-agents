@@ -129,7 +129,7 @@ export function imageCheck(dir: string, id: string): () => Promise<string | null
   void verifyImage(dir, id).then((why) => (verdict = why));
   return async () => {
     if (verdict === undefined) return "The VM image is still being checked.";
-    if (verdict) return verdict;
+    if (verdict) return `The VM image fails its check: ${verdict}`;
     return stamp() === stamped ? null : "The image's files changed after they were checked. Restart the runner to check them again.";
   };
 }
