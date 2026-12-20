@@ -102,7 +102,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
   const nonces = new NonceCache();
   /** Requests the rate limit's check read and authenticated, so their route takes them as they are and spends no nonce twice. */
   const prechecked = new WeakMap<Context, { body: Uint8Array; auth: Authenticated | AuthError }>();
-  /** Requests refused for their signature, counted for the operator rather than logged one by one. */
+  /** Requests refused for their signature, counted for the operator: anyone can send them, so none is a log line. */
   let refusals = 0;
   /** Everyone waiting for something to change: a beat, work queued, bytes down, a room opened or closed. */
   const listeners = new Set<() => void>();

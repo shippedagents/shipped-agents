@@ -1874,8 +1874,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // Once the run is over, the workroom's end is the desk's: it collects the evidence as it closes the workroom.
       if (wrapUp) clearTimeout(wrapUp);
     }
-    // A site the client no longer proves is the client's doing: a job's first delivery says so for its reviewer, rather
-    // than the agent giving the job up and the client being credited Shipped's bond for it.
+    // A site the client no longer proves is the client's doing, so a job's first delivery says so for its reviewer to rule
+    // on. Giving the job up would credit the client Shipped's bond for it.
     if (lostWhy === UNPROVEN && task.product === "job" && !round && !slot.get()) slot.put(unprovenDelivery());
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
