@@ -64,7 +64,7 @@ owner_group=$(id -gn "$owner")
 owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | awk '{print $2}')
 to=${to:-$owner_home/.shipped-runner}
 source=$RUNNER_HOME/.shipped-runner
-[ -n "$node" ] && [ -x "$node" ] || die "There is no node at '${node}'. Pass the one the agent should run with: --node \"\$(command -v node)\""
+if [ -z "$node" ] || [ ! -x "$node" ]; then die "There is no node at '${node}'. Pass the one the agent should run with: --node \"\$(command -v node)\""; fi
 node=$(realpath "$node")
 case $node in "$PREFIX"/*) die "That node goes with the runner's user. Pass your own: --node \"\$(command -v node)\"" ;; esac
 

@@ -85,7 +85,7 @@ test("the image boots with no network device, formats its work disk, starts its 
   assert.equal(await run("ls /work/.svm"), "0.8.36");
   assert.equal(await run("node --version | cut -c1-3; bun --version | cut -c1-2; forge --version | head -1 | cut -d' ' -f1-3"), "v24\n1.\nforge Version: 1.8.1");
   assert.equal(await run("touch /evidence/x 2>/dev/null; echo $?"), "1", "the job cannot write the evidence");
-  assert.match(await run("ps -o uid=,args= -u 20300"), /20300 socat TCP-LISTEN:3128/, "the egress forwarder runs as its own uid");
+  assert.match(await run("ps -o uid=,args= -u 20300"), /20300 socat -ly TCP-LISTEN:3128/, "the egress forwarder runs as its own uid, logging to the journal");
   assert.match(await run("ps -o uid=,args= -u 20200 | head -3"), /20200 .*node/, "the browser service runs as its own uid");
   // No user namespaces: the job cannot make one, and Chromium, whose own sandbox needs them, works without it.
   assert.equal(await run("cat /proc/sys/kernel/unprivileged_userns_clone /proc/sys/user/max_user_namespaces"), "0\n0");

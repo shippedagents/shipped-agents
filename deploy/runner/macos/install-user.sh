@@ -147,8 +147,8 @@ owner_home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | awk '{print $2}')
 from=${from:-$owner_home/.shipped-runner}
 target=$RUNNER_HOME/.shipped-runner
 
-[ -n "$bundle" ] && [ -f "$bundle" ] || die "There is no runner bundle at '${bundle}'. Build it with: npm run runner:bundle"
-[ -n "$node" ] && [ -x "$node" ] || die "There is no node at '${node}'. Pass the one the runner runs with: --node \"\$(command -v node)\""
+if [ -z "$bundle" ] || [ ! -f "$bundle" ]; then die "There is no runner bundle at '${bundle}'. Build it with: npm run runner:bundle"; fi
+if [ -z "$node" ] || [ ! -x "$node" ]; then die "There is no node at '${node}'. Pass the one the runner runs with: --node \"\$(command -v node)\""; fi
 bundle=$(realpath "$bundle")
 node=$(realpath "$node")
 major=$("$node" -p 'process.versions.node.split(".")[0]')
