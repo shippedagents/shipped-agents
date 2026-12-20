@@ -104,8 +104,7 @@ interface Setting {
   secret: boolean;
 }
 
-// SHIPPED_RUNNER_COMMIT is written into the runner's bundle when it is built (ops/runner-bundle.ts), not read as a setting.
-const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "REVIEWER", "HOME", "INIT_CWD", "XDG_CONFIG_HOME", "SHIPPED_RUNNER_COMMIT"]);
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "REVIEWER", "HOME", "INIT_CWD", "XDG_CONFIG_HOME"]);
 
 /** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
 function settingsOf(): Setting[] {
