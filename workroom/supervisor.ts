@@ -930,8 +930,8 @@ async function serve(options: Options) {
 
   /**
    * A deterministic tar of /work/out, or on a runner workroom of the browser's /evidence. With secrets set, a file that
-   * holds one is left out and counted as withheld. Background commands are stopped while the archive is made and sent,
-   * so the bytes measured are the bytes sent.
+   * holds one, in its bytes or its name, is left out and counted as withheld. Background commands are stopped while the
+   * archive is made and sent, so the bytes measured are the bytes sent.
    */
   async function archive(id: number, body: Record<string, unknown>) {
     const { max, dir = "out" } = body;
@@ -1171,10 +1171,14 @@ function readable(path: Buffer) {
   }
 }
 
-/** Whether a file's bytes hold any form of a secret. */
-function holdsSecret(path: Buffer, patterns: Pattern[]): boolean {
+/** Whether an entry's name or a file's bytes hold any form of a secret. A folder so named goes with all it holds. */
+function holdsSecret(entry: Entry, patterns: Pattern[]): boolean {
+  const named = new Finder(patterns);
+  named.push(entry.name);
+  if (named.found) return true;
+  if (entry.dir) return false;
   const finder = new Finder(patterns);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(entry.path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const buffer = Buffer.alloc(1 << 20);
     for (let n = readSync(fd, buffer); n > 0 && !finder.found; n = readSync(fd, buffer)) finder.push(buffer.subarray(0, n));
@@ -1190,8 +1194,9 @@ function archiveChild(out: string, max: number, mode: string, scan: boolean) {
   const found = walk(out);
   if (!found) return void writeSync(1, JSON.stringify({ size: 0, entries: 0, skipped: 0, withheld: 0 }));
   const { skipped } = found;
-  const entries = patterns.length ? found.entries.filter((e) => e.dir || !holdsSecret(e.path, patterns)) : found.entries;
-  const withheld = found.entries.length - entries.length;
+  const entries = patterns.length ? found.entries.filter((e) => !holdsSecret(e, patterns)) : found.entries;
+  const files = (list: Entry[]) => list.filter((e) => !e.dir).length;
+  const withheld = files(found.entries) - files(entries);
   let size = 1024;
   for (const e of entries) {
     const pax = paxRecord(e.name);
