@@ -73,7 +73,7 @@ async function ask(path: string, text: string | Buffer): Promise<string> {
 function clientHello(servername?: string): Promise<Buffer> {
   return new Promise((resolve) => {
     const wire = new Duplex({ read() {}, write: (chunk: Buffer, _encoding, done) => (resolve(Buffer.from(chunk)), done()) });
-    const client = tlsConnect({ socket: wire, rejectUnauthorized: false, ...(servername === undefined ? {} : { servername }) });
+    const client = tlsConnect({ socket: wire, ...(servername === undefined ? {} : { servername }) });
     client.on("error", () => {});
     setTimeout(() => client.destroy(), 100);
   });

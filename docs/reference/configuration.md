@@ -345,6 +345,7 @@ dollars.
 | `WORKROOM_IMAGE` | Tooling | none | The workroom image npm run test:workroom starts its containers from (deploy/workroom/Dockerfile), by its image id. Those tests need Docker, and the workroom CI job runs them. | tests |
 | `RUNNER_GUEST` | Tooling | none | Set to vm to run test/runner-guest.ts as it runs inside the runner's VM image: as root, with the image's supervisor, uids and Chromium. The runner CI job sets it in the image's container; unset, those tests run as this user. | tests |
 | `RUNNER_IMAGE_DIR` | Tooling | none | The folder deploy/runner/build.sh wrote the runner's VM image to, which test/runner-boot.ts boots under QEMU. The runner CI job sets it. | tests |
+| `RUNNER_DAEMON` | Tooling | none | Set to 1 to run test/runner-daemon.ts, which makes and deletes a macOS user and a LaunchDaemon with sudo. Only the macOS CI job sets it, on a machine that is thrown away afterwards. | tests |
 | `DEPLOY_RPC_URL` | Tooling | none | The RPC ops/deploy-registry.ts deploys the Engagement Registry through. SHIPPED_MAINNET_GO=yes is required on every chain but an anvil node. | `ops/deploy-registry.ts` |
 | `DEPLOYER_KEY` | Tooling, secret | none | The key ops/deploy-registry.ts deploys the Engagement Registry with. | `ops/deploy-registry.ts` |
 | `SHIPPED_MAINNET_GO` | Tooling | none | Set to yes to let ops/deploy-registry.ts deploy on a chain that is not an anvil node. | `ops/deploy-registry.ts` |

@@ -127,23 +127,23 @@ test("under the profile the VM launcher clones the disks, listens on both socket
   const image = join(home.images, "ab".repeat(32));
   mkdirSync(image);
   for (const [name, bytes] of [["rootfs.img", randomBytes(1 << 20)], ["vmlinux", Buffer.alloc(0)], ["initrd.img", Buffer.alloc(0)]] as const) writeFileSync(join(image, name), bytes);
+  const job = jobDir(home, "0123456789abcdef".repeat(2));
   const stand = join(home.root, "vfkit");
-  writeFileSync(stand, `#!/bin/sh\nprintf '%s\\n' "$@" > '${home.tmp}/args'\n[ -S "$JOB/c.sock" ] && [ -S "$JOB/n.sock" ] && echo listening > '${home.tmp}/saw'\nexec sleep 30\n`, { mode: 0o755 });
+  writeFileSync(stand, `#!/bin/sh\nprintf '%s\\n' "$@" > '${home.tmp}/args'\n[ -S '${job}/c.sock' ] && [ -S '${job}/n.sock' ] && echo listening > '${home.tmp}/saw'\nexec sleep 30\n`, { mode: 0o755 });
   const driver = join(home.app, "driver.mjs");
   await build({
     stdin: {
       contents: `import { vfkitLauncher } from "./runner/launcher.ts";
 import { processStart } from "./runner/machine.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
-const [vfkit, image, job] = process.argv.slice(2);
-process.env.JOB = job;
+const [vfkit, image, job, tmp] = process.argv.slice(2);
 const launcher = vfkitLauncher({ vfkit, image, cpus: 2, memoryMiB: 3072, workDiskMiB: 1024, rootDiskMiB: 1024, processStart, termMs: 2000 });
 const vm = await launcher.start({ instance: "${"0123456789abcdef".repeat(2)}", dir: job, egress: (s) => s.destroy() });
 const root = statSync(job + "/root.img").size, work = statSync(job + "/work.img").size;
 const alive = (await processStart(vm.pid)) === vm.started;
-for (let i = 0; i < 100 && !existsSync(process.env.TMPDIR + "/saw"); i++) await new Promise((r) => setTimeout(r, 20));
+for (let i = 0; i < 100 && !existsSync(tmp + "/saw"); i++) await new Promise((r) => setTimeout(r, 20));
 await vm.destroy();
-process.stdout.write(JSON.stringify({ root, work, alive, saw: existsSync(process.env.TMPDIR + "/saw"), gone: !existsSync(job), stopped: (await processStart(vm.pid)) === null }));`,
+process.stdout.write(JSON.stringify({ root, work, alive, saw: existsSync(tmp + "/saw"), gone: !existsSync(job), stopped: (await processStart(vm.pid)) === null }));`,
       resolveDir: ROOT,
       loader: "ts",
     },
@@ -154,8 +154,7 @@ process.stdout.write(JSON.stringify({ root, work, alive, saw: existsSync(process
     outfile: driver,
     logLevel: "warning",
   });
-  const job = jobDir(home, "0123456789abcdef".repeat(2));
-  const run = inSandbox(home, user, [process.execPath, driver, stand, image, job]);
+  const run = inSandbox(home, user, [process.execPath, driver, stand, image, job, home.tmp]);
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { root: 1 << 30, work: 1 << 30, alive: true, saw: true, gone: true, stopped: true });
   assert.deepEqual(readFileSync(join(home.tmp, "args"), "utf8").trimEnd().split("\n"), vfkitArgs({ cpus: 2, memoryMiB: 3072, dir: job, image }));
@@ -188,7 +187,8 @@ test("the bundled runner serves a scripted desk under the profile, launchd's way
   const keys = loadKeys(home.keys);
   const desk = await scriptedDesk({ pinned: keys.pinned, secret: keys.secret, image: "cd".repeat(32) });
   cleanups.push(() => void desk.close());
-  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url, diskFloorGiB: 16 })}\n`);
+  // One vCPU and 1 GiB, which fit the smallest Mac CI runs on (3 cores).
+  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url, diskFloorGiB: 16, cpus: 1, memoryMiB: 1024 })}\n`);
   const args = programArguments({ node: process.execPath, bundle, profile: home.profile, home, user, testDesk: true });
   const runner = spawn(args[0]!, args.slice(1), { cwd: home.root, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, SSH_AUTH_SOCK: "/private/tmp/agent.sock", SAR_CANARY: "1" } });
   cleanups.push(() => void runner.kill("SIGKILL"));

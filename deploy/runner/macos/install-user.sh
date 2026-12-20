@@ -155,7 +155,7 @@ major=$("$node" -p 'process.versions.node.split(".")[0]')
 [ -x "$vfkit" ] || die "There is no vfkit at $vfkit. Install it with: brew install vfkit"
 vfkit=$(realpath "$vfkit")
 codesign --verify --strict "$vfkit" || die "$vfkit does not pass codesign --verify."
-codesign -d --entitlements - "$vfkit" 2>/dev/null | grep -q "$ENTITLEMENT" || die "$vfkit lacks the $ENTITLEMENT entitlement."
+grep -q "$ENTITLEMENT" <<<"$(codesign -d --entitlements - "$vfkit" 2>/dev/null)" || die "$vfkit lacks the $ENTITLEMENT entitlement."
 
 echo "The runner's user and group"
 if gid=$(dscl . -read "/Groups/$RUNNER_USER" PrimaryGroupID 2>/dev/null | awk '{print $2}') && [ -n "$gid" ]; then
@@ -181,7 +181,7 @@ ensure_attr "/Users/$RUNNER_USER" NFSHomeDirectory "$RUNNER_HOME"
 ensure_attr "/Users/$RUNNER_USER" RealName "Shipped runner"
 ensure_attr "/Users/$RUNNER_USER" IsHidden 1
 ensure_attr "/Users/$RUNNER_USER" Password "*"
-if [ "$dry" = 0 ] && dsmemberutil checkmembership -U "$RUNNER_USER" -G admin | grep -q "is a member"; then
+if [ "$dry" = 0 ] && grep -q "is a member" <<<"$(dsmemberutil checkmembership -U "$RUNNER_USER" -G admin)"; then
   die "$RUNNER_USER is an admin. Take it out of the admin group, then run this again."
 fi
 
