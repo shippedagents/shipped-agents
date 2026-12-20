@@ -3,7 +3,7 @@ import { Readable, Writable } from "node:stream";
 import type { Context, Hono } from "hono";
 import { OpenRefused, type Launcher, type LauncherAlert, type Opened, type OpenOptions } from "../workroom/launcher.ts";
 import type { RunnerSettings } from "./settings.ts";
-import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, LIVE_SECONDS, mac, MAC_HEADER, NonceCache, OFFSET_HEADER, openedSchema, ROOM_GRACE_SECONDS, RUNNER_PROTOCOL, sealSecrets, WAIT_MAX, type Beat, type Closed, type Egress, type Open, type RunnerKey } from "./wire.ts";
+import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, LIVE_SECONDS, mac, MAC_HEADER, NonceCache, OFFSET_HEADER, openedSchema, openSchema, ROOM_GRACE_SECONDS, RUNNER_PROTOCOL, sealSecrets, WAIT_MAX, type Beat, type Closed, type Egress, type Open, type RunnerKey } from "./wire.ts";
 
 /**
  * The desk's side of the runner: a workroom launcher whose workrooms run on the runner's machine, and the routes that
@@ -239,9 +239,8 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         if (signal?.aborted) throw giveUp("The open was given up.");
         const chosen = room.state === "waiting" ? pick() : runners.get(room.runner!)!;
         if (room.state === "waiting" && chosen) {
-          room.runner = chosen.key.id;
-          room.state = "queued";
-          room.open = {
+          // Held to the runner's own format before it is offered: one open the runner cannot read would fail its every poll.
+          const open = openSchema.safeParse({
             instance: room.instance,
             kind,
             until,
@@ -250,7 +249,11 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
             browser: kind === "build" && runner?.browser === true,
             secrets: kind === "build" && runner && Object.keys(runner.secrets).length ? sealSecrets(chosen.key.seal, room.instance, runner.secrets) : null,
             client: runner?.client ?? "0x0000000000000000000000000000000000000000",
-          };
+          });
+          if (!open.success) throw giveUp(`The workroom's open is not in the runner's format (${open.error.issues.map((i) => `${i.path.join(".") || "open"}: ${i.message}`).join("; ").slice(0, 300)}), so it was not offered.`);
+          room.runner = chosen.key.id;
+          room.state = "queued";
+          room.open = open.data;
           notify();
         }
         if (room.state === "queued" && !live(chosen!)) {

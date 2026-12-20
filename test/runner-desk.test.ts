@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { runnerLauncher } from "../src/runner/desk.ts";
-import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, type Open } from "../src/runner/wire.ts";
+import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, workSchema, type Open } from "../src/runner/wire.ts";
 import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
 import { OpenRefused, shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
@@ -141,6 +141,25 @@ test("a runner workroom opens at protocol 2, its secrets sealed to the runner, a
     assert.equal(closed?.destroyed, true);
     assert.deepEqual(closed?.egress?.refused, [{ host: "tracker.example.net", port: 443, reason: "not_listed", count: 2 }], "the runner's egress record stays with the workroom");
     assert.deepEqual(d.launcher.rooms(), []);
+  } finally {
+    d.launcher.stop();
+  }
+});
+
+test("an open the runner could not read is never offered, so the other workrooms still reach it", BOUNDED, async () => {
+  const d = desk();
+  try {
+    await d.runner.beat({ slots: 2, free: 2 });
+    const until = Math.floor(Date.now() / 1000) + 600;
+    // Each value under the per-secret limit, but escaped in JSON and sealed, far past what an open carries.
+    const secrets = Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`KEY_${n}`, "\u0001".repeat(4_096)]));
+    await assert.rejects(d.launcher.open("task-1", undefined, { until, runner: { network: null, browser: false, secrets, client: CLIENT } }), /^Error: The workroom's open is not in the runner's format \(secrets: Too big: expected string to have <=65536 characters\), so it was not offered\.$/);
+    const fine = d.launcher.open("task-2", undefined, { until, runner: { network: null, browser: false, secrets: { KEY: "value" }, client: CLIENT } });
+    const work = workSchema.parse(await d.runner.work(5));
+    assert.deepEqual(work.opens.map((o) => d.runner.secretsOf(o)), [{ KEY: "value" }]);
+    assert.deepEqual(d.launcher.rooms().map((r) => r.task), ["task-2"]);
+    await d.runner.opened(work.opens[0]!.instance);
+    await fine;
   } finally {
     d.launcher.stop();
   }

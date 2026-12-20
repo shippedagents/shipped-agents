@@ -11,8 +11,8 @@ import { buildQuote, privateHash, QuoteError, quoteRequest, termsOf, type Privat
 import { privateFits, privateTermsSchema, termsV2Schema } from "../src/terms-shape.ts";
 import { wordsOf } from "../src/client/checks.ts";
 import { proofRefusal } from "../src/runner/proof.ts";
-import { testSecrets } from "../src/runner/secrets.ts";
-import { CODE_HOSTS, SECRET_BYTES_MAX } from "../src/runner/wire.ts";
+import { sealedLength, testSecrets } from "../src/runner/secrets.ts";
+import { CODE_HOSTS, loadRunnerKeys, newRunnerKeys, openSchema, SECRET_BYTES_MAX, sealSecrets } from "../src/runner/wire.ts";
 import { openStore } from "../src/store.ts";
 import { SIGNATURE_HEADER } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
@@ -155,6 +155,41 @@ test("test secrets are sealed by name, replaced until the hire is accepted, reve
     assert.throws(() => secrets.put(id, "STAGING_PASSWORD", Buffer.from("again")), { code: "quote_expired" });
     assert.equal(secrets.sweep(), 1);
     assert.deepEqual(secrets.reveal(id), {});
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a hire's test secrets are held at upload to what one sealed open carries, however their values escape", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-secrets-"));
+  try {
+    const store = openStore(dir);
+    const { sealer } = await openEnclave({ dataDir: dir, dev: true });
+    const secrets = testSecrets({ db: store.db, sealer, store });
+    const names = Array.from({ length: 10 }, (_, n) => `KEY_${n}`);
+    const q = buildQuote(job({ secrets: names }), ctx);
+    const id = q.terms.quoteId;
+    store.quotes.add({ id, product: "job", agent_id: "7", client: CLIENT, caller: null, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: "{}", price: "5000000", private: canonical(q.private), expires_at: now() + 3_600 });
+    // A control byte is six characters of JSON, so two values of them at the per-secret limit already come near the cap.
+    const value = Buffer.alloc(SECRET_BYTES_MAX, 0x01);
+    const kept = names.filter((name) => {
+      try {
+        secrets.put(id, name, value);
+        return true;
+      } catch (error) {
+        assert.equal((error as { code: string }).code, "secrets_too_large", name);
+        assert.match((error as Error).message, new RegExp(`^With ${name}, this hire's test secrets come to more than the test machine takes for one workroom\\. Nothing was kept\\.`));
+        return false;
+      }
+    });
+    assert.ok(kept.length >= 1 && kept.length < names.length, `${kept.length} kept`);
+    const held = secrets.reveal(id);
+    assert.deepEqual(Object.keys(held), kept);
+    const runner = loadRunnerKeys(newRunnerKeys().signPem, newRunnerKeys().sealPem);
+    const sealed = sealSecrets(Buffer.from(runner.pinned.split(".")[1]!, "hex"), "ab".repeat(16), held);
+    assert.equal(sealed.length, sealedLength(held));
+    assert.equal(openSchema.shape.secrets.safeParse(sealed).success, true, "what the desk took always fits the open");
     store.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

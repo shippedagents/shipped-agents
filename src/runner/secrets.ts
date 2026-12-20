@@ -5,11 +5,17 @@ import { termsOf } from "../quote.ts";
 import type { Sealer } from "../seal.ts";
 import type { QuoteRow, Store, TaskState } from "../store.ts";
 import { SIGNATURE_HEADER } from "../workroom/wording.ts";
-import { SECRET_BYTES_MAX } from "./wire.ts";
+import { openSchema, SECRET_BYTES_MAX } from "./wire.ts";
 
 /** States after which a task's work is over, and its test secrets are not needed again. */
 const OVER: readonly TaskState[] = ["delivered", "paid", "refunded", "ended", "failed"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The most one workroom's secrets may be once sealed to the runner, as its open takes them. */
+const SEALED_MAX = openSchema.shape.secrets.unwrap().maxLength ?? 0;
+
+/** How long `sealSecrets` makes these secrets: its key, nonce and tag around their JSON, in unpadded base64url. */
+export const sealedLength = (secrets: Record<string, string>) => Math.ceil(((32 + 12 + 16) + Buffer.byteLength(JSON.stringify(secrets), "utf8")) * 4 / 3);
+
 const listOf = (names: string[]) => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /**
@@ -65,6 +71,8 @@ export function testSecrets({ db, sealer, store, now = () => Math.floor(Date.now
       } catch {
         throw new DeskError(422, "bad_secret", `${name} is not UTF-8 text. Nothing was kept.`);
       }
+      // Each value may be at most SECRET_BYTES_MAX, and together, sealed, they still have to fit the runner's open.
+      if (sealedLength({ ...this.reveal(quote), [name]: text }) > SEALED_MAX) throw new DeskError(413, "secrets_too_large", `With ${name}, this hire's test secrets come to more than the test machine takes for one workroom. Nothing was kept. Send shorter values.`);
       db.prepare("insert into runner_secrets (quote_id, name, sealed, at) values (?, ?, ?, ?) on conflict (quote_id, name) do update set sealed = excluded.sealed, at = excluded.at").run(quote, name, sealer.seal(Buffer.from(text, "utf8"), label(quote, name)), now());
       return { name, stored: true as const };
     },
