@@ -131,7 +131,7 @@ test("secrets that miss a name, add one, or hold an empty or oversized value are
 test("a client refuses a quote whose test machine names other sites, hosts, browser or secrets than it asked for", async () => {
   const buyer = await h.client(10_000_000n);
   const asked = { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] };
-  const changes: Record<string, unknown>[] = [{ sites: ["staging.example.com"] }, { hosts: ["api.app.example.com", "cdn.app.example.com"] }, { browser: false }, { secrets: ["OTHER_KEY"] }];
+  const changes: Record<string, unknown>[] = [{ sites: ["staging.example.com"], hosts: [] }, { hosts: ["api.app.example.com", "cdn.app.example.com"] }, { browser: false }, { secrets: ["OTHER_KEY"] }];
   for (const change of changes) {
     const desk = h.fetcher();
     // A desk that quotes another machine than the request names.

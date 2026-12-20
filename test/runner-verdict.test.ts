@@ -10,6 +10,7 @@ import { envelopeOf } from "../src/envelope.ts";
 import type { Egress } from "../src/runner/wire.ts";
 import { runnerPartOf } from "../src/runner/part.ts";
 import { transcript } from "../src/transcript.ts";
+import { MACHINE_UNCHECKED } from "../src/runner/wording.ts";
 import { RECORD, REPORTED } from "../src/workroom/wording.ts";
 import { summarize } from "../web/verdict.ts";
 
@@ -55,7 +56,7 @@ test("a runner report's verification passes its test machine section and lists t
   const runner = offline.checks.find((c) => c.name === "runner");
   assert.equal(runner?.ok, true, runner?.detail);
   assert.deepEqual(offline.notChecked, [{ ...UNATTESTED }]);
-  assert.equal(UNATTESTED.detail, "The browser and shell work ran on Shipped's test machine, outside the attested enclave, so no attestation covers it. Its screenshots, recordings and command records are as that machine reported them.");
+  assert.equal(UNATTESTED.detail, MACHINE_UNCHECKED, "one sentence, kept in src/runner/wording.ts");
 
   const s = summarize(verdictOf(offline.checks, offline.notChecked, []));
   const row = (name: string) => s.rows.find((r) => r.name === name);

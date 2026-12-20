@@ -366,7 +366,7 @@ it("a runner report shows the trust sentence, the test wallet, the network and e
   const checks = page.locator("#verdict-head").locator("..").locator("..");
   const row = (label: string) => checks.locator("li").filter({ hasText: label });
   assert.match((await row("The test machine section matches the work log").textContent()) ?? "", /passed/);
-  assert.match((await row("The test machine's work, outside the attestation").textContent()) ?? "", /not checked.*outside the attested enclave, so no attestation covers it/);
+  assert.match((await row("The test machine's work, outside the attestation").textContent()) ?? "", /not checked.*outside the attested enclave\. Its screenshots, recordings, command output and network record/);
   assert.match((await page.locator("#verdict-head").locator("..").textContent()) ?? "", /The browser and shell work ran on Shipped's test machine, outside the attested enclave, and no check covers it\./);
 
   const saving = page.waitForEvent("download");
