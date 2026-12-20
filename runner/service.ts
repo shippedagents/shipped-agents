@@ -12,8 +12,6 @@ import { gib, type Awake, type Machine } from "./machine.ts";
 import { startRoom, type Room, type RoomTimes } from "./room.ts";
 import { writeState, type VmRecord } from "./state.ts";
 
-/** Swap in use at which the runner takes no more work. */
-export const SWAP_MAX = 8 * 2 ** 30;
 /** A beat's image while none is installed: the desk takes no runner that boots it. */
 const NO_IMAGE = "0".repeat(64);
 /** Workrooms remembered after their end, so an open the desk offers again is not started twice. */
@@ -107,8 +105,6 @@ export function runnerService(deps: ServiceDeps) {
     try {
       const free = await deps.machine.diskFree(home.root);
       if (free < config.diskFloorGiB * 2 ** 30) return `Only ${gib(free)} GiB of disk is free, under the ${config.diskFloorGiB} GiB floor.`;
-      const swap = await deps.machine.swapUsed();
-      if (swap >= SWAP_MAX) return `Swap in use is ${gib(swap)} GiB, at or over 8 GiB.`;
       const level = await deps.machine.pressure();
       if (level >= config.pressureLevel) return `The kernel reports memory pressure (level ${level}).`;
     } catch (error) {

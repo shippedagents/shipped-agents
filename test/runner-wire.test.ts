@@ -77,8 +77,8 @@ test("a hire's hosts are public names, never Shipped's or the desk's cloud, and 
   assert.equal(allowedHost(network, "rpc.example.org"), false, "a listed host outside the sites opens nothing");
   assert.equal(allowedHost(network, "evilapp.example.com"), false, "a name that only ends in the site's letters is not under it");
   assert.equal(allowedHost(network, "example.com"), false, "the site's parent is not the site");
-  for (const h of CODE_HOSTS) assert.equal(allowedHost(null, h), true, h);
-  assert.equal(allowedHost(null, "app.example.com"), false, "no network: code hosts alone");
+  for (const h of CODE_HOSTS) assert.equal(allowedHost({ sites: [] }, h), true, h);
+  for (const h of [CODE_HOSTS[0]!, "app.example.com"]) assert.equal(allowedHost(null, h), false, "no network: nothing at all");
   assert.deepEqual(hostsOutside(network), ["rpc.example.org"]);
   assert.equal(proofNames("# owners\n 0xABCDEF0123456789abcdef0123456789ABCDEF01 \n", "0xabcdef0123456789abcdef0123456789abcdef01"), true);
   assert.equal(proofNames("0xabcdef0123456789abcdef0123456789abcdef0", "0xabcdef0123456789abcdef0123456789abcdef01"), false);

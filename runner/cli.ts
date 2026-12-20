@@ -18,7 +18,7 @@ import { ownAddresses } from "./own.ts";
 import { caffeinate, gib, processStart, thisMac, vfkitVersion } from "./machine.ts";
 import { DAEMON_PLIST, describe, installPlan, plistArguments, plistPath, plistText, runPlan, uninstallPlan } from "./plist.ts";
 import { realPath, realPaths, sandboxProfile } from "./sandbox.ts";
-import { runnerService, SWAP_MAX } from "./service.ts";
+import { runnerService } from "./service.ts";
 import { alive, clearLeftovers, readState, writeState } from "./state.ts";
 import { VERSION } from "./version.ts";
 
@@ -157,7 +157,7 @@ async function doctor(home: Home, withDesk: boolean, env: NodeJS.ProcessEnv, io:
     line(free >= config.diskFloorGiB * 2 ** 30 ? "ok" : "fail", `disk: ${gib(free)} GiB free; the runner takes work above ${config.diskFloorGiB} GiB`);
     const swap = await thisMac.swapUsed();
     const pressure = await thisMac.pressure();
-    line(swap < SWAP_MAX && pressure < config.pressureLevel ? "ok" : "fail", `memory: ${gib(thisMac.memory)} GiB, ${gib(swap)} GiB of swap in use, kernel pressure level ${pressure}`);
+    line(pressure < config.pressureLevel ? "ok" : "fail", `memory: ${gib(thisMac.memory)} GiB, ${gib(swap)} GiB of swap in use, kernel pressure level ${pressure}`);
   } catch (error) {
     line("fail", `The Mac's disk or memory could not be read: ${(error as Error).message}`);
   }
