@@ -352,7 +352,7 @@ test("the review declines standing work on a job or a run that the rules let thr
   assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", "The brief asks for a running record kept over weeks."]);
   assert.equal(changeFor(verdict.code), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.', "what to change comes with the code");
   const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
-  assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
+  assert.match(system, /For a job or a run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
   assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
 });
 

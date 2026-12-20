@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { concat, getAddress, keccak256, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError } from "@shippedcalls/sdk";
-import { EXIT, main } from "../src/bin/cli.ts";
+import { EXIT, main, printRunBill } from "../src/bin/cli.ts";
 import { submitHash } from "../src/catalog.ts";
 import type { ClientOptions } from "../src/client.ts";
 import { openKeystore } from "../src/client/node.ts";
@@ -16,6 +16,7 @@ import type { Io } from "../src/client/terminal.ts";
 import { catalogMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
+import { fakeDesk } from "./fake-desk.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 import { checkedPart, MARKUP, record } from "./runreport.fixture.ts";
 
@@ -111,6 +112,7 @@ test("an address or an amount that is wrong is a flag to fix: exit 2, before any
   const flipped = `0x${[...reviewer.slice(2)].map((c, i) => (i === reviewer.slice(2).search(/[a-fA-F]/) ? (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()) : c)).join("")}`;
   const job = (flags: string[]) => ["hire", "job", "--title", "Market scan", "--brief", "Find the five largest x402 sellers on Base and list them with sources.", "--amount", "10", "--deadline", "7d", "--reviewer", reviewer, "--yes", ...flags];
   const cases: [string[], RegExp][] = [
+    [["--minutes", "10"], /^--minutes takes a whole number/],
     [["--reviewer", "0x1234"], /^--reviewer must be an address: 0x and 40 hex characters\./],
     [["--reviewer", flipped], new RegExp(`^--reviewer ${flipped} fails its checksum, so a character may be mistyped\\. Check it against where you copied it; if every character is right, pass ${reviewer}\\.`)],
     [["--payee", "0xnot"], /^--payee must be an address/],
@@ -126,6 +128,118 @@ test("an address or an amount that is wrong is a flag to fix: exit 2, before any
     assert.equal(asked, 0, `${flags.join(" ")}: the desk is asked nothing`);
   }
   assert.equal(await terminal(null).run(["agents", "--registry", flipped]), EXIT.usage, "every flag that takes an address checks it");
+});
+
+test("the CLI rejects invalid run limits before contacting the desk", async () => {
+  for (const value of ["0", "1.5", "1441", "2e1"]) {
+    const t = terminal(null);
+    assert.equal(await t.run(["hire", "run", "--minutes", value]), EXIT.usage, t.text());
+    assert.match(t.text(), /^--minutes takes a whole number/);
+  }
+});
+
+test("task flags reject a docs URL, a missing time limit or an unauthorized API budget before contacting the desk", async () => {
+  const desk = fakeDesk();
+  const task = ["run", "--mode", "task", "--minutes", "10"];
+  for (const flags of [
+    ["run", "--mode", "task"], ["seat", "--mode", "task"], ["job", "--api-budget", "0.1"],
+    ["run", "--docs", "https://example.org", "--skill", "prices"], ["run", "--api-budget", "0"],
+    [...task, "--docs", "https://example.org"], [...task, "--api-budget", "0.01"],
+    [...task, "--skill", "prices", "--api-budget", "0.0000001"],
+  ]) {
+    const t = terminal(null, { fetch: desk.fetch });
+    assert.equal(await t.run(["hire", ...flags]), EXIT.usage, t.text());
+    assert.match(t.text(), /--(mode|docs|skill|api-budget)/);
+  }
+  assert.equal(desk.requests.length, 0);
+});
+
+test("hire run --mode task sends the same skill and API cap for review and quote, and resumes only those limits", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10" } });
+  const env = { SHIPPED_AGENTS_HOME: join(home, "task-run"), SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663" };
+  const t = terminal(generatePrivateKey(), { fetch: desk.fetch, env });
+  const brief = "Summarize last week's exchange prices with sources.";
+  const flags = ["hire", "run", "--mode", "task", "--minutes", "10", "--skill", "prices", "--api-budget", "0.05", "--brief", brief, "--yes", "--max", "1"];
+  assert.equal(await t.run(flags), EXIT.ok, t.text());
+  assert.equal(desk.payments.length, 1);
+  assert.match(t.text(), /API spending is limited to 0.05 USDG/);
+  const review = desk.requests.filter(r => ["/v1/briefs/check", "/v1/quotes"].includes(new URL(r.url).pathname));
+  assert.equal(review.length, 2);
+  for (const r of review) {
+    const body = await r.clone().json() as Record<string, unknown>;
+    assert.equal(body.mode, "task");
+    assert.equal(body.minutes, 10);
+    assert.deepEqual(body.skills, ["prices"]);
+    assert.equal(body.apiBudget, "0.05");
+    assert.equal(body.docsUrl, undefined);
+  }
+  const before = desk.requests.length;
+  for (const change of [["--minutes", "9"], ["--api-budget", "0"], ["--skill", "other"], ["--docs", "https://example.org"]]) {
+    assert.equal(await t.run(["hire", "run", "--resume", desk.payments[0]!.quoteId, "--yes", "--max", "1", ...change]), EXIT.usage);
+  }
+  assert.equal(desk.requests.length, before);
+});
+
+test("a task can preapprove one specialist with a fixed fee and a separate brief", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" } });
+  const env = { SHIPPED_AGENTS_HOME: join(home, "specialist"), SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663" };
+  const key = generatePrivateKey();
+  const brief = "Compare the closing prices for the last two Fridays.";
+  const specialist = ["--specialist", "13", "--specialist-fee", "0.2", "--specialist-brief", brief];
+  const task = ["hire", "run", "--mode", "task", "--minutes", "10", "--brief", "Summarize last week's exchange prices with sources."];
+  for (const flags of [
+    ["hire", "seat", ...specialist], ["hire", "run", ...specialist], [...task, "--specialist", "13"],
+    [...task, ...specialist, "--agent", "013"], [...task, ...specialist, "--workroom"],
+    [...task, ...specialist, "--specialist-fee", "0"], [...task, ...specialist, "--specialist-brief", "short"],
+  ]) {
+    const t = terminal(null, { fetch: desk.fetch, env });
+    assert.equal(await t.run(flags), EXIT.usage, t.text());
+    assert.match(t.text(), /--specialist/);
+  }
+  assert.equal(desk.requests.length, 0);
+  const t = terminal(key, { fetch: desk.fetch, env });
+  assert.equal(await t.run([...task, ...specialist, "--yes", "--max", "1.2"]), EXIT.ok, t.text());
+  assert.equal(desk.payments.length, 1);
+  assert.match(t.text(), /1.2 USDG up front/);
+  assert.ok(t.text().includes(brief));
+  const review = desk.requests.filter(r => ["/v1/briefs/check", "/v1/quotes"].includes(new URL(r.url).pathname));
+  assert.equal(review.length, 2);
+  for (const r of review) {
+    const body = await r.clone().json() as Record<string, unknown>;
+    assert.deepEqual(body.specialist, { agent: "13", brief, fee: "0.2" });
+  }
+  const before = desk.requests.length;
+  for (const change of [["--agent", "12"], ["--specialist", "14"], ["--specialist-brief", brief + " Add more."], ["--specialist-fee", "0.1"]]) {
+    assert.equal(await t.run(["hire", "run", "--resume", desk.payments[0]!.quoteId, "--yes", "--max", "1.2", ...change]), EXIT.usage);
+  }
+  assert.equal(desk.requests.length, before);
+});
+
+test("the specialist bill gives one total and the payment reports only confirmed releases and refunds", async () => {
+  const t = terminal(null);
+  const base = { seconds: 61, minutes: 2, perMinute: "100000", apiSpend: "50000" };
+  printRunBill(t.io, { ...base, specialistFee: "200000", charge: "450000", refund: "800000" });
+  assert.match(t.text(), /API calls +0.05 USDG/);
+  assert.match(t.text(), /Specialist fee +0.2 USDG/);
+  assert.match(t.text(), /Total charge +0.45 USDG/);
+  assert.match(t.text(), /Refund on bill +0.8 USDG/);
+  const unused = terminal(null);
+  printRunBill(unused.io, { ...base, specialistFee: "0", charge: "250000", refund: "1000000" });
+  assert.match(unused.text(), /Specialist fee +0 USDG/);
+  assert.match(unused.text(), /Total charge +0.25 USDG/);
+  assert.match(unused.text(), /Refund on bill +1 USDG/);
+
+  const id = randomUUID();
+  const specialist = { agentId: "13", wallet: "0x00000000000000000000000000000000000000a2", fee: "200000" };
+  for (const [paid, released, refunded, expected] of [
+    ["0", "250000", "0", /Released +0.25 USDG total, including 0 USDG to the specialist\nReturned +0 USDG/],
+    ["200000", "450000", "800000", /Released +0.45 USDG total, including 0.2 USDG to the specialist \(0x1234\)\nReturned +0.8 USDG/],
+  ] as const) {
+    const payment = { amount: "1250000", state: refunded === "0" ? "releasing" : "split", released, refunded, specialist: { ...specialist, paid, tx: paid === "0" ? null : "0x1234" } };
+    const screen = terminal(null, { fetch: async () => Response.json({ id, product: "run", agentId: "12", state: "delivered", payment, updatedAt: 123 }) });
+    assert.equal(await screen.run(["status", id]), EXIT.ok, screen.text());
+    assert.match(screen.text(), expected);
+  }
 });
 
 test("a wallet short of USDG at accept is told the command that takes the hire up again", async () => {

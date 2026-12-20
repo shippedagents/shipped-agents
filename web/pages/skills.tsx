@@ -170,7 +170,7 @@ export function SkillPicker({ catalog, chosen, onToggle, locked, filters, onFilt
     return (
       <div class="empty">
         <p>Nothing is listed in the catalog yet.</p>
-        <p>Take the seat without catalog skills: it keeps the built-in ones, and you can upload your own once it is yours.</p>
+        <p>You can continue with the built-in skills. Monthly seats can also load your own skills.</p>
       </div>
     );
   }

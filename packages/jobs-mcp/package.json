@@ -1,6 +1,6 @@
 {
   "name": "@shippedagents/jobs-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "mcpName": "io.github.shippedagents/shipped-agents-jobs",
   "description": "MCP server for jobs and bonds on Shipped's job registry on Robinhood Chain: read and list them, and with a key open, fund, rule and settle.",
   "keywords": ["mcp", "mcp-server", "shipped", "jobs", "bonds", "robinhood-chain", "usdg"],

@@ -1,12 +1,8 @@
-import { useEffect, useState } from "preact/hooks";
+import { scheduleProblem } from "../../src/schedule.ts";
+import { cadence, DAY_NAMES, DAYS, upcoming, type Plan } from "../schedule.ts";
 import type { Listing } from "../types.ts";
-import { A, useApp } from "../app.tsx";
-import { bytes, dateTime, plural, short } from "../format.ts";
-import { hostOf } from "../../src/markdown.ts";
-import { href } from "../routes.ts";
-import { bundleOf, checkPicked, readPicked, type Picked, type Report } from "../skills.ts";
-import { Button, described, Field, Loading, Notice, ProblemNotice, Skeleton } from "../ui.tsx";
-import { useSeat, useSeatData } from "./seat.tsx";
+import type { Report } from "../skills.ts";
+import { A, bundleOf, Button, dateTime, described, Field, Findings, FolderPick, hostOf, href, Notice, plural, ProblemNotice, short, shown, Skeleton, usdg, useApp, useEffect, useNow, useRef, useSeat, useSeatData, useState } from "./seat-host.ts";
 
 interface SkillEntry {
   name: string;
@@ -18,78 +14,6 @@ interface SkillEntry {
 }
 
 const SOURCE: Record<SkillEntry["source"], string> = { "built-in": "Built in", catalog: "From the catalog", upload: "Uploaded by you" };
-
-/** Files from a folder input, with their paths inside the folder. */
-export const pickedOf = (list: FileList): Picked[] => [...list].map((f) => ({ path: f.webkitRelativePath || f.name, size: f.size, read: async () => new Uint8Array(await f.arrayBuffer()) }));
-
-/** The checker's findings, file by file, as the desk's own check would give them. */
-export function Findings({ report, where = "on the seat's public record" }: { report: Report; where?: string }) {
-  const { checked, files, skipped } = report;
-  return (
-    <div class="stack-sm">
-      <Notice tone={checked.ok ? "gold" : "ink"} role="status" title={checked.ok ? `${checked.name ?? "The skill"} passes the check` : `${plural(checked.problems.length, "problem")} to fix before it can be sent`}>
-        <p>
-          {checked.ok ? `${plural(checked.files.length, "file")}, ${checked.warnings.length ? plural(checked.warnings.length, "warning") : "no warnings"}. Its hash ${where} will be ` : "Nothing was sent. Fix each problem below in the folder, then choose it again."}
-          {checked.ok && <span class="addr">{short(checked.hash ?? "")}</span>}
-          {checked.ok && "."}
-        </p>
-      </Notice>
-      <ul class="files" aria-label="Files, problems and warnings">
-        {files.map((f) => (
-          <li key={f.path}>
-            <span class="path">{f.path === "." ? "The skill as a whole" : f.path}</span>
-            <span class="pill" data-tone={f.problems.length ? "bad" : f.warnings.length ? undefined : "ok"}>
-              {f.problems.length ? "Refused" : f.warnings.length ? "Warning" : f.size !== null ? bytes(f.size) : "OK"}
-            </span>
-            {f.problems.map((p) => (
-              <span key={p.message} class="finding" data-kind="problem">
-                {p.line ? `Line ${p.line}: ` : ""}
-                {p.message}
-              </span>
-            ))}
-            {f.warnings.map((w) => (
-              <span key={w.message} class="finding" data-kind="warning">
-                {w.line ? `Line ${w.line}: ` : ""}
-                {w.message}
-              </span>
-            ))}
-          </li>
-        ))}
-      </ul>
-      {skipped.length > 0 && <p class="field-hint">Left out, as files your computer adds by itself: {skipped.join(", ")}.</p>}
-    </div>
-  );
-}
-
-export function FolderPick({ id, onPicked, disabled }: { id: string; onPicked: (report: Report) => void; disabled?: boolean }) {
-  const [reading, setReading] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const change = async (event: Event) => {
-    const input = event.currentTarget as HTMLInputElement;
-    if (!input.files?.length) return;
-    setReading(true);
-    setError(null);
-    try {
-      onPicked(await checkPicked(await readPicked(pickedOf(input.files))));
-    } catch (e) {
-      setError(e);
-    } finally {
-      setReading(false);
-      input.value = "";
-    }
-  };
-  return (
-    <div class="stack-sm">
-      <label for={id} class="btn" aria-disabled={disabled ? "true" : undefined}>
-        Choose a skill folder
-      </label>
-      <input id={id} type="file" class="visually-hidden" onChange={change} disabled={disabled} {...{ webkitdirectory: true }} multiple />
-      <p class="field-hint">The folder holds SKILL.md and shipped.json, and text files only. It is checked here, in this page, before anything is signed or sent.</p>
-      {reading && <Loading what="Reading and checking the folder" />}
-      {error !== null && <ProblemNotice error={error} />}
-    </div>
-  );
-}
 
 export function SkillsTab() {
   const { session, anon } = useApp();
@@ -571,57 +495,118 @@ export function ContactsTab() {
   );
 }
 
-interface Schedule {
+interface Schedule extends Plan {
   id: string;
-  text: string;
-  days: string[];
-  times: string[];
-  timeZone: string;
   nextAt: number | null;
   fired: number;
   missed: number;
   recent: { dueAt: number; at: number; outcome: string; taskId: string | null }[];
 }
 
-const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-const DAY_NAMES: Record<string, string> = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
 const OUTCOME: Record<string, string> = { fired: "Ran", missed: "Missed", busy: "Skipped: the seat was busy", cap: "Skipped: allowance used", paused: "Skipped: paused" };
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const zones = () => {
-  try {
-    return (Intl as unknown as { supportedValuesOf: (k: string) => string[] }).supportedValuesOf("timeZone");
-  } catch {
-    return ["UTC"];
-  }
-};
+const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const zones = () => [...new Set(["UTC", localZone(), ...(Intl.supportedValuesOf?.("timeZone") ?? [])])].sort();
+
+function ScheduleReview({ plan }: { plan: Plan }) {
+  const { agentId, seat } = useSeat();
+  const now = useNow(30_000);
+  const next = upcoming(plan, now, seat.endsAt);
+  const local = new Intl.DateTimeFormat("en-GB", { timeZone: plan.timeZone, dateStyle: "medium", timeStyle: "short" });
+  const { usage } = seat;
+  useEffect(() => document.getElementById("schedule-review")?.focus(), []);
+
+  return (
+    <>
+      <h3 id="schedule-review" tabIndex={-1}>Review recurring work for seat {agentId}</h3>
+      <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{shown(plan.text)}</p>
+      <dl class="terms">
+        <dt>Schedule</dt>
+        <dd>{cadence(plan)} · {plural(plan.days.length * plan.times.length, "run")} per week</dd>
+        <dt>Due if signed now</dt>
+        <dd>
+          {next.length === 0 && "No run falls in the time paid for."}
+          {next.map((at) => (
+            <div key={at}>
+              {plan.timeZone !== "UTC" && `${local.format(at * 1000)} · `}
+              {dateTime(at)}
+            </div>
+          ))}
+        </dd>
+        <dt>Paid through</dt>
+        <dd>{dateTime(seat.endsAt)}</dd>
+        <dt>Monthly limits</dt>
+        <dd>
+          {usage ? (
+            <>
+              Model use {usdg(usage.model.cap)} · Spending {usdg(usage.spend.cap)}
+              {usage.allSeats && ` · All seats together ${usdg(usage.allSeats.cap)}`}
+            </>
+          ) : "No active allowance."}
+        </dd>
+      </dl>
+      {usage?.reached && <Notice title="An allowance is used up"><p>The desk skips runs until there is room under the caps again.</p></Notice>}
+      {seat.modelKey?.month === "own" && <p>Anthropic bills model use to your own key this month.</p>}
+      <p>Sign once to run this instruction without asking again. Runs share the seat's limits with other work. The schedule continues on renewal until you delete it.</p>
+      <p class="field-hint">The desk skips a run if the previous one is still working, a cap is reached or the desk misses the time. Check recent runs here.</p>
+    </>
+  );
+}
 
 export function SchedulesTab() {
   const { session } = useApp();
   const { agentId, seat } = useSeat();
   const { data, error, reload } = useSeatData((r) => r.seat.schedules.list(agentId) as unknown as Promise<{ schedules: Schedule[]; limits: { max: number; perDay: number; gap: number; late: number } }>, [agentId]);
   const [text, setText] = useState("");
-  const [days, setDays] = useState<string[]>(["mon", "tue", "wed", "thu", "fri"]);
+  const [days, setDays] = useState<string[]>(DAYS.slice(0, 5));
   const [times, setTimes] = useState("09:00");
-  const [zone, setZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const [zone, setZone] = useState(localZone);
+  const [review, setReview] = useState<Plan | null>(null);
+  const signing = useRef(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<unknown>(null);
-  const list = times.split(/[\s,]+/).filter(Boolean);
+  const list = times.split(/[\s,]+/).filter(Boolean).sort();
   const badTime = list.find((t) => !TIME.test(t));
-  const textError = text && text.trim().length < 20 ? "Write at least 20 characters." : text.length > 2000 ? "Keep it to 2,000 characters." : null;
+  const textError = text && text.trim().length < 20 ? "Write at least 20 characters." : text.trim().length > 2000 ? "Keep it to 2,000 characters." : null;
+  const timeError = badTime ? `${badTime} is not a time such as 09:00.` : list.length > 4 ? "At most four times." : list.length === 0 ? "Enter a time." : null;
+  const plan = { text: text.trim(), days: DAYS.filter((d) => days.includes(d)), times: list, timeZone: zone };
+  const conflict = data && !timeError ? scheduleProblem(plan, data.schedules, data.limits) : null;
+  const active = seat.state === "active";
+  const ready = active && !busy && data !== null && !error && !!plan.text && !textError && days.length > 0 && !timeError && !conflict;
 
-  const add = async (event: Event) => {
+  const preview = (event: Event) => {
     event.preventDefault();
-    if (!session) return;
+    if (!ready) return;
+    setProblem(null);
+    setReview(plan);
+  };
+  const edit = (discard: boolean) => {
+    setProblem(null);
+    setReview(null);
+    if (discard) {
+      setText("");
+      setDays(DAYS.slice(0, 5));
+      setTimes("09:00");
+      setZone(localZone());
+    }
+    requestAnimationFrame(() => document.getElementById("schedule-text")?.focus());
+  };
+
+  const add = async () => {
+    if (!session || !review || !ready || signing.current) return;
+    signing.current = true;
     setBusy("add");
     setProblem(null);
     try {
-      await session.client.seat.schedules.add(agentId, { text: text.trim(), days: DAYS.filter((d) => days.includes(d)), times: list, timeZone: zone });
+      await session.client.seat.schedules.add(agentId, review);
+      setReview(null);
       setText("");
       reload();
     } catch (e) {
       setProblem(e);
     } finally {
+      signing.current = false;
       setBusy(null);
     }
   };
@@ -639,11 +624,10 @@ export function SchedulesTab() {
     }
   };
 
-  const active = seat.state === "active";
   return (
     <>
       <p class="muted">A schedule sends the seat the same instruction at set times. Each run is a message of its own and counts against the month's allowance.</p>
-      {problem !== null && <ProblemNotice error={problem} />}
+      {!review && problem !== null && <ProblemNotice error={problem} />}
       {error !== null ? (
         <ProblemNotice error={error} onRetry={reload} />
       ) : !data ? (
@@ -658,22 +642,22 @@ export function SchedulesTab() {
             <ul class="thread">
               {data.schedules.map((s) => (
                 <li key={s.id} class="card">
-                  <p style={{ whiteSpace: "pre-wrap" }}>{s.text}</p>
+                  <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{shown(s.text)}</p>
                   <p class="field-hint">
-                    {s.days.length === 7 ? "Every day" : s.days.map((d) => DAY_NAMES[d] ?? d).join(", ")} at {s.times.join(", ")} ({s.timeZone}). {s.nextAt ? `Next run ${dateTime(s.nextAt)}.` : "No run is due."} Ran {plural(s.fired, "time")}
+                    {cadence(s)}. {s.nextAt ? `Next run ${dateTime(s.nextAt)}.` : "No run is due."} Ran {plural(s.fired, "time")}
                     {s.missed ? `, missed ${s.missed}` : ""}.
                   </p>
                   {s.recent.length > 0 && (
                     <ul class="legend" style={{ marginTop: 0 }}>
                       {s.recent.slice(0, 3).map((r) => (
                         <li key={r.dueAt}>
-                          {dateTime(r.dueAt)}: {r.taskId ? <A href={href.report(r.taskId)}>{OUTCOME[r.outcome] ?? r.outcome}</A> : (OUTCOME[r.outcome] ?? r.outcome)}
+                          {dateTime(r.dueAt)} · {r.taskId ? <A href={href.report(r.taskId)}>{OUTCOME[r.outcome] ?? r.outcome}</A> : <strong>{OUTCOME[r.outcome] ?? r.outcome}</strong>}
                         </li>
                       ))}
                     </ul>
                   )}
                   <div>
-                    <Button size="sm" busy={busy === s.id} disabled={busy !== null || (!active && seat.state !== "grace")} onClick={() => remove(s.id)}>
+                    <Button size="sm" busy={busy === s.id} disabled={review !== null || busy !== null || (!active && seat.state !== "grace")} onClick={() => remove(s.id)}>
                       Sign and delete
                     </Button>
                   </div>
@@ -686,42 +670,56 @@ export function SchedulesTab() {
           </p>
         </>
       )}
-      <form class="stack section" onSubmit={add}>
-        <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Add a schedule</h3>
-        <Field id="schedule-text" label="Instruction" hint="What the seat does each time, as you would write it in a message." error={textError}>
-          <textarea {...described("schedule-text", { hint: true, error: textError })} rows={3} value={text} onInput={(e) => setText(e.currentTarget.value)} placeholder="Check for new x402 sellers on Base and add them to the sellers note." />
-        </Field>
-        <fieldset>
-          <legend>Days</legend>
-          <div class="presets">
-            {DAYS.map((d) => (
-              <label key={d} class="check-row choice" style={{ padding: "8px 12px", gridTemplateColumns: "auto auto" }}>
-                <input type="checkbox" checked={days.includes(d)} onChange={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])} />
-                <span>{DAY_NAMES[d]}</span>
-              </label>
-            ))}
+      {review ? (
+        <section class="card section" aria-labelledby="schedule-review">
+          <ScheduleReview plan={review} />
+          {problem !== null && <ProblemNotice error={problem} />}
+          <div class="btn-row">
+            <Button kind="solid" busy={busy === "add"} disabled={!ready} onClick={add}>Sign and add</Button>
+            <Button disabled={busy !== null} onClick={() => edit(false)}>Edit schedule</Button>
+            <Button kind="quiet" disabled={busy !== null} onClick={() => edit(true)}>Discard draft</Button>
           </div>
-        </fieldset>
-        <div class="meters">
-          <Field id="schedule-times" label="Times" hint="24-hour times, up to four, separated by commas." error={badTime ? `${badTime} is not a time such as 09:00.` : list.length > 4 ? "At most four times." : null}>
-            <input type="text" class="mono" {...described("schedule-times", { hint: true, error: badTime ?? null })} value={times} onInput={(e) => setTimes(e.currentTarget.value)} placeholder="09:00, 17:30" />
+        </section>
+      ) : (
+        <form class="stack section" onSubmit={preview}>
+          <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Add a schedule</h3>
+          <Field id="schedule-text" label="Instruction" hint="What the seat does each time, as you would write it in a message." error={textError}>
+            <textarea {...described("schedule-text", { hint: true, error: textError })} rows={3} value={text} onInput={(e) => setText(e.currentTarget.value)} placeholder="Check for new x402 sellers on Base and add them to the sellers note." />
           </Field>
-          <Field id="schedule-zone" label="Time zone">
-            <select id="schedule-zone" value={zone} onChange={(e) => setZone(e.currentTarget.value)}>
-              {zones().map((z) => (
-                <option key={z} value={z}>
-                  {z}
-                </option>
+          <fieldset>
+            <legend>Days</legend>
+            <div class="presets">
+              {DAYS.map((d) => (
+                <label key={d} class="check-row choice" style={{ padding: "8px 12px", gridTemplateColumns: "auto auto" }}>
+                  <input type="checkbox" checked={days.includes(d)} onChange={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])} />
+                  <span>{DAY_NAMES[d]}</span>
+                </label>
               ))}
-            </select>
-          </Field>
-        </div>
-        <div>
-          <Button kind="solid" type="submit" busy={busy === "add"} disabled={!active || busy !== null || !text.trim() || Boolean(textError) || days.length === 0 || list.length === 0 || list.length > 4 || Boolean(badTime)}>
-            Sign and add
-          </Button>
-        </div>
-      </form>
+            </div>
+            {!days.length && <p class="field-error" role="alert">Choose at least one day.</p>}
+          </fieldset>
+          <div class="meters">
+            <Field id="schedule-times" label="Times" hint="24-hour times, up to four, separated by commas." error={timeError}>
+              <input type="text" class="mono" {...described("schedule-times", { hint: true, error: timeError })} value={times} onInput={(e) => setTimes(e.currentTarget.value)} placeholder="09:00, 17:30" />
+            </Field>
+            <Field id="schedule-zone" label="Time zone">
+              <select id="schedule-zone" value={zone} onChange={(e) => setZone(e.currentTarget.value)}>
+                {zones().map((z) => (
+                  <option key={z} value={z}>
+                    {z}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {conflict && <p class="field-error" role="alert">{conflict.message}</p>}
+          <div>
+            <Button kind="solid" type="submit" disabled={!ready}>
+              Review schedule
+            </Button>
+          </div>
+        </form>
+      )}
     </>
   );
 }

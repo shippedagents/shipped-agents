@@ -17,6 +17,9 @@ import type { TaskHooks } from "./hooks.ts";
 import { MAX_AUTHORIZATION_SECONDS, type Authorized, type Books, type Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
+import { openSpecialists, specialistKey } from "./specialist.ts";
+import { apiSpent } from "./specialist-proof.ts";
+import { activeTime, runBill, runCeiling, runSeconds } from "./meter.ts";
 import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
 import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
@@ -28,7 +31,7 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { DELIVERY_V1, DELIVERY_V2, deliveryOf, listsParts, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
-import { partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type CatalogPin, type Check, type PrivateTerms, type Terms } from "./quote.ts";
+import { messageFromJson, partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type CatalogPin, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN, payArgs, REFUND_ABI, spendLogs, spentIn, usableNow, voidArgs, type Refund, type RefundJob, type RefundOrder } from "./refund.ts";
 import { openRefunds, refundOfTask, type RefundRow } from "./refunds.ts";
@@ -49,7 +52,7 @@ import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
-import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
+import { buildTools, taskSkill, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, transcriptText, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
 import type { CheckRecord, Line, Step } from "./lines.ts";
@@ -430,7 +433,9 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
  */
 export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, roomy, note }: { client: string; cutoff: number; brief: string; findings: boolean; roomy: boolean; note?: string | null }): string {
   return [
-    terms.product === "run" ? (findings ? runReportPrompt : runPrompt)(terms.docsUrl!) : null,
+    terms.product === "run" && terms.mode === "task" ? `This is a one-off research task. Use free sources where possible and cite your sources in the delivery. The most you may spend on APIs in total is ${usdg(BigInt(terms.meter?.apiBudget ?? "0"))} under this task’s signed limit. Payment requires x402 in USDG on the home chain through http_request. Explicitly name a catalog skill the client selected in each paid call. No transfers, signing tools or cards are available.` : null,
+    terms.meter?.specialist ? `You can hire agent ${terms.meter.specialist.agentId} once for ${usdg(BigInt(terms.meter.specialist.fee))} by calling hire_agent with no arguments. The specialist sees only the approved assignment. Hire them when their independent work helps. Check their evidence before using it. If you skip the hire or they fail, the fee is refunded. Their work uses the same deadline and pauses your minute charge. Approved assignment:\n${terms.specialistBrief}` : null,
+    terms.product === "run" && terms.mode !== "task" ? (findings ? runReportPrompt : runPrompt)(terms.docsUrl!) : null,
     terms.product === "job" ? `This is a job titled "${terms.title}", due ${new Date(terms.deadline! * 1000).toISOString()}. The client's reviewer judges it against the brief.` : null,
     terms.product === "job" && terms.stepOne === DELIVERY_V2 ? STEP_ONE_NOTE : null,
     terms.product === "job" && listsParts(terms.stepOne) ? PART_NOTE : null,
@@ -514,6 +519,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
+  const specialists = openSpecialists(store, enclave.sealer, config.dataDir, usage, now);
   const refunds = openRefunds(store.db);
   const model = modelSettings(config.env);
   const parts = openParts(store.db, enclave.sealer);
@@ -1082,7 +1088,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const deadline = terms.product === "seat" ? null : terms.deadline;
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
     const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
-    const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
+    const cutoff = Math.min(startedAt + runSeconds(terms, settings.maxSeconds), deadline ? deadline - settings.margin - checks : Infinity);
     // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
     // to deliver come that much earlier.
     const checked = reportChecked(task, terms);
@@ -1090,7 +1096,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job's budget follows its parts; a run's or a seat's is the cap.
     const ceiling = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
     const remaining = () => {
-      const taskRoom = Math.max(0, ceiling! - (part ? partUsed(task.id, part.part, part.tried) : usage.consumedFor(task.id)));
+      const child = terms.meter?.specialist ? usage.consumedFor(specialistKey(task.id)) : 0;
+      const taskRoom = Math.max(0, ceiling! - child - (part ? partUsed(task.id, part.part, part.tried) : usage.consumedFor(task.id)));
       if (terms.product !== "seat") return taskRoom;
       const gate = gates.get(task.id);
       const seatRoom = gate && "model" in gate && gate.model ? Number(gate.model() * 1000n) : 0;
@@ -1252,7 +1259,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * record could back anything. Its report claims nothing about a check; what it says of the record is the record's
    * sentence.
    */
-  const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
+  const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && terms.mode !== "task" && checkReports && !roomyOf(task, terms);
   // A report read before it is taken keeps back the time of two readings; the count can be set for tests.
   const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true, edit: settings.edit.on };
   if (config.taskCostNanos !== null && (settings.reading.on || settings.edit.on)) throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0: those model calls do not yet reserve their cost.");
@@ -1432,6 +1439,30 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const redact = scrubOf(task, secrets);
     const tx = transcriptOf(task, secrets, part);
     const saved = runs.load(id);
+    const metered = terms.product === "run" && terms.meter;
+    const oneOff = terms.product === "run" && terms.mode === "task";
+    let taskMode: { pins: CatalogPin[]; apiBudget: bigint } | undefined;
+    if (oneOff) {
+      if (!metered || terms.docsUrl || terms.signs || terms.subagents || part) return "The task has incompatible terms.";
+      const quote = store.quotes.get(task.quote_id)!;
+      const signed = terms.quoteId === quote.id && quote.terms_hash === messageFromJson(quote.message).termsHash && keccak256(stringToBytes(quote.terms)) === quote.terms_hash;
+      const bound = quote.private && privateHash(JSON.parse(quote.private) as PrivateTerms) === terms.private;
+      if (!signed || !bound || terms.agentId !== task.agent_id || terms.agentWallet !== agent.account.address || getAddress(task.client) !== getAddress(terms.client)) {
+        return "The task, its brief or its worker no longer matches the signed quote.";
+      }
+      const { minutes, perMinute, apiBudget = "0", specialist } = metered;
+      if (specialist && (metered.payout !== "agent" || !terms.specialistBrief || terms.workroom || specialist.agentId === terms.agentId ||
+          [terms.agentWallet, terms.client, terms.provider].some((a) => isAddressEqual(a, specialist.wallet)) || !/^[1-9]\d{0,17}$/.test(specialist.fee))) return "The specialist does not match the authorized task.";
+      if (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 1440 ||
+          typeof perMinute !== "string" || !/^[1-9]\d{0,77}$/.test(perMinute) ||
+          typeof apiBudget !== "string" || !/^(0|[1-9]\d{0,77})$/.test(apiBudget) || BigInt(apiBudget) > BigInt(perMinute) || runCeiling(metered).toString() !== terms.price.amount) return "The task has no valid meter or API budget.";
+      const pins = terms.catalog ?? [];
+      if (pins.length !== terms.skills.length || pins.some((pin, i) => pin.id !== terms.skills[i]) || (!pins.length && apiBudget !== "0")) return "The task's catalog skills do not match its signed terms.";
+      taskMode = { pins, apiBudget: BigInt(apiBudget) };
+    }
+    if (metered && saved && (!Number.isSafeInteger(saved.activeSeconds) || saved.activeSeconds! < 0 || saved.activeSeconds! > metered.minutes * 60)) {
+      return "The desk could not verify the run's saved active time.";
+    }
     if (!saved && hasPaid(task, agent, part && tx)) {
       // Payments with no checkpoint to resume from: rerunning from the brief could pay twice. A call at no charge
       // spent nothing, and taking it again costs nothing.
@@ -1469,13 +1500,18 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const grant = gate && "left" in gate ? gate : null;
     const allowance: Allowance | null = part ? partAllowance(task, part, tx) : seat ? { from: book.entries().length, get left() { return grant ? grant.left() + book.allowanceUsed(runPolicy, agent.row.agent_id) : 0n; }, why: () => grant?.why?.() ?? null } : null;
     const runPolicy: Policy = allowance ? { ...policy, allowance } : policy;
-    const set = skills(task, terms);
+    const loaded = skills(task, terms);
+    if (taskMode && (skillsGone?.(terms) || taskMode.pins.some((pin) => !loaded.active.some((s) => taskSkill(s, pin))))) {
+      return "A catalog skill the task names did not load at the version and hash its terms pin.";
+    }
+    // A task can pay only through the runtime's HTTP tool. Neither a custom tool nor a connector may replace it.
+    const set = taskMode ? { ...loaded, tools: undefined, mcp: undefined } : loaded;
     // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
     if (unloaded.length) return part ? PART_WHY.skill : `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
     // A job whose terms name a message the agent's wallet signs works only while the desk still signs it as agreed.
-    const pinnedSign = config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
+    const pinnedSign = !taskMode && config.pinnedSigning.length ? pinnedFor(config.pinnedSigning, { task, terms, agentId: agent.row.agent_id, wallet: agent.account.address, part: part !== undefined }) : null;
     if (task.product === "job" && terms.signs && !pinnedSign) return `The job's terms name a message the agent's wallet signs, which this desk no longer signs as agreed, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
     // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
@@ -1607,6 +1643,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       input: { used: state?.input ?? 0, limit: limits.inputTokens },
       output: { used: state?.output ?? 0, limit: limits.outputTokens },
     });
+    const network = net();
     const tools = [
       ...buildTools({
         config,
@@ -1617,6 +1654,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         scope,
         hirer: { client: getAddress(task.client), own: terms.ownPayees },
         policy: runPolicy,
+        taskMode,
         book,
         products: products(),
         skills: config.pinnedSigning.length ? pinnedHosts(set.active, config.pinnedSigning, pinnedSign) : set.active,
@@ -1625,13 +1663,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         // A run's brief is a first paid call: an offer it can pay comes before a call at no charge.
-        preferPaid: terms.product === "run",
+        preferPaid: terms.product === "run" && !taskMode,
         // A note written while answering a session's message says so, as the seat's memory does of the message.
         notes: sourceOf(task) === "session" ? labelled(notebook(config.dataDir, `seat-${seat}`, enclave.sealer), SESSION_NOTE) : notebook(config.dataDir, seat ? `seat-${seat}` : `task-${id}`, enclave.sealer),
         jobs: agent.shipped.jobs,
         store,
         seat,
-        net: net(),
+        net: network,
         history: tx.lines(),
         jobId: task.job_id,
         interim: runs.interim(id),
@@ -1640,7 +1678,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(round ? { evidenceClosed: "While you work on a revision note, step one stays the job's evidence until you deliver again, so nothing else is posted on the job. Put progress in the delivery." } : part ? { evidenceClosed: "You work one part of this job, and its evidence is for the whole of it. Put progress in your delivery." } : {}),
         budget,
         delivered: () => slot.get() !== null,
-        deliver: (delivery: Delivery) => slot.put(part ? PLAIN_NOW.plain(redact(delivery) as Delivery) : (redact(delivery) as Delivery)),
+        deliver: (delivery: Delivery) => {
+          if (meter && now() >= limits.cutoff) throw new ToolError("deadline", CUT_OFF);
+          const clean = redact(delivery) as Delivery;
+          slot.put(meter ? { ...clean, activeSeconds: meter.seconds() } : part ? PLAIN_NOW.plain(clean) : clean);
+        },
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
@@ -1648,7 +1690,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         // commands print as bytes beside their hash, which a scrub could not touch.
         ...(cards && !roomy ? { cards } : {}),
         scrub: cardScrubOf(task),
-        ...(payer ? { payer } : {}),
+        ...(payer && !terms.meter?.specialist ? { payer } : {}),
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
         // at or after the final call, as the report renders it.
@@ -1706,7 +1748,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (!(round ? round.live() : store.tasks.get(task.id)?.state === "working")) halt.abort();
       return halt.signal.aborted;
     };
-    const guarded = tools.map((spec): ToolSpec => ({ ...spec, run: (input, call) => (stopped() ? Promise.reject(new ToolError("stopped", "This task was stopped. Stop now.")) : spec.run(input, call)) }));
+    const runner = driverOf(task, secrets);
+    const signal = AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : []), ...(stop ? [stop] : [])]);
+    if (oneOff && terms.meter?.specialist) {
+      tools.push(specialists.tool({ task, terms, get: (id) => pool.get(id), driver: runner, net: network, limits, signal, stopped, redact, delivered: () => slot.get() !== null }));
+    }
+    const guarded = tools.map((spec): ToolSpec => ({
+      ...spec,
+      run(input, call) {
+        if (stopped()) return Promise.reject(new ToolError("stopped", "This task was stopped. Stop now."));
+        if (meter && now() >= limits.cutoff) return Promise.reject(new ToolError("deadline", CUT_OFF));
+        if (meter && (spec.name === "deliver" || spec.name === "hire_agent")) return meter.pause(() => spec.run(input, call));
+        return spec.run(input, call);
+      },
+    }));
 
     // The memory and the brief vary per run, so they open the conversation; the system prompt before them stays the
     // same for every run of this agent and is what the cache keeps.
@@ -1730,7 +1785,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
             .join("\n\n");
     // The last check before any work: a job or a run whose first request, as its brief, skills and tools make it, needs
     // more than its model budget holds to work and deliver after does no work. Its quote was held to the same rule.
-    const research = terms.product !== "run" && !roomy;
+    const research = (terms.product !== "run" || oneOff) && !roomy;
     // A skill a pinned message names reaches nothing outside that message's jobs, its MCP servers included.
     const servers = set.mcp && config.pinnedSigning.length ? openServers(set.mcp, set.active, config.pinnedSigning, pinnedSign) : set.mcp;
     const mcp = servers?.length && !roomy ? { connectors: servers, resolve: secrets?.resolve ?? (() => null) } : undefined;
@@ -1742,7 +1797,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (tx.lines().length === 0) tx.add({ type: "brief", text: prompt });
 
     const own = clientModelOf(task) !== null;
-    const runner = driverOf(task, secrets);
+    const meter = metered ? activeTime(now, saved?.activeSeconds) : null;
     let outcome: Awaited<ReturnType<Driver["run"]>>;
     try {
       outcome = await runner.run({
@@ -1759,9 +1814,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         redact,
         lane: task.product === "seat" ? `seat:${task.agent_id}` : task.id,
         ...(part ? { model: asks, part: true } : {}),
-        checkpoint: { load: () => runs.load(id), save: (next) => runs.save(id, round ? { ...next, revision: round.n } : next) },
+        checkpoint: {
+          load: () => runs.load(id),
+          save: (next) => runs.save(id, meter ? { ...next, startedAt: limits.startedAt, activeSeconds: meter.seconds() } : round ? { ...next, revision: round.n } : next),
+        },
+        ...(meter ? { now, pauseBilling: meter.pause } : {}),
         limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
-        signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : []), ...(stop ? [stop] : [])]),
+        signal,
         onTurn: limits.budget ? undefined : (turn, _message, used) => usage.record(id, agent.row.agent_id, turn, used, now(), own),
         log: (line, level) => log(`task ${task.id}: ${part ? `part ${part.part}: ` : ""}${String(redact(line))}`, level),
         onState: (next) => {
@@ -1850,6 +1909,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const entries = book.payments((e) => e.scope === `task:${task.id}` && e.kind === "payment");
     const partOf = done.delivery.subagents && entries.length ? partCalls(task) : null;
     const payments = entries.map((p) => ({ ...(partOf ? { part: partOf.get(p.call ?? "") ?? null } : {}), mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, purpose: p.purpose, tx: p.tx, status: p.status }));
+    const specialist = terms.meter?.specialist ? specialists.result(task.id) : undefined;
+    const expenses = terms.meter?.specialist ? apiSpent(payments, config.chainId) : 0n;
     const report = done.delivery.run ? runReport(task, done.delivery as Delivery & { run: RunDelivery }, entries, book, tx, done.at) : null;
     return {
       format: "shipped-agents/deliverable/v1",
@@ -1869,6 +1930,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       transcriptHead: tx.head(),
       ledgerHead: book.head(),
       deliveredAt: done.at,
+      ...(terms.product === "run" && terms.meter ? { meter: runBill(terms.meter, done.delivery.activeSeconds!, !!specialist, expenses) } : {}),
+      ...(terms.meter?.specialist ? { paymentId: task.payment_key! } : {}),
+      ...(specialist ? { specialist } : {}),
       ...(report ? { run: report.run } : {}),
       ...(done.delivery.subagents ? { parts: done.delivery.parts!, subagents: done.delivery.subagents } : {}),
       ...(done.delivery.refund !== undefined ? { refund: done.delivery.refund } : {}),

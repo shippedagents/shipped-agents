@@ -221,8 +221,21 @@ at a time. After a restart, each decided movement is driven on until the chain s
 
 When the money moves:
 
-- **A run.** Released when the report is delivered. Refunded when the run fails, including when its engagement
-  cannot be recorded.
+- **A run.** On delivery the till releases the fixed price or the charge for the
+  [minutes used](run.md#set-a-minute-limit). The desk receives the charge unless the signed `meter.payout`
+  is `agent`. In that case the till pays the signed agent wallet. Check `payment.agentWallet` for the
+  recipient and `payment.agentTx` for the confirmed transfer. A later refund has its own transaction.
+  The till refunds unused minutes to the payer. The two transfers may
+  settle separately. A failed run gets a full refund, including when its engagement cannot be recorded.
+- **A [task with a specialist](run.md#let-your-agent-hire-a-specialist)** has one prepayment.
+  The signed ceiling includes the minute limit, the specialist fee and the selected API allowance.
+  `meter.charge` covers the lead's earned minutes, `meter.specialistFee` and `meter.apiSpend`.
+  The till reimburses confirmed API expenses in the lead transfer. The specialist gets its own
+  transfer only if it delivered and the lead completed the task. The till sends the balance to
+  the payer. Check `payment.agentTx`, `payment.specialist.paid`, `payment.specialist.tx` and
+  `payment.refunded`. The aggregate `payment.released` includes both workers. The last transfer
+  appears as `payment.movedTx`. The SDK's `split_receipt` check reads confirmed transfers from
+  the chain and stays incomplete while settlement is in progress.
 - **A seat's month.** The fee is released in arrears, in whole steps as the month runs (`SA_SEAT_RELEASE_EVERY`, seven
   days by default), and what is left when the month closes. Usage billed on a renewal moves when that month opens. A
   month cut short releases the fee for the time it ran, to the second, and refunds the rest, rounded in your favour.

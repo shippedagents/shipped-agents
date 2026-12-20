@@ -119,6 +119,8 @@ export interface Run {
   onState?: (state: RunState) => void;
   delivered?: () => boolean;
   now?: () => number;
+  /** Keep provider queueing and retry delays out of a client's metered minutes. */
+  pauseBilling?: <T>(work: () => Promise<T>) => Promise<T>;
   /** Waits between tries of a request the service refused for load. */
   wait?: (seconds: number, signal?: AbortSignal) => Promise<void>;
   /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
@@ -155,7 +157,7 @@ export interface Driver {
 /** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
 export interface MessagesApi {
   /** `wait` says whose request it is and whether it delivers, for a desk whose runs wait for the model together. */
-  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean; part?: boolean }) => { finalMessage: () => Promise<BetaMessage> };
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean; part?: boolean; pauseBilling?: Run["pauseBilling"] }) => { finalMessage: () => Promise<BetaMessage> };
   /** Why no request can go out now, such as a client's key that was removed. Asked before each turn is reserved or sent. */
   blocked?: () => Error | null;
 }
@@ -589,19 +591,23 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       // Under an allowance the SDK does not retry, so every try is held and metered here: a request the service refused
       // for load is released, waited out and held again, until the run's cutoff. One on a client's key is waited out off
       // the worker (`waitOnKey`), so a client's limits never keep the desk's other work from starting.
+      const queue = { lane: run.lane, delivers: final(), part: run.part, ...(run.pauseBilling ? { pauseBilling: run.pauseBilling } : {}) };
       const send = async (): Promise<BetaMessage | "allowance"> => {
         for (let tries = 0; ; tries++) {
           try {
-            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }, { lane: run.lane, delivers: final(), part: run.part }).finalMessage();
+            return await api.stream(params, { signal, ...(budget || run.pauseBilling ? { maxRetries: 0 } : {}) }, queue).finalMessage();
           } catch (error) {
-            const wait = budget && settle?.release && !limitedOnClientKey(error) ? busyWait(error, tries) : null;
+            const retryable = budget ? settle?.release : run.pauseBilling;
+            const wait = retryable && !limitedOnClientKey(error) ? busyWait(error, tries) : null;
             if (wait === null || run.signal?.aborted || (limits && now() + wait >= limits.cutoff)) throw error;
-            settle!.release!();
+            settle?.release?.();
             settle = null;
             run.log?.(`The model service is busy (${(error as InstanceType<typeof Anthropic.APIError>).status}). Trying again in ${Math.ceil(wait)} s.`, "warn");
-            await (run.wait ?? pauseFor)(wait, signal);
+            const delay = () => (run.wait ?? pauseFor)(wait, signal);
+            await (run.pauseBilling ? run.pauseBilling(delay) : delay());
             if (signal?.aborted) throw error;
-            settle = budget!.reserve(bound!.holdNanos);
+            if (!budget) continue;
+            settle = budget.reserve(bound!.holdNanos);
             if (!settle) return "allowance";
           }
         }
@@ -628,7 +634,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
           settle?.release?.();
           throw error;
         }
-        if (budget && settle?.release && busyWait(error, 0) !== null) {
+        if ((budget ? settle?.release : run.pauseBilling) && busyWait(error, 0) !== null) {
           // Refused for load until too little time was left for another try: the request never started.
           settle?.release?.();
           return { text: "", stop: "deadline", refusal: null };

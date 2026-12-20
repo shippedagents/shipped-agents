@@ -225,9 +225,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   };
   const fee = await gasFee(chains.reads).catch(() => 0n);
   if (pool.dedicated && fee <= 0n) throw new Error("Cannot verify gas reserves for both workers.");
-  const registering = waiting.length + agents.filter((a) => a.row.evidence === null).length;
+  const unfinished = agents.filter((a) => a.row.evidence === null);
+  const registering = waiting.length + unfinished.length;
+  const pooled = waiting.filter((a) => a.kind === "pool").length + unfinished.filter((a) => a.row.kind === "pool").length;
+  // Keep the original one-slot reserve beside a seat batch. Extra slots cover only pool registrations in progress.
+  const poolSlots = Math.max(1, Math.min(config.poolAgents, pooled));
   const seats = waiting.filter((a) => a.kind === "seat").length + agents.filter((a) => a.row.kind === "seat" && a.row.status !== "active").length;
-  const evidence = BigInt(Math.min(BUNDLE_MAX + 1, registering)) * EVIDENCE_GAS;
+  const evidence = BigInt(Math.min(BUNDLE_MAX + poolSlots, registering)) * EVIDENCE_GAS;
   const opening = seats ? BigInt(Math.min(SEAT_BY_SEAT_MAX, seats)) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
   const renewals = BigInt(agents.length) * RENEWAL_GAS;
   const deskGas = [evidence + opening, renewals, DESK_GAS].reduce((most, units) => (units > most ? units : most)) * fee;

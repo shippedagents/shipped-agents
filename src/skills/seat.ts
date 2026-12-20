@@ -234,13 +234,11 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
     load(task: TaskLike, terms?: Pick<Terms, "catalog" | "uploads"> & { format?: Terms["format"] }): Loaded {
       const agentId = task.agent_id;
       let loaded: Loaded;
-      if (task.product === "job" && terms?.catalog) {
-        // A job loads the catalog skills its terms name, each at its pinned version, and no others. It runs only once
-        // its agent posted its bond (`gone` gives it up before then), so a later withdrawal leaves it the version agreed.
-        // Terms from before jobs named skills carry no list, and their jobs read the catalog's index as runs do.
+      if (task.product !== "seat" && terms?.catalog) {
+        // A paid task or bonded job keeps the agreed versions even after a later catalog withdrawal.
         const picked = terms.catalog.map((pin) => ({ pin, at: pinned(pin, true) }));
         loaded = loadSkills({ dataDir, builtinDir, catalog: picked.flatMap((p) => (p.at ? [p.at] : [])), policy });
-        for (const { pin } of picked.filter((p) => !p.at)) loaded.skipped.push({ name: pin.id, reason: `The catalog no longer offers it at version ${pin.version}, the version this job's terms name.` });
+        for (const { pin } of picked.filter((p) => !p.at)) loaded.skipped.push({ name: pin.id, reason: `The catalog no longer offers it at version ${pin.version}, the version this ${task.product}'s terms name.` });
         const used = (skill: Loaded["active"][number]) => {
           if (!one("select 1 from skill_record where agent_id = ? and action = 'used' and name = ? and hash = ?", agentId, skill.name, skill.hash)) note(agentId, "used", "catalog", skill.name, skill.version, skill.hash, skill.product!.version);
         };
@@ -268,7 +266,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
      * anything: what sizes its first request at the quote.
      */
     preview(terms: Pick<Terms, "product" | "catalog">): string {
-      if (terms.product === "job" && terms.catalog) return jobSet(terms.catalog).prompt;
+      if (terms.product !== "seat" && terms.catalog) return jobSet(terms.catalog).prompt;
       return loadSkills({ dataDir, builtinDir, index: catalog.live(), policy }).prompt;
     },
 
