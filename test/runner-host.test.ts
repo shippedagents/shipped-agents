@@ -16,7 +16,7 @@ import { loadKeys } from "../runner/keys.ts";
 import { CMDLINE, vfkitArgs, vfkitLauncher } from "../runner/launcher.ts";
 import { logger, memoryLog } from "../runner/log.ts";
 import { caffeinate, parseSwapUsed, processStart } from "../runner/machine.ts";
-import { installPlan, plistText, uninstallPlan } from "../runner/plist.ts";
+import { installPlan, plistArguments, plistText, uninstallPlan } from "../runner/plist.ts";
 import { clearLeftovers, readState } from "../runner/state.ts";
 
 const BOUNDED = { timeout: 30_000 };
@@ -238,31 +238,82 @@ test("leftovers: only a process whose pid and start time both match is stopped, 
   assert.deepEqual(readState(join(dir, "missing.json")), { runner: null, vms: [] });
 });
 
-test("the launchd agent runs the installed bundle at login, again after a failure, never after a clean exit, and never with --map", () => {
-  const home = homeOf({ SHIPPED_RUNNER_HOME: "/Users/someone/.shipped-runner", SHIPPED_RUNNER_LOGS: "/Users/someone/Library/Logs/shipped-runner" });
-  const text = plistText({ node: "/opt/homebrew/bin/node", home });
+test("the launchd agent runs the installed bundle in its sandbox with a cleared environment, at login, again after a failure, never after a clean exit, and never with --map", () => {
+  const home = homeOf({ SHIPPED_RUNNER_HOME: "/Users/someone/.shipped-runner", SHIPPED_RUNNER_LOGS: "/Users/someone/Library/Logs/shipped-runner" }, "/Users/someone");
+  const launch = { node: "/opt/homebrew/bin/node", bundle: "/Users/someone/.shipped-runner/app/shipped-runner.mjs", profile: "/Users/someone/.shipped-runner/sandbox.sb", home, user: "/Users/someone" };
+  const text = plistText(launch);
+  const args = [
+    "/usr/bin/env",
+    "-i",
+    "HOME=/Users/someone",
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    "LANG=en_US.UTF-8",
+    "TMPDIR=/Users/someone/.shipped-runner/tmp",
+    "/usr/bin/sandbox-exec",
+    "-f",
+    "/Users/someone/.shipped-runner/sandbox.sb",
+    "/opt/homebrew/bin/node",
+    "/Users/someone/.shipped-runner/app/shipped-runner.mjs",
+    "serve",
+  ];
+  assert.deepEqual(plistArguments(text), args);
   for (const want of [
     "<key>Label</key><string>com.shippedagents.runner</string>",
-    "<array>\n    <string>/opt/homebrew/bin/node</string>\n    <string>/Users/someone/.shipped-runner/app/shipped-runner.mjs</string>\n    <string>serve</string>\n  </array>",
+    `<array>\n${args.map((arg) => `    <string>${arg}</string>\n`).join("")}  </array>`,
     "<key>RunAtLoad</key><true/>",
     "<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key><false/>\n  </dict>",
     "<key>ProcessType</key><string>Standard</string>",
     "<key>StandardErrorPath</key><string>/Users/someone/Library/Logs/shipped-runner/launchd.log</string>",
   ])
     assert.ok(text.includes(want), want);
-  assert.equal(text.includes("--map"), false);
-  assert.ok(text.includes("<key>SHIPPED_RUNNER_HOME</key><string>/Users/someone/.shipped-runner</string>"), "a home off the default is named");
-  assert.equal(plistText({ node: "/n", home: homeOf({}) }).includes("EnvironmentVariables"), false, "the default home needs no variable");
-  assert.ok(plistText({ node: "/a&b", home }).includes("<string>/a&amp;b</string>"));
+  for (const absent of ["--map", "EnvironmentVariables", "UserName", "SSH_AUTH_SOCK", "SHIPPED_RUNNER_TEST_DESK"]) assert.equal(text.includes(absent), false, absent);
+  const moved = homeOf({ SHIPPED_RUNNER_HOME: "/srv/runner" }, "/Users/someone");
+  assert.deepEqual(plistArguments(plistText({ ...launch, home: moved })).slice(5, 7), ["TMPDIR=/srv/runner/tmp", "SHIPPED_RUNNER_HOME=/srv/runner"], "a home off the default is named inside env -i");
+  assert.ok(plistText({ ...launch, node: "/a&b" }).includes("<string>/a&amp;b</string>"));
 
   const plist = "/Users/someone/Library/LaunchAgents/com.shippedagents.runner.plist";
-  assert.deepEqual(installPlan({ bundle: "/build/shipped-runner.mjs", node: "/opt/homebrew/bin/node", home, uid: 501, plist }), [
+  assert.deepEqual(installPlan({ bundle: "/build/shipped-runner.mjs", node: "/opt/homebrew/bin/node", home, uid: 501, user: "/Users/someone", profile: "(version 1)", plist }), [
+    { mkdir: "/Users/someone/.shipped-runner/jobs" },
+    { mkdir: "/Users/someone/.shipped-runner/images" },
+    { mkdir: "/Users/someone/.shipped-runner/tmp" },
+    { mkdir: "/Users/someone/Library/Logs/shipped-runner" },
     { copy: ["/build/shipped-runner.mjs", "/Users/someone/.shipped-runner/app/shipped-runner.mjs"] },
+    { write: ["/Users/someone/.shipped-runner/sandbox.sb", "(version 1)"], mode: 0o444 },
     { write: [plist, text] },
     { run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true },
     { run: ["/bin/launchctl", "bootstrap", "gui/501", plist] },
   ]);
-  assert.deepEqual(uninstallPlan({ home, uid: 501, plist }), [{ run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true }, { remove: plist }, { remove: "/Users/someone/.shipped-runner/app/shipped-runner.mjs" }]);
+  assert.deepEqual(uninstallPlan({ home, uid: 501, plist }), [
+    { run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true },
+    { remove: plist },
+    { remove: "/Users/someone/.shipped-runner/app/shipped-runner.mjs" },
+    { remove: "/Users/someone/.shipped-runner/sandbox.sb" },
+  ]);
+});
+
+test("the LaunchDaemon runs as the runner's own user and group, from its root-owned files, with the same wrapping", () => {
+  const user = "/private/var/_shippedrunner";
+  const prefix = "/usr/local/libexec/shipped-runner";
+  const home = homeOf({}, user);
+  const text = plistText({ node: `${prefix}/node`, bundle: `${prefix}/shipped-runner.mjs`, profile: `${prefix}/sandbox.sb`, home, user, daemon: "_shippedrunner" });
+  assert.ok(text.includes("  <key>Label</key><string>com.shippedagents.runner</string>\n  <key>UserName</key><string>_shippedrunner</string>\n  <key>GroupName</key><string>_shippedrunner</string>\n"));
+  assert.deepEqual(plistArguments(text), [
+    "/usr/bin/env",
+    "-i",
+    `HOME=${user}`,
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    "LANG=en_US.UTF-8",
+    `TMPDIR=${user}/.shipped-runner/tmp`,
+    "/usr/bin/sandbox-exec",
+    "-f",
+    `${prefix}/sandbox.sb`,
+    `${prefix}/node`,
+    `${prefix}/shipped-runner.mjs`,
+    "serve",
+  ]);
+  assert.ok(text.includes(`<key>WorkingDirectory</key><string>${user}/.shipped-runner</string>`));
+  assert.ok(text.includes(`<key>StandardOutPath</key><string>${user}/Library/Logs/shipped-runner/launchd.log</string>`));
+  assert.ok(plistArguments(plistText({ node: "/n", bundle: "/b", profile: "/p", home, user, daemon: "_shippedrunner", testDesk: true })).includes("SHIPPED_RUNNER_TEST_DESK=1"), "CI's scripted desk needs the switch inside env -i");
 });
 
 test("vfkit gets block devices, two vsock bridges, a console file and a random source, and no network device or shared folder", () => {
