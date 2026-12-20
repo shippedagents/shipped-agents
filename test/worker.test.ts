@@ -2803,7 +2803,8 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   send("Continue with the usual work.");
   await worker.tick();
   assert.equal(runs.length, 1);
-  assert.doesNotMatch(runs[0]!.prompt, /accepted the webhook|play.example.com/);
+  assert.ok(!runs[0]!.prompt.includes("accepted the webhook"));
+  assert.ok(!runs[0]!.prompt.includes("play.example.com"));
   assert.equal(runs[0]!.tools.some((t) => t.name === "grok_qa"), false);
   assert.equal(calls.length, 2);
 });
@@ -2829,7 +2830,7 @@ test("Grok refuses invalid sites, missing credentials, bad proof and uncertain r
     const task = w.store.tasks.get(id)!;
     assert.equal(task.state, "failed");
     assert.match(task.error!, reason);
-    assert.doesNotMatch(task.error!, /play\.example\.com/);
+    assert.ok(!task.error!.includes("play.example.com"));
   };
   const line = await grokProof(w, send, worker);
   await refuses(text, /BOT_URL/);
