@@ -35,6 +35,7 @@ function HirePlan({ product, mode, cta }: { product: Product; mode?: "task"; cta
           <label>Compare against a budget in USDG (optional)
             <input inputMode="decimal" maxLength={19} value={budget} disabled={busy} onInput={(e) => { reset(); setBudget(e.currentTarget.value.trim()); }} />
           </label>
+          {meter?.pilot && <p>Only the pilot wallet can sign and pay for work by the minute.</p>}
           {meter && (
             <label>Minute limit ({meter.minMinutes} to {meter.maxMinutes})
               <input inputMode="numeric" maxLength={4} value={minutes} disabled={busy} placeholder={mode ? "Enter a limit" : "Blank for fixed price"} onInput={(e) => { reset(); setMinutes(e.currentTarget.value.trim()); }} />

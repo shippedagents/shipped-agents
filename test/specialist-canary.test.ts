@@ -35,7 +35,7 @@ function setup() {
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
   const env = { SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_TILL: TILL, SHIPPED_AGENTS_REGISTRY: REGISTRY };
   const log: string[] = [];
-  const seen = { loads: 0, workers: [] as string[], reports: 0 };
+  const seen = { rpc: undefined as unknown, loads: 0, workers: [] as string[], reports: 0 };
   const agents = ["12", "13"].map(agentId => ({ agentId, takes: ["run"], free: true }));
   desk.tamper.intercept = req => new URL(req.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
   const config: Record<string, unknown> = { runtime: "tdx", work: "model", takesWork: true };
@@ -44,15 +44,16 @@ function setup() {
   const makeClient: typeof createClient = options => ({
     ...createClient({ ...options, fetch: desk.fetch }),
     async verifyAgent(agentId) {
+      seen.rpc = options?.rpc;
       seen.workers.push(agentId);
       return {
-        ok: true, agentId, chainId: 4663, registry: REGISTRY, identity: IDENTITY_REGISTRY, provider: PROVIDER,
+        ok: true, verified: true, agentId, chainId: 4663, registry: REGISTRY, identity: IDENTITY_REGISTRY, provider: PROVIDER,
         wallet: agentId === "12" ? AGENT_WALLET : SPECIALIST_WALLET, quote: { ok: true }, warnings: [], failures: [], report: "",
         ...(agentId === "13" ? changed : {}),
       };
     },
     async waitFor(id, opts) {
-      assert.equal(opts?.timeout, 3600);
+      assert.equal(opts?.timeout, 5400);
       const task = report(id, hash("d"), signer.wallet.address).task;
       assert.equal(opts?.until?.({ ...task, payment: { ...task.payment!, state: "refunding" } }), false);
       assert.equal(opts?.until?.({ ...task, state: "failed" }), true);
@@ -73,12 +74,12 @@ function setup() {
   return { run, signer, desk, config, changed, agents, seen, log, env };
 }
 
-const live = ["--live", "--max", "1"];
+const live = ["--live", "--max", "1", "--pins", "deploy/releases/r1/pins.json"];
 
 test("dry runs verify both workers and the public source without loading a wallet, quoting or paying", async () => {
   const { run, desk, signer, seen, log } = setup();
   await run([]);
-  assert.deepEqual(seen, { loads: 0, workers: ["12", "13"], reports: 0 });
+  assert.deepEqual(seen, { rpc: undefined, loads: 0, workers: ["12", "13"], reports: 0 });
   assert.equal(signer.signed.length, 0);
   assert.deepEqual(desk.requests.map(r => [r.method, new URL(r.url).pathname]), [["GET", "/v1/config"], ["GET", "/v1/agents"]]);
   assert.deepEqual(JSON.parse(log[0]!), {
@@ -88,7 +89,7 @@ test("dry runs verify both workers and the public source without loading a walle
 });
 
 test("incompatible desks, unsupported caps, repeated options and unverified workers stop before the SDK wallet is loaded", async () => {
-  for (const args of [["--live"], [...live, "--max", "1"], ["--live", "--max", "1.000001"], ["--live", "--max", "0.999999"],
+  for (const args of [["--live"], ["--live", "--max", "1"], [...live, "--max", "1"], ["--live", "--max", "1.000001"], ["--live", "--max", "0.999999"],
     [...live, "--lead", "12", "--specialist", "12"], [...live, "--lead", "014"], [...live, "--lead", "14"], [...live, "--verify", randomUUID()]]) {
     const { run, seen } = setup();
     await assert.rejects(run(args));
@@ -100,7 +101,7 @@ test("incompatible desks, unsupported caps, repeated options and unverified work
     await assert.rejects(run(live));
     assert.equal(seen.loads, 0);
   }
-  for (const bad of [{ quote: null }, { ok: false }, { wallet: AGENT_WALLET }, { wallet: TILL }, { provider: REGISTRY }, { chainId: 1 }]) {
+  for (const bad of [{ quote: null }, { verified: false }, { ok: false }, { wallet: AGENT_WALLET }, { wallet: TILL }, { provider: REGISTRY }, { chainId: 1 }]) {
     const { run, changed, seen } = setup();
     Object.assign(changed, bad);
     await assert.rejects(run(live));
@@ -153,7 +154,7 @@ test("rechecking a public receipt never creates a hire, even if the original wor
   const { run, agents, seen, desk } = setup();
   agents.length = 0;
   await run(["--verify", randomUUID(), "--terms-hash", hash("c")]);
-  assert.deepEqual(seen, { loads: 0, workers: [], reports: 1 });
+  assert.deepEqual(seen, { rpc: undefined, loads: 0, workers: [], reports: 1 });
   assert.equal(desk.quotes.size, 0);
   assert.equal(desk.payments.length, 0);
 });
@@ -181,4 +182,15 @@ test("incomplete or misdirected payments, missing evidence and unsigned source c
     change(result);
     assert.throws(() => receipt(result, id, terms, sha256, 1_000_000n, REGISTRY));
   }
+});
+
+test("an older public desk can verify both workers but cannot charge for a specialist", async () => {
+  const { config, run, log, seen, env } = setup();
+  Object.assign(env, { SHIPPED_AGENTS_RPC: "https://one.example, https://two.example" });
+  config.runMeter = undefined;
+  await assert.rejects(run([]), /does not advertise/);
+  assert.deepEqual(seen.rpc, ["https://one.example", "https://two.example"]);
+  assert.deepEqual(seen.workers, ["12", "13"]);
+  assert.equal(JSON.parse(log[0]!).specialists, false);
+  assert.equal(seen.loads, 0);
 });

@@ -619,6 +619,13 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
      */
     async reconcile({ onHeld, onVoid, onBundle = (parts, held) => parts.forEach(held ? onHeld : onVoid) }: { onHeld: (p: PaymentRow) => void; onVoid: (p: PaymentRow) => void; onBundle?: (parts: PaymentRow[], held: boolean) => void }) {
       const head = await reads.getBlock({ blockTag: "latest" });
+      const heads = passHeads();
+      const inspect = async (payment: PaymentRow, auth: Authorization) => {
+        const found = await arrival(auth, payment.block, head);
+        if (anvil || !payment.agent_wallet || !found || "tx" in found) return found;
+        // Voiding is irreversible. A payment missing from the tip can still return before expiry on the canonical chain.
+        return arrival(auth, payment.block, (await heads(reads, chainId)).safe);
+      };
       const seen = new Set<string>();
       for (const payment of all<PaymentRow>("select * from till_payments where state = 'pending' and created_at < ?", now() - SETTLE_GRACE)) {
         if (payment.bundle) {
@@ -627,7 +634,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
           seen.add(payment.bundle);
         }
         const auth = (JSON.parse(payment.authorization) as { authorization: Authorization }).authorization;
-        const found = await arrival(auth, payment.block, head).catch((error: Error) => {
+        const found = await inspect(payment, auth).catch((error: Error) => {
           log.warn("till: payment not checked against the chain yet", { payment: payment.id, error });
           return null;
         });

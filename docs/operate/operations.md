@@ -29,26 +29,27 @@ No live key is required. The lead and specialist have separate transaction hashe
 wait for `released` or `split` on delivery, or `refunded` on failure. Confirm that released plus refunded
 equals the prepaid amount. A reserved fee can still be unpaid while a transfer is pending.
 
-For a limited rollout, set `SA_RUN_PILOT` to the dedicated client wallet. Only
-this wallet can request and pay for a metered run. Use a project wallet whose address
+To try minute pricing with one client, set `SA_RUN_PILOT` to the dedicated client wallet. Metered
+quotes must name that wallet. Only it can sign and pay. Use a project wallet whose address
 may appear in the release settings. The desk advertises `runMeter.pilot`. This gate
 does not affect fixed-price runs, jobs, seats or settlement of work already paid for.
 
 The live check runs on Robinhood Chain. It reads a public RFC and checks two free agents,
 their hardware evidence and the desk configuration. Without `--live` it never loads a
 wallet or requests a quote. Pin the deployment and check both agents against the release
-pins before funding. Use a dedicated test payer with at most 1 USDG for the trial. A paid
+pins before funding. Set `SHIPPED_AGENTS_REGISTRY` and `SHIPPED_AGENTS_TILL` from the
+verified release. Use a dedicated test payer with at most 1 USDG for the trial. A paid
 check publishes the task and its transcript, including the on-chain addresses.
 
 ```sh
-node ops/specialist-canary.ts --lead "$LEAD" --specialist "$SPECIALIST"
-node ops/specialist-canary.ts --lead "$LEAD" --specialist "$SPECIALIST" --live --max 1
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST"
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST" --live --max 1
 node ops/specialist-canary.ts --verify "$TASK" --terms-hash "$TERMS"
 ```
 
 With a direct payout the till waits for a safe funding receipt and for each transfer
 to reach a safe block. A delivered report can precede the final receipts by several
-blocks. The check waits up to an hour. If interrupted, inspect the existing task with
+blocks. The check waits up to 90 minutes. If interrupted, inspect the existing task with
 `--verify`. A second `--live` invocation would commission a new task.
 
 ## Operator wallets and signatures

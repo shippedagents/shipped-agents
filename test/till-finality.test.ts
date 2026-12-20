@@ -21,7 +21,7 @@ function mined(height: number, from: Address, to: Address, value: bigint, nonce:
   return { ...block, from, nonce, status: "success", logs: [used, moved] };
 }
 
-function setup(t: TestContext) {
+function setup(t: TestContext, settled = true) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const base = Math.floor(Date.now() / 1000);
@@ -64,9 +64,25 @@ function setup(t: TestContext) {
   const till = open();
   const payload = { signature: "0x01", authorization: { from: payer, to: desk, value: "100", validAfter: "0", validBefore: String(base + 60), nonce: hash(1) } };
   const { id } = till.hold({ taskId: "task", quoteId: "quote", payload, block: 8n, agentWallet: lead, specialist });
-  till.settled(id, { payer, tx: hash(9) });
+  if (settled) till.settled(id, { payer, tx: hash(9) });
+  else db.prepare("update till_payments set created_at = ? where id = ?").run(base - 61, id);
   return { open, till, id, chain, receipts, sends, view: () => paymentView(till.get(id)!) };
 }
+
+test("a missing settlement stays pending until expiry is safe or its payment returns", async (t) => {
+  const { open, till, id, chain, receipts } = setup(t, false);
+  const funding = receipts.pop()!;
+  const events: string[] = [];
+  const handlers = { onHeld: () => events.push("held"), onVoid: () => events.push("void") };
+  chain.latest = 90;
+  await till.reconcile(handlers);
+  assert.equal(till.get(id)!.state, "pending");
+  receipts.push(funding);
+  chain.safe = 80;
+  await open().reconcile(handlers);
+  assert.equal(till.get(id)!.state, "held");
+  assert.deepEqual(events, ["held"]);
+});
 
 test("the till waits for canonical funding, lead, specialist and refund receipts across restarts", async (t) => {
   const { open, till, id, chain, receipts, sends, view } = setup(t);

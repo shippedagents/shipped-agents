@@ -6,11 +6,13 @@ import { CHAIN_ID, IDENTITY_REGISTRY } from "../src/chain.ts";
 import { createClient, DEFAULT_DESK, ShippedError, type QuoteView, type ReportResult, type ShippedAgents, type TaskView } from "../src/client.ts";
 import { formatUsdg } from "../src/client/checks.ts";
 import { loadAccount, nodeChecks } from "../src/client/node.ts";
+import { readPins } from "../src/verify.ts";
 import { guard } from "../src/net.ts";
 
-const help = `node ops/specialist-canary.ts [--lead ID] [--specialist ID] [--max USDG]
+const help = `node ops/specialist-canary.ts [--pins FILE] [--lead ID] [--specialist ID] [--max USDG]
   Checks availability, both agents' runtime evidence and the public source. No wallet or quote.
-  Add --live --max 1 to sign and pay once with the SDK wallet for a PUBLIC task on Robinhood Chain.
+  Pin the registry and till in SHIPPED_AGENTS_REGISTRY and SHIPPED_AGENTS_TILL.
+  Add --pins FILE --live --max 1 to sign and pay once with the SDK wallet for a PUBLIC task on Robinhood Chain.
   Eight minutes at up to 0.1 USDG plus a 0.2 USDG specialist fee. No paid APIs.
   To check an existing public delivery without paying again, use --verify TASK_ID --terms-hash HASH.`;
 const source = "https://www.rfc-editor.org/rfc/rfc2606.txt";
@@ -42,12 +44,13 @@ async function sourceBytes() {
   return new Uint8Array(await response.arrayBuffer());
 }
 
-async function worker(client: ShippedAgents, agentId: string, registry: Address) {
+async function worker(client: ShippedAgents, agentId: string, registry: Address, pinned: boolean) {
   const check = await client.verifyAgent(agentId, { allowUnattested: false });
   // The SDK's ok also covers checks it could not make, including unavailable Intel collateral.
   requireThat(check.ok && check.agentId === agentId && check.chainId === CHAIN_ID &&
     address(check.registry) === registry && address(check.identity) === IDENTITY_REGISTRY &&
     (check.quote as { ok?: boolean } | null)?.ok === true, `Could not verify agent ${agentId} on Robinhood Chain with Intel collateral.`);
+  if (pinned) requireThat(check.verified === true, `Agent ${agentId} did not pass every pinned release check.`);
   return { agentId, wallet: address(check.wallet), provider: address(check.provider) };
 }
 
@@ -101,7 +104,7 @@ interface Options {
 
 export async function canary(argv: string[], { env = process.env, makeClient = createClient, account = loadAccount, readSource = sourceBytes, log = console.log }: Options = {}) {
   const { values, tokens } = parseArgs({ args: argv, tokens: true, options: {
-    lead: { type: "string" }, specialist: { type: "string" }, max: { type: "string" }, live: { type: "boolean" },
+    pins: { type: "string" }, lead: { type: "string" }, specialist: { type: "string" }, max: { type: "string" }, live: { type: "boolean" },
     verify: { type: "string" }, "terms-hash": { type: "string" }, help: { type: "boolean" },
   } });
   requireThat(tokens.length === Object.keys(values).length, "Pass each option at most once.");
@@ -120,9 +123,13 @@ export async function canary(argv: string[], { env = process.env, makeClient = c
   requireThat((env.SHIPPED_AGENTS_CHAIN_ID ?? "4663") === "4663", "The canary runs on Robinhood Chain 4663 only.");
   requireThat(!env.SHIPPED_AGENTS_PUBLIC_URL || env.SHIPPED_AGENTS_PUBLIC_URL === desk, "Use the desk directly at its public address.");
   const rpc = env.SHIPPED_AGENTS_RPC;
-  const options = { desk, chainId: CHAIN_ID, rpc, ...nodeChecks({ rpc, baseRpc: env.SHIPPED_AGENTS_BASE_RPC, pccsUrl: env.SA_PCCS_URL }),
+  requireThat(!live || values.pins, "Use --pins with the verified release file before paying.");
+  requireThat(!verify || !values.pins, "The receipt checks the release at delivery. Use --pins to check current workers separately.");
+  const pins = values.pins ? readPins(values.pins) : undefined;
+  const options = { desk, chainId: CHAIN_ID, rpc: rpc?.split(",").map(url => url.trim()).filter(Boolean), ...nodeChecks({ rpc, pins, baseRpc: env.SHIPPED_AGENTS_BASE_RPC, pccsUrl: env.SA_PCCS_URL }),
     registry: env.SHIPPED_AGENTS_REGISTRY ? address(env.SHIPPED_AGENTS_REGISTRY) : undefined,
     till: env.SHIPPED_AGENTS_TILL ? address(env.SHIPPED_AGENTS_TILL) : undefined };
+  if (live) requireThat(options.registry && options.till, "Pin the intended registry and till before commissioning work.");
   const client = makeClient(options);
   const config = await client.config();
   requireThat(config.chainId === CHAIN_ID && config.publicUrl === desk && config.runtime === "tdx" && config.work === "model", "Expected an attested model desk on Robinhood Chain.");
@@ -135,25 +142,28 @@ export async function canary(argv: string[], { env = process.env, makeClient = c
     return createHash("sha256").update(bytes).digest("hex");
   };
   async function check(id: string, terms: string, sourceHash: string, payer?: Address) {
-    const task = await client.waitFor(id, { until: settled, timeout: 3600 });
+    const task = await client.waitFor(id, { until: settled, timeout: 5400 });
     requireThat(task.state === "delivered", "The task did not deliver. Check its payment state before any new hire.");
     const result = await client.report(id, { termsHash: terms, allowUnattested: false });
     log(JSON.stringify({ verified: true, ...receipt(result, id, terms, sourceHash, cap, payer), report: `${desk}/v1/tasks/${id}/report` }));
   }
   if (verify && termsHash) return check(verify, termsHash, await digest());
 
+  const available = (await client.roster()).agents.filter(a => a.free && a.takes.includes("run") && validId.test(a.agentId)).map(a => a.agentId);
+  const first = lead ?? available.find(id => id !== specialist);
+  const other = specialist ?? available.find(id => id !== first);
+  requireThat(first && other && available.includes(first) && available.includes(other), "Two distinct free run agents are required.");
+  const [a, b, sourceHash] = await Promise.all([worker(client, first, registry, live || !!pins), worker(client, other, registry, live || !!pins), digest()]);
+  requireThat(a.provider === b.provider && new Set([a.wallet, b.wallet, a.provider, till]).size === 4, "Workers must share a desk and have distinct wallets apart from the provider and till.");
+  if (!live && !config.runMeter?.specialists) {
+    log(JSON.stringify({ dryRun: true, desk, chainId: CHAIN_ID, lead: first, specialist: other, pinned: !!pins, source, sourceHash, specialists: false }));
+  }
   const meter = config.runMeter;
   requireThat(meter?.tasks && meter.specialists && meter.payout === "agent", "The desk does not advertise metered task runs with direct specialist payouts.");
   requireThat(config.takesWork && !config.paused && meter.minMinutes <= minutes && minutes <= meter.maxMinutes, "The desk cannot take an eight-minute task.");
   const rate = BigInt(meter.perMinute);
   const total = rate * BigInt(minutes) + feeUnits;
   requireThat(rate > 0n && total <= cap && (!live || env.SHIPPED_AGENTS_MAX_SPEND === undefined || total <= usdgToUnits(env.SHIPPED_AGENTS_MAX_SPEND)), "Eight minutes plus the specialist fee exceeds the spending limit.");
-  const available = (await client.roster()).agents.filter(a => a.free && a.takes.includes("run") && validId.test(a.agentId)).map(a => a.agentId);
-  const first = lead ?? available.find(id => id !== specialist);
-  const other = specialist ?? available.find(id => id !== first);
-  requireThat(first && other && available.includes(first) && available.includes(other), "Two distinct free run agents are required.");
-  const [a, b, sourceHash] = await Promise.all([worker(client, first, registry), worker(client, other, registry), digest()]);
-  requireThat(a.provider === b.provider && new Set([a.wallet, b.wallet, a.provider, till]).size === 4, "Workers must share a desk and have distinct wallets apart from the provider and till.");
   const price = formatUsdg(total);
   log(JSON.stringify({ dryRun: !live, desk, chainId: CHAIN_ID, lead: first, specialist: other, minutes, rateUSDG: formatUsdg(rate),
     feeUSDG: fee, maximumUSDG: price, visibility: "public", inviteOnly: !!config.inviteOnly, source, sourceHash }));

@@ -363,7 +363,7 @@ export function createClient(options: ClientOptions = {}) {
   };
 
   const chainTransport = (): Transport => {
-    const urls = typeof options.rpc === "string" ? [options.rpc] : (options.rpc ?? (chainId === HOME_CHAIN ? RPC_URLS : []));
+    const urls = typeof options.rpc === "string" ? options.rpc.split(",").map(url => url.trim()).filter(Boolean) : (options.rpc ?? (chainId === HOME_CHAIN ? RPC_URLS : []));
     if (!options.transport && urls.length === 0) throw new ShippedError("no_rpc", `Pass rpc: the client has no public RPC for chain ${chainId}.`);
     return options.transport ?? (urls.length === 1 ? httpTransport(urls[0]) : fallback(urls.map((u) => httpTransport(u))));
   };
