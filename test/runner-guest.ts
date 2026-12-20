@@ -4,7 +4,7 @@
  * stand-in for the runner's proxy (test/runner-site.ts).
  *
  * The runner CI job runs this file inside the VM image's container as root, with RUNNER_GUEST=vm, so the supervisor
- * runs as it does in the VM: the image's own copy, the VM's uids, Chromium sandboxed. Anywhere else it runs the
+ * runs as it does in the VM: the image's own copy, the VM's uids, the image's Chromium. Anywhere else it runs the
  * supervisor from this checkout as the current user, and skips the browser when Playwright's Chromium is not there.
  *
  *   node --test test/runner-guest.ts                     on a development machine
@@ -163,6 +163,11 @@ test("commands get the proxy and the secrets, and what they print of a secret is
   // A value printed a byte at a time, the pieces apart in time, still arrives replaced.
   const slow = await run(g.room, `for c in $(printf '%s' "$DEPLOYER_KEY" | fold -w1); do printf '%s' "$c"; sleep 0.002; done; echo`);
   assert.equal(slow.out, "[secret:DEPLOYER_KEY]\n");
+  // curl -v shows the Basic header it sends, the base64 of the user and the password; base64 and hex come wrapped.
+  const basic = await run(g.room, `curl -sv -o /dev/null -u "tester:$STAGING_PASSWORD" http://${SITE}/ 2>&1 | grep -i '^> authorization'`);
+  assert.match(basic.out, /^> Authorization: Basic [A-Za-z0-9+/]{1,10}\[secret:STAGING_PASSWORD\][A-Za-z0-9+/]?=*\r?\n$/, basic.out);
+  const wrapped = await run(g.room, `printf '%s' "$DEPLOYER_KEY" | base64; printf '%s' "$STAGING_PASSWORD" | od -An -tx1 | tr -d ' \\n' | fold -w 17; echo`);
+  assert.equal(wrapped.out, "[secret:DEPLOYER_KEY]\n[secret:STAGING_PASSWORD]\n");
   const fetched = await run(g.room, `curl -fsS http://${SITE}/app.js; echo; curl -sS -o /dev/null -w '%{http_code}\\n' http://${ELSEWHERE}/`);
   assert.equal(fetched.out, "window.fromCdn = true;\n403\n", fetched.err);
   // The image's Node, as the job runs it, takes the proxy from the environment. Its fetch() reaches even a plain http

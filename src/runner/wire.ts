@@ -73,16 +73,29 @@ export const PROOF_PATH = "/.well-known/shipped-agents.txt";
 
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const INTERNAL = /(^|\.)(localhost|local|internal|intranet|lan|home\.arpa|corp|test|example|invalid|onion)$/;
+/** Shipped's own domain, the desk's among them, and Phala's, where the desk runs: never a hire's to reach. */
+const OURS = /(^|\.)(shippedagents\.com|phala\.network|phala\.com|phala\.cloud)$/;
 
 /** Why a name may not go on a hire's list, or null when it may: a public DNS name in lowercase, never an address. */
 export function hostRefusal(name: string): string | null {
   if (!HOST.test(name)) return `${JSON.stringify(name.slice(0, 80))} is not a host name in lowercase, such as app.example.com.`;
   if (INTERNAL.test(name)) return `${name} is not a public internet host.`;
+  if (OURS.test(name)) return `${name} belongs to Shipped or to the cloud the desk runs on, which no hire may reach.`;
   return null;
 }
 
-/** The hosts a workroom may reach: its sites, its hosts and the code hosts, each once. */
-export const reachable = (network: { sites: readonly string[]; hosts: readonly string[] }) => [...new Set([...network.sites, ...network.hosts, ...CODE_HOSTS])];
+/** A host under one of the sites: the site itself, or a name ending in "." and the site. */
+const underSite = (sites: readonly string[], host: string) => sites.some((site) => host === site || host.endsWith(`.${site}`));
+
+/**
+ * Whether a workroom may reach `host`: one of its proven sites or a subdomain of one, or one of the code hosts. A hire's
+ * hosts add nothing beyond that: each has to be under a site already ({@link hostsOutside}), so the list never opens
+ * a host no proof covers.
+ */
+export const allowedHost = (network: { sites: readonly string[] } | null, host: string) => CODE_HOSTS.includes(host) || (network !== null && underSite(network.sites, host));
+
+/** A hire's hosts that are not a site or a subdomain of one: the quote refuses each. */
+export const hostsOutside = (network: { sites: readonly string[]; hosts: readonly string[] }) => network.hosts.filter((host) => !underSite(network.sites, host));
 
 /** A proof file's text names `client` when one of its lines, trimmed, is that address in any case. */
 export const proofNames = (text: string, client: string) => text.split(/\r?\n/).some((line) => line.trim().toLowerCase() === client.toLowerCase());
@@ -105,6 +118,11 @@ export type Beat = z.infer<typeof beatSchema>;
 
 export const beatAnswerSchema = z.strictObject({
   now: count,
+  /**
+   * The address the desk saw this beat come from: the network the runner sits behind, public side. The runner refuses
+   * it, and its IPv6 /64, as a destination, so no workroom reaches the router or a device behind it by that address.
+   */
+  seen: z.string().max(45).nullable().optional(),
   /** Workrooms the runner holds that the desk no longer knows: the runner destroys them. */
   stale: z.array(instance),
   /** The image the desk takes: a runner booting another gets no work. */
@@ -148,7 +166,8 @@ export const openedSchema = z.strictObject({
 });
 export type Opened = z.infer<typeof openedSchema>;
 
-export const REFUSED_REASONS = ["not_listed", "private_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "proof"] as const;
+/** `own_address`: this machine, its network or the address it is seen from. `name_mismatch`: TLS or Host named another host. */
+export const REFUSED_REASONS = ["not_listed", "private_address", "own_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "name_mismatch", "proof"] as const;
 
 export const egressSchema = z.strictObject({
   hosts: z.array(z.strictObject({ host: z.string().max(253), port: z.number().int().min(1).max(65_535), connections: count, bytesIn: count, bytesOut: count })).max(100),

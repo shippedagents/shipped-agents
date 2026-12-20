@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { authenticate, authorize, AuthError, checkMac, CODE_HOSTS, hostRefusal, loadRunnerKeys, mac, newRunnerKeys, NonceCache, openSecrets, parseRunnerKeys, parseRunnerSecret, proofNames, reachable, sealSecrets } from "../src/runner/wire.ts";
+import { authenticate, authorize, AuthError, checkMac, CODE_HOSTS, hostRefusal, loadRunnerKeys, mac, newRunnerKeys, NonceCache, openSecrets, parseRunnerKeys, parseRunnerSecret, proofNames, allowedHost, hostsOutside, sealSecrets } from "../src/runner/wire.ts";
 
 const runner = () => {
   const { signPem, sealPem } = newRunnerKeys();
@@ -66,12 +66,20 @@ test("secrets sealed for one workroom open only with the runner's key and that w
   assert.throws(() => openSecrets(runner().seal, room, sealed));
 });
 
-test("a hire's hosts are public names, and the code hosts always come with them", () => {
+test("a hire's hosts are public names, never Shipped's or the desk's cloud, and only proven sites, their subdomains and the code hosts are reachable", () => {
   assert.equal(hostRefusal("app.example.com"), null);
   for (const bad of ["127.0.0.1", "localhost", "printer.local", "x.internal", "App.Example.com", "nodot", "a..b.com", "site.test", "[::1]"]) assert.notEqual(hostRefusal(bad), null, bad);
-  const all = reachable({ sites: ["app.example.com"], hosts: ["github.com", "rpc.example.org"] });
-  assert.equal(all.filter((h) => h === "github.com").length, 1);
-  for (const h of CODE_HOSTS) assert.ok(all.includes(h));
+  for (const ours of ["desk.shippedagents.com", "shippedagents.com", "app.dstack-prod5.phala.network", "cloud.phala.com", "x.phala.cloud"]) assert.match(hostRefusal(ours) ?? "", /belongs to Shipped/, ours);
+  assert.equal(hostRefusal("notshippedagents.com"), null, "a name that only ends in the same letters is someone else's");
+  const network = { sites: ["app.example.com"], hosts: ["api.app.example.com", "rpc.example.org"] };
+  assert.equal(allowedHost(network, "app.example.com"), true);
+  assert.equal(allowedHost(network, "cdn.api.app.example.com"), true, "any subdomain of a proven site");
+  assert.equal(allowedHost(network, "rpc.example.org"), false, "a listed host outside the sites opens nothing");
+  assert.equal(allowedHost(network, "evilapp.example.com"), false, "a name that only ends in the site's letters is not under it");
+  assert.equal(allowedHost(network, "example.com"), false, "the site's parent is not the site");
+  for (const h of CODE_HOSTS) assert.equal(allowedHost(null, h), true, h);
+  assert.equal(allowedHost(null, "app.example.com"), false, "no network: code hosts alone");
+  assert.deepEqual(hostsOutside(network), ["rpc.example.org"]);
   assert.equal(proofNames("# owners\n 0xABCDEF0123456789abcdef0123456789ABCDEF01 \n", "0xabcdef0123456789abcdef0123456789abcdef01"), true);
   assert.equal(proofNames("0xabcdef0123456789abcdef0123456789abcdef0", "0xabcdef0123456789abcdef0123456789abcdef01"), false);
 });

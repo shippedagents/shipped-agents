@@ -260,8 +260,8 @@ jobs:
   # The runner's VM image (deploy/runner/), built on arm64 like the machine that boots it, and its guest tested inside
   # it as root, the way the VM runs it: protocol 2 under the VM's uids, real Chromium against a local site through a
   # stand-in for the runner's proxy, and a Foundry project built, tested and driven on a local chain, all with no
-  # network. The files go up as the runner-image artifact for the test machine. Then the image is built again from
-  # scratch, a different id reported with what differed as a warning, not a failure, and booted under QEMU.
+  # network. The files go up as the runner-image artifact for the test machine. Then it is booted under QEMU, and built
+  # again from scratch: a different id fails the job, with what differed in the summary.
   runner:
     name: Runner image
     runs-on: ubuntu-24.04-arm
@@ -286,11 +286,9 @@ jobs:
           ls -l "$RUNNER_TEMP/image"
           df -h / "$RUNNER_TEMP"
           { echo "runner image $id"; echo '```'; cat "$RUNNER_TEMP/image/SHA256SUMS" "$RUNNER_TEMP/image/image.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # Chromium's sandbox makes user namespaces. The VM's kernel allows them; Ubuntu's AppArmor holds them back from a
-      # container unless told otherwise.
+      # As root, without Docker's seccomp and AppArmor profiles, as the supervisor runs in the VM.
       - name: Test the guest inside the image
         run: |
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
           docker run --rm --init --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             --tmpfs /work:rw,exec,nosuid,nodev,size=3g --tmpfs /in:rw,noexec,nosuid,nodev,size=256m \
             -v "$PWD:/repo:ro" -w /repo -e RUNNER_GUEST=vm shipped-agents-runner \
@@ -309,6 +307,13 @@ jobs:
           retention-days: 7
           compression-level: 0
           if-no-files-found: error
+      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
+      # formatted at boot, no user namespaces for the job, Chromium, and the supervisor over vsock.
+      - name: Boot the image and speak to its supervisor
+        run: |
+          sudo modprobe vhost_vsock
+          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
+          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
       - name: Build the image again from scratch and compare
         run: |
           rm -rf "$RUNNER_TEMP/artifact"
@@ -317,15 +322,9 @@ jobs:
             echo "A second build from scratch gave the same runner image, $again." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "::warning::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
-          { echo "### A second build gave $again"; echo '```'; deploy/runner/compare.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/again"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
-      # formatted at boot, Chromium sandboxed by the VM's own kernel, and the supervisor over vsock.
-      - name: Boot the image and speak to its supervisor
-        run: |
-          sudo modprobe vhost_vsock
-          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
-          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
+          echo "::error::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
+          { echo "### A second build gave $again"; echo '```'; deploy/runner/compare.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/again" || true; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
 
   docker:
     name: Docker image

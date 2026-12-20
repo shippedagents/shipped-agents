@@ -21,6 +21,7 @@ const BOUNDED = { timeout: 60_000 };
 const SUPERVISOR = new URL("../workroom/supervisor.ts", import.meta.url).pathname;
 const STUB = new URL("./fixtures/runner/stub-browser.ts", import.meta.url).pathname;
 const KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+const PASSWORD = "staging-password-7781";
 const children: ChildProcess[] = [];
 const dirs: string[] = [];
 after(() => {
@@ -193,6 +194,19 @@ test("output is scrubbed before it is counted: the desk's counts match, a value 
   await s.room.close();
 });
 
+test("output hides a password inside a Basic header's base64, and base64 and hex wrapped at any width", BOUNDED, async () => {
+  const s = await started({ secrets: { DEPLOYER_KEY: KEY, STAGING_PASSWORD: PASSWORD } });
+  const basic = Buffer.from(`tester:${PASSWORD}`).toString("base64");
+  const header = await s.room.exec(`printf '> Authorization: Basic %s\\r\\n' "$(printf 'tester:%s' "$STAGING_PASSWORD" | base64)"`, 5_000);
+  assert.match(text(header.stdout.head), /^> Authorization: Basic [A-Za-z0-9+/]{1,10}\[secret:STAGING_PASSWORD\][A-Za-z0-9+/]?=*\r\n$/);
+  assert.ok(!text(header.stdout.head).includes(basic.slice(10, 36)));
+  // The key in base64 folded at an odd width, and its spelling in hex as `xxd -p` writes it, 60 to a line.
+  const wrapped = await s.room.exec(`printf '%s' "$DEPLOYER_KEY" | base64 | tr -d '\\n' | fold -w 33; echo; printf '%s' "$DEPLOYER_KEY" | od -An -tx1 | tr -d ' \\n' | fold -w 60; echo`, 5_000);
+  assert.equal(text(wrapped.stdout.head), "[secret:DEPLOYER_KEY]\n[secret:DEPLOYER_KEY]\n");
+  assert.equal(s.losses.length, 0);
+  await s.room.close();
+});
+
 test("background commands: numbered, logged to /work/.bg, left alone by a command's kill, capped at four, killed at close", BOUNDED, async () => {
   const s = await started({ secrets: { DEPLOYER_KEY: KEY } });
   const first = await s.room.spawn("echo up; echo $DEPLOYER_KEY; exec sleep 60");
@@ -234,13 +248,23 @@ test("a background command that finished leaves room for another, and one that c
 });
 
 test("archives: a delivered file holding a secret is withheld and counted, and the evidence folder is archived the same way", BOUNDED, async () => {
-  const s = await started({ secrets: { DEPLOYER_KEY: KEY } });
+  const s = await started({ secrets: { DEPLOYER_KEY: KEY, STAGING_PASSWORD: PASSWORD } });
   await s.room.exec(`mkdir -p out && echo "$DEPLOYER_KEY" > out/key.txt && python3 -c 'import base64, os; print(base64.b64encode(bytes.fromhex(os.environ["DEPLOYER_KEY"][2:])).decode())' > out/b64.txt && echo fine > out/ok.txt`, 5_000);
   const chunks: Buffer[] = [];
   const out = await s.room.archive(1 << 20, (chunk) => void chunks.push(Buffer.from(chunk)));
   assert.equal(out.withheld, 2);
   assert.equal(out.entries, 1);
   assert.ok(!Buffer.concat(chunks).includes(Buffer.from(KEY.slice(2))));
+  // A request with a Basic header and the key's hex as `xxd -p` writes it are withheld too.
+  await s.room.exec(`rm out/*; printf 'Authorization: Basic %s\\r\\n' "$(printf 'tester:%s' "$STAGING_PASSWORD" | base64)" > out/request.txt; printf '%s' "$DEPLOYER_KEY" | od -An -tx1 | tr -d ' \\n' | fold -w 60 > out/key.hex; echo fine > out/ok.txt`, 5_000);
+  const encoded = await s.room.archive(1 << 20, () => {});
+  assert.deepEqual([encoded.withheld, encoded.entries], [2, 1]);
+  // A name is delivered too: a file or folder named for a secret is withheld with what it holds.
+  await s.room.exec(`rm -r out/*; touch "out/$DEPLOYER_KEY"; mkdir "out/$(printf '%s' "$STAGING_PASSWORD" | base64)"; echo fine > "out/$(printf '%s' "$STAGING_PASSWORD" | base64)/inside.txt"; echo fine > out/ok.txt`, 5_000);
+  const named: Buffer[] = [];
+  const byName = await s.room.archive(1 << 20, (chunk) => void named.push(Buffer.from(chunk)));
+  assert.deepEqual([byName.withheld, byName.entries], [2, 1]);
+  assert.ok(!Buffer.concat(named).includes(Buffer.from(KEY.slice(2))));
   mkdirSync(join(s.dir, "evidence"), { recursive: true });
   writeFileSync(join(s.dir, "evidence", "home-001.png"), "png");
   writeFileSync(join(s.dir, "evidence", "browser.jsonl"), `{"leaked":"${KEY}"}\n`);
@@ -272,4 +296,13 @@ test("browse: the action goes to the browser service and its result comes back s
   assert.equal(s.room.lost, null, "a browser that fails leaves the workroom");
   await s.room.close();
   assert.equal(await s.exit, 0);
+});
+
+test("browse: a password inside a Basic header's base64 is hidden in the result", BOUNDED, async () => {
+  const s = await started({ browser: true, sites: ["app.shipped.test"], secrets: { STAGING_PASSWORD: PASSWORD } });
+  const basic = Buffer.from(`tester:${PASSWORD}`).toString("base64");
+  const echoed = await s.room.browse({ action: "goto", session: "s", url: `http://app.shipped.test/?auth=${basic}` }, 10_000);
+  const url = JSON.parse(echoed.snapshot as string).url as string;
+  assert.match(url, /^http:\/\/app\.shipped\.test\/\?auth=[A-Za-z0-9+/]{1,10}\[secret:STAGING_PASSWORD\][A-Za-z0-9+/]?=*$/);
+  await s.room.close();
 });
