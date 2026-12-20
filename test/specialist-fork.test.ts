@@ -23,8 +23,9 @@ const fresh = () => privateKeyToAccount(generatePrivateKey());
 
 test("one USDG authorization pays two registered agents and returns change after safe blocks on a Robinhood Chain fork", { skip }, async (t) => {
   const port = await freeForkPort(1);
+  // Anvil otherwise recommends a 1 gwei tip, well above the measured Robinhood pilot ceiling.
   const fork = await startFork(anvilBin().path, forkEndpoints(), port, {
-    patience: forkPatience(), args: ["--host", "127.0.0.1", "--no-storage-caching", "--accounts", "0"],
+    patience: forkPatience(), args: ["--host", "127.0.0.1", "--no-storage-caching", "--accounts", "0", "--disable-min-priority-fee"],
   });
   const rpc = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), "sa-specialist-fork-"));
@@ -77,6 +78,12 @@ test("one USDG authorization pays two registered agents and returns change after
   await app.pool.keep();
   for (const { wallet } of app.pool.waiting()) await fundGas(wallet);
   await app.pool.keep();
+  // A changed measurement refreshes existing agents. New registrations are ordinary pool work.
+  for (const agent of app.store.agents.list()) {
+    const evidence = JSON.parse(agent.evidence!);
+    app.store.agents.setEvidence(agent.agent_id, JSON.stringify({ ...evidence, composeHash: "previous" }));
+  }
+  await app.pool.keep();
   const [lead, second] = app.pool.all();
   assert.ok(lead && second && app.pool.ready(lead.row) && app.pool.ready(second.row));
   assert.notEqual(lead.id, second.id);
@@ -122,6 +129,17 @@ test("one USDG authorization pays two registered agents and returns change after
   assert.deepEqual(app.till.moves(payment.id).map((m) => [m.to_address, m.state, m.value]), [
     [lead.account.address, "done", "100000"], [second.account.address, "done", "200000"], [buyer.address, "done", "700000"],
   ]);
+  await assert.rejects(client.quote({
+    product: "run", mode: "task", agent: lead.row.agent_id, client: buyer.address, minutes: 8,
+    brief: "Double-check the reported difference between 150 and 105 units.",
+  }), { code: "pilot_used" });
+  const reservations = app.store.db.prepare("select phase, wei, gas.tx from pilot_gas join gas using(wallet, nonce)").all() as { phase: string; wei: number; tx: `0x${string}` }[];
+  assert.deepEqual(reservations.map((row) => row.phase).sort(), ["funding", "payout", "payout", "payout", "release", "release", "work"]);
+  assert.ok(reservations.reduce((sum, row) => sum + row.wei, 0) <= 80_000_000_000_000);
+  for (const row of reservations) {
+    const sent = await reads.getTransaction({ hash: row.tx });
+    assert.ok(sent.gas * (sent.maxFeePerGas ?? sent.gasPrice!) <= BigInt(row.wei));
+  }
   const report = await client.report(task.id, { allowUnattested: true, termsHash: hire.quote.termsHash });
   assert.ok(report.verdict.ok, JSON.stringify(report.verdict));
   for (const check of ["meter", "specialist", "split_receipt"]) {

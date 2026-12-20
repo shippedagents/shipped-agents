@@ -298,6 +298,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `payee_taken` | Payments to … count toward …. Sign its release from … with that wallet first. | `/v1/catalog` |
 | `paying` | The payment is still settling. Wait for it to settle or lapse. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `payment_used` | That payment authorization was already used. Nothing more was charged. Pay again from your wallet. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats/{agentId}/topups` |
+| `pilot_used` | The desk has already accepted its pilot run. Fixed-price runs are still available. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
 | `quote_paid` | This quote is paid, so nothing more is staged for it. Upload the folder from the seat console's Skills tab once the seat is recorded. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `readers_disagree` | The chain readers do not agree at block …. Nothing was sent. Try again shortly. | `/v1/ops/holdings` |
@@ -396,6 +397,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |
 | `paused` | This desk is not taking new work at the moment. Nothing was recorded or charged. Try again later: /v1/config shows paused false once it takes work again. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
+| `pilot_gas` | The pilot fee allowance is unavailable. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |

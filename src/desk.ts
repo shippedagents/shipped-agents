@@ -6,6 +6,7 @@ import { balancesOf } from "./balances.ts";
 import { byLoad, CONCEDE_GAS, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
+import type { PilotGas } from "./pilot-gas.ts";
 import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { offlineChecks } from "./client/report.ts";
@@ -145,6 +146,7 @@ const paymentKeyOf = (payload: unknown) => {
 export type Screening = (terms: Terms, pieces?: readonly Terms[]) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
+  pilot?: PilotGas;
   config: Config;
   chains: Chains;
   store: Store;
@@ -192,7 +194,7 @@ export interface DeskDeps {
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
+export function createDesk({ config, pilot, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -403,6 +405,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (config.runPilot && !isAddressEqual(config.runPilot, getAddress(wallet))) {
       throw new DeskError(403, "not_invited", "Only the pilot wallet can request and pay for metered work. Fixed-price runs are still available.");
     }
+    pilot?.available();
   }
 
   /** What refuses a quote before anything is looked up for it, the client's key included. */
@@ -1080,7 +1083,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
     // A paid hire is gated by its payer as well as its client, before the payment settles.
     if (!renewal(row)) invited(parsed.data.authorization.from);
-    if (row.product === "run" && publicTermsOf(row).meter) checkPilot(parsed.data.authorization.from);
+    if (row.product === "run" && publicTermsOf(row).meter) {
+      checkPilot(parsed.data.authorization.from);
+      if (config.runPilot && !pilot) throw new DeskError(503, "pilot_gas", "The pilot fee allowance is unavailable.");
+      await pilot?.checkFunds();
+    }
     const block = await reads.getBlockNumber();
     const id = randomUUID();
     const renewing = renewal(row);
@@ -1089,6 +1096,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
       const agent = usable(row.agent_id);
       const terms = row.product === "run" ? publicTermsOf(row) : null;
+      if (terms?.meter) pilot?.admit(id, paymentIdOf(parsed.data.authorization));
       const direct = terms?.meter?.payout === "agent";
       const specialist = terms?.meter?.specialist;
       if (specialist && (!direct || terms.mode !== "task" || specialist.agentId === row.agent_id || specialistFor(specialist.agentId).account.address !== specialist.wallet)) {

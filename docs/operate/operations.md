@@ -39,6 +39,14 @@ quotes must name that wallet. Only it can sign and pay. Use a project wallet who
 may appear in the release settings. The desk advertises `runMeter.pilot`. This gate
 does not affect fixed-price runs, jobs, seats or settlement of work already paid for.
 
+The first accepted metered payment request claims the only pilot slot, even if settlement
+later fails. The claim survives restarts. On Robinhood Chain the desk reserves up to
+0.000080 ETH in total for changed runtime records and the pilot. Each transaction counts
+at its signed maximum, including failed sends. A replacement for the same call and nonce
+counts at the higher maximum. The desk refuses the hire if less than 0.0000325 ETH of
+that allowance remains or the gas price exceeds 25,000,000 wei. Any separate wallet
+funding or Base approval requires its own allowance.
+
 The live check runs on Robinhood Chain. It reads a public RFC and checks two free agents,
 their hardware evidence and the desk configuration. Without `--live` it never loads a
 wallet or requests a quote. Pin the deployment and check both agents against the release

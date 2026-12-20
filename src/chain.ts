@@ -199,6 +199,7 @@ export interface SignedSend {
  * against the one it replaces, and the receipt of the one that landed.
  */
 export interface Meter {
+  prepare?(wallet: Address, request: TransactionSerializable): Promise<TransactionSerializable>;
   signed(send: SignedSend): void;
   repriced(chainId: number, next: Hash, replaced: Hash): void;
   landed(chainId: number, receipt: TransactionReceipt): void;
@@ -384,7 +385,8 @@ export function queued<A extends LocalAccount>(account: A): A {
   if (wrapped.has(account)) return account;
   const sign = account.signTransaction;
   account.signTransaction = (async (transaction: TransactionSerializable, options?: never) => {
-    const raw = await sign(transaction as never, options);
+    const request = meter?.prepare ? await meter.prepare(account.address, transaction) : transaction;
+    const raw = await sign(request as never, options);
     if (transaction.chainId !== undefined && transaction.nonce !== undefined) record(account, transaction.chainId, transaction.nonce, raw);
     return raw;
   }) as A["signTransaction"];

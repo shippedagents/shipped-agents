@@ -76,11 +76,13 @@ export const REATTEST_AFTER = 20 * 86_400;
  * Evidence older than REATTEST_AFTER, or written by code other than what the CVM runs now (after an upgrade), is
  * renewed.
  */
-export function staleEvidence(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)): boolean {
+function evidenceState(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)) {
   const doc = JSON.parse(evidence) as { createdAt: number; composeHash?: string };
-  if (!Number.isSafeInteger(doc.createdAt) || doc.createdAt < now - REATTEST_AFTER) return true;
-  return doc.composeHash?.toLowerCase() !== composeHash.toLowerCase();
+  if (doc.composeHash?.toLowerCase() !== composeHash.toLowerCase()) return "changed";
+  return !Number.isSafeInteger(doc.createdAt) || doc.createdAt < now - REATTEST_AFTER ? "expired" : "current";
 }
+
+export const staleEvidence = (evidence: string, composeHash: string, now?: number) => evidenceState(evidence, composeHash, now) !== "current";
 
 export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
 export const evidenceUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/evidence.json`;
@@ -157,7 +159,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   }
 
   /** Writes fresh evidence for the agent's current wallet and records it on the registry. */
-  async function attest(agentId: bigint, wallet: Address): Promise<Hash> {
+  async function attest(agentId: bigint, wallet: Address, release = false): Promise<Hash> {
     if (dedicated && (agentId.toString() === dedicated.agentId) !== boardWallet(wallet)) throw new Error("The agent and wallet do not match the board assignment.");
     const binding = await reader.bindingOf(agentId);
     const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
@@ -166,7 +168,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const hash = evidenceHashOf(served);
     // A lost receipt leaves it uncertain which document the registry holds.
     recorded.delete(agentId.toString());
-    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
+    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString(), release }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
     store.tx(() => {
       store.agents.setEvidence(agentId.toString(), served);
       store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
@@ -362,9 +364,11 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
-          // Readers reject evidence older than 30 days or naming code other than what the CVM runs, so either is
-          // renewed, as is evidence whose hash never reached the registry.
-          else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);
+          else {
+            const state = evidenceState(row.evidence, enclave.composeHash);
+            // A reorg can lose the new binding even after its evidence was saved locally.
+            if (state !== "current" || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address, state !== "expired");
+          }
           failing.delete(row.agent_id);
         } catch (error) {
           failing.set(row.agent_id, { since: failing.get(row.agent_id)?.since ?? Math.floor(Date.now() / 1000), error: (error as Error).message.slice(0, 300) });
