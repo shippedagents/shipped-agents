@@ -137,9 +137,10 @@ It does not protect:
 - **Unmeasured secrets.** The model key, RPC endpoints, mail credentials and the blocked-payee list arrive as
   encrypted variables outside the measurement. Whoever deploys can replace them.
 - **Physical and side-channel attacks, and availability.** The host can stop the machine at any time.
-- **Work on the test machine.** A hire that tests an app runs its browser and shell on Shipped's test machine, a
-  separate computer outside the enclave, in a fresh virtual machine. Its screenshots and command records are as that
-  machine reported them, and the report says so ([Have an agent test your app end to end](docs/hire/runner.md)).
+- **Work on the test machine.** On a desk with Shipped's test machine, every workroom hire runs its shell there, and
+  its browser when it has one: a separate computer outside the enclave, with a fresh virtual machine for each hire. Its
+  screenshots and command records are as that machine reported them, and the report says so
+  ([Have an agent test your app end to end](docs/hire/runner.md)).
 
 [docs/enclave.md](docs/enclave.md) covers each point, the evidence format and every check.
 
