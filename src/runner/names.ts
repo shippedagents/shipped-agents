@@ -30,10 +30,26 @@ export const PROOF_PATH = "/.well-known/shipped-agents.txt";
 
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const INTERNAL = /(^|\.)(localhost|local|internal|intranet|lan|home\.arpa|corp|test|example|invalid|onion)$/;
+/** Shipped's own domain, the desk's among them, and Phala's, where the desk runs: never a hire's to reach. */
+const OURS = /(^|\.)(shippedagents\.com|phala\.network|phala\.com|phala\.cloud)$/;
 
 /** Why a name may not go on a hire's list, or null when it may: a public DNS name in lowercase, never an address. */
 export function hostRefusal(name: string): string | null {
   if (!HOST.test(name)) return `${JSON.stringify(name.slice(0, 80))} is not a host name in lowercase, such as app.example.com.`;
   if (INTERNAL.test(name)) return `${name} is not a public internet host.`;
+  if (OURS.test(name)) return `${name} belongs to Shipped or to the cloud the desk runs on, which no hire may reach.`;
   return null;
 }
+
+/** A host under one of the sites: the site itself, or a name ending in "." and the site. */
+const underSite = (sites: readonly string[], host: string) => sites.some((site) => host === site || host.endsWith(`.${site}`));
+
+/**
+ * Whether a workroom may reach `host`: one of its proven sites or a subdomain of one, or one of the code hosts. A hire's
+ * hosts add nothing beyond that: each has to be under a site already ({@link hostsOutside}), so the list never opens
+ * a host no proof covers.
+ */
+export const allowedHost = (network: { sites: readonly string[] } | null, host: string) => CODE_HOSTS.includes(host) || (network !== null && underSite(network.sites, host));
+
+/** A hire's hosts that are not a site or a subdomain of one: the quote refuses each. */
+export const hostsOutside = (network: { sites: readonly string[]; hosts: readonly string[] }) => network.hosts.filter((host) => !underSite(network.sites, host));

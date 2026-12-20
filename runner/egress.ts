@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { connect, type Socket } from "node:net";
 import { refusal, type Resolve } from "../src/net.ts";
-import { reachable, REFUSED_REASONS, type Egress } from "../src/runner/wire.ts";
+import { allowedHost, REFUSED_REASONS, type Egress } from "../src/runner/wire.ts";
 
 /**
  * A VM's only way to the internet: an HTTP proxy on the Mac, one per VM, reached over the VM's egress socket (vsock
@@ -127,7 +127,6 @@ const dialAddress = (address: string, port: number) => connect({ host: address, 
 
 /** `dial` opens the connection to the checked address; tests pass their own to see where it goes. */
 export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Date.now, dial = dialAddress }: { network: { sites: readonly string[]; hosts: readonly string[] } | null; policy: Policy; limits?: EgressLimits; now?: () => number; dial?: (address: string, port: number) => Socket }): Proxy {
-  const listed = new Set(network ? reachable(network) : []);
   const live = new Set<Socket>();
   const recent: number[] = [];
   const hosts = new Map<string, Egress["hosts"][number]>();
@@ -139,6 +138,8 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
   const words: Record<Reason, (host: string) => string> = {
     not_listed: (host) => `${host || "That host"} is not on this workroom's list of hosts.`,
     private_address: (host) => `${host} resolves to an address outside the public internet.`,
+    own_address: (host) => `${host} resolves to this machine, its network or the address it is seen from.`,
+    name_mismatch: (host) => `The connection named another host than ${host}.`,
     dns_failed: (host) => `${host} could not be resolved.`,
     port: () => "The proxy opens ports 443 and 80 with CONNECT, and port 80 with GET or HEAD, and nothing else.",
     rate: () => `Too many connections: at most ${limits.connections} at once and ${limits.perMinute} a minute.`,
@@ -211,7 +212,7 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
     const request = parseHead(read.head);
     if ("reason" in request) return answer(socket, request.reason, request.host, request.port);
     const { host, port } = request;
-    if (!listed.has(host)) return answer(socket, "not_listed", host, port);
+    if (!allowedHost(network, host)) return answer(socket, "not_listed", host, port);
     if (bytesIn >= limits.bytesIn || bytesOut >= limits.bytesOut) return answer(socket, "bytes", host, port);
     while (recent.length && recent[0]! <= now() - 60_000) recent.shift();
     if (recent.length >= limits.perMinute) return answer(socket, "rate", host, port);

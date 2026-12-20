@@ -48,10 +48,10 @@ const count = z.number().int().nonnegative();
 
 // Hosts a hire names, and its secrets' names: in ./names.ts, which a browser can load, and exported here as well.
 
-export { CODE_HOSTS, HOSTS_MAX, hostRefusal, PROOF_PATH, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./names.ts";
+export { allowedHost, CODE_HOSTS, HOSTS_MAX, hostRefusal, hostsOutside, PROOF_PATH, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./names.ts";
 
-/** The hosts a workroom may reach: its sites, its hosts and the code hosts, each once. */
-export const reachable = (network: { sites: readonly string[]; hosts: readonly string[] }) => [...new Set([...network.sites, ...network.hosts, ...CODE_HOSTS])];
+
+
 
 /** A proof file's text names `client` when one of its lines, trimmed, is that address in any case. */
 export const proofNames = (text: string, client: string) => text.split(/\r?\n/).some((line) => line.trim().toLowerCase() === client.toLowerCase());
@@ -74,6 +74,11 @@ export type Beat = z.infer<typeof beatSchema>;
 
 export const beatAnswerSchema = z.strictObject({
   now: count,
+  /**
+   * The address the desk saw this beat come from: the network the runner sits behind, public side. The runner refuses
+   * it, and its IPv6 /64, as a destination, so no workroom reaches the router or a device behind it by that address.
+   */
+  seen: z.string().max(45).nullable().optional(),
   /** Workrooms the runner holds that the desk no longer knows: the runner destroys them. */
   stale: z.array(instance),
   /** The image the desk takes: a runner booting another gets no work. */
@@ -117,7 +122,8 @@ export const openedSchema = z.strictObject({
 });
 export type Opened = z.infer<typeof openedSchema>;
 
-export const REFUSED_REASONS = ["not_listed", "private_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "proof"] as const;
+/** `own_address`: this machine, its network or the address it is seen from. `name_mismatch`: TLS or Host named another host. */
+export const REFUSED_REASONS = ["not_listed", "private_address", "own_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "name_mismatch", "proof"] as const;
 
 export const egressSchema = z.strictObject({
   hosts: z.array(z.strictObject({ host: z.string().max(253), port: z.number().int().min(1).max(65_535), connections: count, bytesIn: count, bytesOut: count })).max(100),

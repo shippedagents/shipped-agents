@@ -15,6 +15,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { browserResultSchema } from "../src/runner/browser.ts";
 import { guestHelloSchema, setupAnswerSchema } from "../src/runner/wire.ts";
 import { connect } from "../src/workroom/protocol.ts";
 
@@ -52,8 +53,10 @@ async function within<T>(ms: number, what: string, work: Promise<T>): Promise<T>
 }
 
 const KVM = existsSync("/dev/kvm");
+const KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 test("the image boots with no network device, formats its work disk, starts its browser and serves protocol 2 over vsock", { timeout: 900_000 }, async (t) => {
+  assert.match(JSON.parse(readFileSync(join(IMAGE, "image.json"), "utf8")).cmdline, / quiet$/, "the runner boots the kernel quiet");
   const logs = mkdtempSync(join(tmpdir(), "sa-boot-"));
   const kvm = KVM ? ["--device", "/dev/kvm"] : [];
   const vm = spawn("docker", ["run", "-i", "--rm", "--init", "--security-opt", "seccomp=unconfined", "--device", "/dev/vhost-vsock", ...kvm, "-v", `${IMAGE}:/image:ro`, "-v", `${logs}:/logs`, "shipped-agents-runner-boot"], { stdio: ["pipe", "pipe", "inherit"] });
@@ -66,10 +69,10 @@ test("the image boots with no network device, formats its work disk, starts its 
   const hello = guestHelloSchema.parse(JSON.parse(await within(240_000, "the guest's hello", lineFrom(vm.stdout!))));
   t.diagnostic(`booted in ${Date.now() - began} ms (the guest counts ${hello.bootMs} ms since its kernel started), ${KVM ? "on KVM" : "emulated"}`);
   const instance = randomBytes(16).toString("hex");
-  vm.stdin!.write(`${JSON.stringify({ type: "setup", instance, kind: "build", until: Math.floor(Date.now() / 1000) + 3600, browser: true, network: false, sites: ["app.example.com"], secrets: { DEPLOYER_KEY: "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d" } })}\n`);
+  vm.stdin!.write(`${JSON.stringify({ type: "setup", instance, kind: "build", until: Math.floor(Date.now() / 1000) + 3600, browser: true, network: false, sites: ["app.example.com"], secrets: { DEPLOYER_KEY: KEY } })}\n`);
   const setup = setupAnswerSchema.parse(JSON.parse(await within(180_000, "the setup's answer", lineFrom(vm.stdout!))));
   assert.equal(setup.type, "setup-ok", JSON.stringify(setup));
-  assert.match((setup as { wallet: string }).wallet, /^0x[0-9a-fA-F]{40}$/, "Chromium started in the VM, sandboxed");
+  assert.match((setup as { wallet: string }).wallet, /^0x[0-9a-fA-F]{40}$/, "Chromium started in the VM");
   const room = connect({ input: vm.stdin!, output: vm.stdout! }, instance, { answerMs: 120_000 });
   await room.hello({ commands: 200 }, 2);
   const run = async (command: string) => (await room.exec(command, 120_000)).stdout.head.toString("utf8").trim();
@@ -84,11 +87,28 @@ test("the image boots with no network device, formats its work disk, starts its 
   assert.equal(await run("touch /evidence/x 2>/dev/null; echo $?"), "1", "the job cannot write the evidence");
   assert.match(await run("ps -o uid=,args= -u 20300"), /20300 socat TCP-LISTEN:3128/, "the egress forwarder runs as its own uid");
   assert.match(await run("ps -o uid=,args= -u 20200 | head -3"), /20200 .*node/, "the browser service runs as its own uid");
-  const looked = await room.browse({ action: "open", session: "home", viewport: "desktop", url: "https://app.example.com/" }, 60_000);
-  assert.equal((looked.error as { code: string } | null)?.code, "navigation", "with no network the page fails to load, and fast");
+  // No user namespaces: the job cannot make one, and Chromium, whose own sandbox needs them, works without it.
+  assert.equal(await run("cat /proc/sys/kernel/unprivileged_userns_clone /proc/sys/user/max_user_namespaces"), "0\n0");
+  const unshared = await room.exec("unshare -U true", 60_000);
+  assert.notEqual(unshared.exit, 0, `the job made a user namespace: ${unshared.stderr.head.toString("utf8")}`);
+  const looked = browserResultSchema.parse(await room.browse({ action: "open", session: "home", viewport: "desktop", url: "https://app.example.com/" }, 60_000));
+  assert.equal(looked.error?.code, "navigation", "with no network the page fails to load, and fast");
+  assert.ok((looked.screenshot?.bytes ?? 0) > 0, "Chromium drew its error page");
+  const closed = browserResultSchema.parse(await room.browse({ action: "close", session: "home" }, 120_000));
+  assert.ok((closed.video?.bytes ?? 0) > 0, "ffmpeg recorded the session");
   const spawned = await room.spawn("exec sleep 600");
   assert.equal(await run(`ps -o uid=,gid= -p ${spawned.pid} | tr -s ' '`), "20001 20000");
+  // Nothing the job prints, logs or provokes reaches the console the runner keeps: not its output, a background
+  // command's log, the journal, the console devices, or the egress forwarder's line for each connection turned away.
+  const canary = `sa-canary-${randomBytes(6).toString("hex")}`;
+  await room.spawn(`echo ${canary}`);
+  const loud = await run(`echo ${canary}; echo ${canary} >&2; logger -p user.emerg ${canary}; for d in /dev/hvc0 /dev/console /dev/kmsg /dev/tty0; do (echo ${canary} > $d) 2>/dev/null && echo "$d took it"; done; for i in 1 2 3 4 5; do curl -s -m 5 -x http://127.0.0.1:3128 http://app.example.com/ > /dev/null; done; true`);
+  assert.equal(loud, canary);
   await room.close();
   const [code] = await exited;
   assert.equal(code, 0, "the VM powered off when the workroom closed");
+  const hvc0 = readFileSync(join(logs, "console.log"), "utf8");
+  assert.ok(!hvc0.includes(canary), "the job's output reached the console");
+  assert.ok(!hvc0.includes(KEY.slice(2)), "a secret reached the console");
+  assert.doesNotMatch(hvc0, /socat\[\d+\]/, "the egress forwarder wrote to the console");
 });

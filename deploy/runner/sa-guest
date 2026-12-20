@@ -38,8 +38,10 @@ mkfs.ext4 -q -F -m 0 -O ^has_journal -E lazy_itable_init=1,nodiscard /dev/vdb
 mount -o nosuid,nodev,noatime,noinit_itable /dev/vdb /work
 mount -t tmpfs -o size=256m,mode=0755,nosuid,nodev,noexec tmpfs /in
 prepare
-# The egress forwarder: the job's and the browser's proxy on 127.0.0.1:3128, as a uid of its own.
+# The egress forwarder: the job's and the browser's proxy on 127.0.0.1:3128, as a uid of its own. It writes a line for
+# each connection the runner turns away, and the job decides how many connections there are, so its lines go to the
+# journal and never to the console the runner keeps.
 setpriv --reuid="$EGRESS" --regid="$EGRESS" --clear-groups --no-new-privs -- \
-  socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr "VSOCK-CONNECT:2:$EGRESS_PORT" &
+  socat -ly TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr "VSOCK-CONNECT:2:$EGRESS_PORT" &
 # The runner listens before it boots the VM; the connection is tried for ten seconds all the same.
 exec socat "VSOCK-CONNECT:2:$STREAM_PORT,retry=100,interval=0.1" "EXEC:$SUPERVISOR"
