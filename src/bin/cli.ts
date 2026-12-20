@@ -19,6 +19,7 @@ import { plural } from "../plural.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
 import type { RunnerPart } from "../runner/part.ts";
+import { hostRefusal, HOSTS_MAX, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "../runner/wire.ts";
 import { withheldNote } from "../runner/wording.ts";
 import type { CheckResult } from "../lines.ts";
 import type { RunPart } from "../runreport.ts";
@@ -297,6 +298,11 @@ const HIRE_FLAGS = {
   input: { type: "string", multiple: true },
   check: { type: "string", multiple: true },
   "check-seconds": { type: "string" },
+  "test-machine": { type: "boolean" },
+  site: { type: "string", multiple: true },
+  host: { type: "string", multiple: true },
+  browser: { type: "boolean" },
+  secret: { type: "string", multiple: true },
   visibility: { type: "string" },
   payee: { type: "string", multiple: true },
   agent: { type: "string" },
@@ -347,6 +353,70 @@ function inputFiles(paths: string[]) {
     listed.push({ name, size: body.length, sha256: createHash("sha256").update(body).digest("hex") });
   }
   return { listed, bytes };
+}
+
+/** A runner hire's test machine as the request names it, and the values of its test secrets. */
+interface Machine {
+  runner: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] } | null;
+  secrets: Record<string, string>;
+}
+
+/** A secret's value from a file: its text, less one final line break, which an editor or `echo` leaves there. */
+function secretFile(name: string, path: string): string {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch (error) {
+    throw new Usage(`--secret ${name}=@${path}: ${(error as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : "the file could not be read"}.`);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes).replace(/\r?\n$/, "");
+  } catch {
+    throw new Usage(`--secret ${name}=@${path}: the file is not UTF-8 text.`);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+/**
+ * The test machine from --test-machine, --site, --host, --browser and --secret, held to the desk's rules before anything
+ * is quoted. A secret's value comes from a file (NAME=@path) or from the environment variable of its name, never from
+ * the command line, which other processes on the machine can read; a refusal never repeats what was passed.
+ */
+function machineOf(io: Io, values: Values): Machine {
+  const sites = list(values, "site");
+  const hosts = list(values, "host");
+  const browser = values.browser === true;
+  const given = list(values, "secret");
+  for (const [flag, names, max] of [["--site", sites, SITES_MAX], ["--host", hosts, HOSTS_MAX]] as const) {
+    if (names.length > max) throw new Usage(`Pass ${flag} at most ${max} times.`);
+    for (const name of names) {
+      const why = hostRefusal(name);
+      if (why) throw new Usage(`${flag}: ${why}`);
+    }
+  }
+  const twice = [...sites, ...hosts].find((name, i, all) => all.indexOf(name) !== i);
+  if (twice) throw new Usage(`${twice} is named twice. Name each host once, with --site or with --host.`);
+  if (browser && !sites.length) throw new Usage("--browser opens only your own sites. Pass at least one --site with it.");
+  if (given.length > SECRETS_MAX) throw new Usage(`Pass --secret at most ${SECRETS_MAX} times.`);
+  const secrets: Record<string, string> = {};
+  for (const arg of given) {
+    const at = arg.indexOf("=");
+    const name = at === -1 ? arg : arg.slice(0, at);
+    if (!SECRET_NAME.test(name)) throw new Usage("Each --secret starts with the secret's name: capital letters, digits and underscores, starting with a letter, at most 64 characters, such as DEPLOYER_KEY.");
+    if (RESERVED_NAMES.has(name)) throw new Usage(`${name} is a name the workroom keeps for itself. Name the secret something else.`);
+    if (name in secrets) throw new Usage(`--secret ${name} is given twice.`);
+    const rest = at === -1 ? null : arg.slice(at + 1);
+    if (rest !== null && !rest.startsWith("@")) throw new Usage(`--secret ${name}= takes @ and the path of a file that holds the value, or leave the = out to read the environment variable ${name}. A value on the command line is refused, since other processes on this machine can read a command's arguments.`);
+    if (rest === "@") throw new Usage(`--secret ${name}=@ needs the path of a file that holds the value.`);
+    const value = rest === null ? io.env[name] : secretFile(name, rest.slice(1));
+    if (rest === null && !value) throw new Usage(`The environment variable ${name} is not set. Export the secret's value in it, or pass --secret ${name}=@<path> to read it from a file.`);
+    if (!value) throw new Usage(`--secret ${name}: ${rest!.slice(1)} is empty. Put the secret's value in it.`);
+    if (new TextEncoder().encode(value).byteLength > SECRET_BYTES_MAX) throw new Usage(`--secret ${name}: the value is over the ${SECRET_BYTES_MAX} bytes a test secret may be.`);
+    secrets[name] = value;
+  }
+  const on = values["test-machine"] === true || sites.length > 0 || hosts.length > 0 || browser || given.length > 0;
+  return { runner: on ? { sites, hosts, browser, secrets: Object.keys(secrets) } : null, secrets };
 }
 
 /**
@@ -423,7 +493,9 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const keyed: { modelKey?: string; notifyEmail?: string } = { ...(modelKey !== undefined ? { modelKey } : {}), ...(values["notify-email"] !== undefined ? { notifyEmail: values["notify-email"] } : {}) };
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
+  const machine = machineOf(io, values);
   if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
+  if (product === "seat" && machine.runner) throw new Usage("A seat has no test machine: --test-machine, --site, --host, --browser and --secret go with hire job or hire run.");
   const capFlags = { model: values["model-cap"], spend: values["spend-cap"], allSeats: values["all-seats-cap"] };
   if (product !== "seat" && Object.values(capFlags).some((v) => v !== undefined)) throw new Usage("--model-cap, --spend-cap and --all-seats-cap go with hire seat.");
   for (const [flag, value] of [["--model-cap", capFlags.model], ["--spend-cap", capFlags.spend], ["--all-seats-cap", capFlags.allSeats]] as const) {
@@ -432,7 +504,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const caps = Object.fromEntries(Object.entries(capFlags).filter(([, v]) => v !== undefined)) as { model?: string; spend?: string; allSeats?: string };
   if (product === "run" && checks.length) throw new Usage("Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer.");
   if (!prior && !values.workroom && (files.listed.length || checks.length)) throw new Usage(`${files.listed.length ? "--input" : "--check"} goes with --workroom.`);
-  const room = values.workroom ? { workroom: true as const, ...(files.listed.length ? { inputs: files.listed } : {}) } : {};
+  if (!prior && !values.workroom && machine.runner) throw new Usage("--test-machine, --site, --host, --browser and --secret go with --workroom: the test machine runs the hire's workroom.");
+  const room = values.workroom ? { workroom: true as const, ...(files.listed.length ? { inputs: files.listed } : {}), ...(machine.runner ? { runner: machine.runner } : {}) } : {};
   const attended = io.interactive && values.yes !== true;
   if (product !== "job" && !values.max && !attended) throw new Usage(values.yes ? "With --yes, pass --max: the most you allow this command to pay, in USDG." : "There is no terminal to confirm the price in. Pass --yes and --max: the most you allow this command to pay, in USDG.");
   const client = await clientFor(values, ctx, { needsWallet: true });
@@ -521,6 +594,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   const unsent = (request.product === "seat" ? [] : (request.inputs ?? [])).filter((f) => !files.bytes[f.name]).map((f) => f.name);
   if (unsent.length) throw new Usage(`This hire brings ${unsent.join(", ")}: pass ${unsent.length === 1 ? "it" : "each"} again with --input <path>.`);
+  const unnamed = (request.product === "seat" ? [] : (request.runner?.secrets ?? [])).filter((name) => machine.secrets[name] === undefined);
+  if (unnamed.length) throw new Usage(`This hire names the test ${unnamed.length === 1 ? "secret" : "secrets"} ${unnamed.join(", ")}: pass ${unnamed.length === 1 ? "it" : "each"} again with --secret <NAME>=@<path>, or with --secret <NAME> to read the environment variable of that name.`);
   if (request.product === "job" && request.reviewer !== "council" && getAddress(request.reviewer) === me) throw new Usage("The reviewer must be a wallet other than the client, or council: Shipped refunds the client on a rejection.");
 
   // In a terminal the confirm step shows the quoted price, and that price is the ceiling the payment is held to.
@@ -532,12 +607,12 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   const result =
     request.product === "job"
-      ? await client.hireJob(request, { resume: start, onProgress, files: files.bytes }).catch((error: unknown) => {
+      ? await client.hireJob(request, { resume: start, onProgress, files: files.bytes, secrets: machine.secrets }).catch((error: unknown) => {
           // The signature is saved with the quote, so the way back is the same command with the quote's id.
           if (error instanceof DeskRefusal && error.code === "insufficient_usdg" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To accept again: ${CLI} hire job --resume ${quoteId} --yes`, error.retryAfter, error.facts);
           throw error;
         })
-      : await (request.product === "run" ? client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes }) : client.takeSeat(request, { resume: start, onProgress, maxPrice })).catch((error: unknown) => {
+      : await (request.product === "run" ? client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes, secrets: machine.secrets }) : client.takeSeat(request, { resume: start, onProgress, maxPrice })).catch((error: unknown) => {
           // Nothing was paid and the signature is saved with the quote, so the same command pays once the chain answers.
           if (error instanceof DeskRefusal && error.code === "chain_unavailable" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To pay again: ${CLI} hire ${request.product} --resume ${quoteId} --yes --max ${maxPrice}`, error.retryAfter, error.facts);
           throw error;
@@ -1186,7 +1261,8 @@ const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
     usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
-         [--parts <n> | --parts-file <path>] [--subagents] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
+         [--parts <n> | --parts-file <path>] [--subagents] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]
+         [--test-machine] [--site <host>]... [--host <host>]... [--browser] [--secret <NAME>[=@<path>]]...]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The quote says whether the hire
@@ -1218,6 +1294,19 @@ ${CLI} withdraw. Missing flags are asked for in a terminal.
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --test-machine        Run the workroom on Shipped's test machine, outside the attested enclave, with network to
+                        the public code hosts, such as github.com and registry.npmjs.org. Only where /v1/config shows
+                        runner. --site, --host, --browser and --secret ask for it too.
+  --site <host>         A site of yours the agent opens as pages and tests, such as app.example.com. It must serve
+                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own.
+                        Repeat for more, up to 5.
+  --host <host>         Another host the pages or commands need, such as an API or an RPC endpoint. Never opened as
+                        a page. Repeat for more, up to 20.
+  --browser             Give the agent a browser on your sites, at desktop and phone sizes. Needs --site.
+  --secret <NAME>       A test credential the commands see as the environment variable NAME, read here from that
+                        variable. --secret NAME=@<path> reads it from a file instead. A value on the command line is
+                        refused, since other processes can read it. Sent sealed once you sign. Repeat for more, up to
+                        10. Give only credentials worth nothing outside the test.
   --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
                         fund once. Each part pays at least the desk's job minimum (see /v1/config). Only where the
                         desk publishes hire in /v1/config, and at most its partsPerAgent, or hire.subagents.parts
@@ -1237,8 +1326,8 @@ ${CLI} withdraw. Missing flags are asked for in a terminal.
                         Get one email at this address when the hire is done, after you confirm it with the link
                         sent there once the job is funded. Only where the desk's config shows notices: true.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
-                        each file the hire brings.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input and --secret
+                        again for each file and test secret the hire brings.
   --wait                Follow the task until it is delivered or ends.
 
 Example:
@@ -1248,7 +1337,8 @@ Example:
   },
   "hire run": {
     summary: "Commission a run of your product from its public docs.",
-    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
+    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--agent <id>] [--workroom [--input <path>]...
+         [--test-machine] [--site <host>]... [--host <host>]... [--browser] [--secret <NAME>[=@<path>]]...]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
@@ -1267,6 +1357,19 @@ fails. Missing flags are asked for in a terminal.
                         in /work/out. The run is private to you.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
+  --test-machine        Run the workroom on Shipped's test machine, outside the attested enclave, with network to
+                        the public code hosts, such as github.com and registry.npmjs.org. Only where /v1/config shows
+                        runner. --site, --host, --browser and --secret ask for it too.
+  --site <host>         A site of yours the agent opens as pages and tests, such as app.example.com. It must serve
+                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own.
+                        Repeat for more, up to 5.
+  --host <host>         Another host the pages or commands need, such as an API or an RPC endpoint. Never opened as
+                        a page. Repeat for more, up to 20.
+  --browser             Give the agent a browser on your sites, at desktop and phone sizes. Needs --site.
+  --secret <NAME>       A test credential the commands see as the environment variable NAME, read here from that
+                        variable. --secret NAME=@<path> reads it from a file instead. A value on the command line is
+                        refused, since other processes can read it. Sent sealed once you sign. Repeat for more, up to
+                        10. Give only credentials worth nothing outside the test.
   --model-key-env <NAME>
                         Run the hire on your own Anthropic API key, read from the environment variable NAME.
                         Anthropic bills the model use to your account. Only where the desk's config shows
@@ -1277,8 +1380,8 @@ fails. Missing flags are asked for in a terminal.
                         Get one email at this address when the run is done, after you confirm it with the link
                         sent there once the run is paid. Only where the desk's config shows notices: true.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
-                        hire brings.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input and --secret again for
+                        each file and test secret the hire brings.
   --wait                Follow the task until the report is delivered.
 
 Example:
