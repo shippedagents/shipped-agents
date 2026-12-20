@@ -12,8 +12,7 @@
 # kernel, uncompressed, as Apple's Linux boot loader takes it), initrd.img, image.json and SHA256SUMS. The image's id
 # is the SHA-256 of SHA256SUMS.
 #
-# The base is pinned by digest, Debian's packages by a snapshot of its archive, and every download by its SHA-256 or,
-# for Playwright's Chromium, by the exact playwright-core in package-lock.json.
+# The base is pinned by digest, Debian's packages by a snapshot of its archive, and every download by its SHA-256.
 ARG NODE_IMAGE=node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 FROM ${NODE_IMAGE} AS debian
@@ -40,6 +39,33 @@ RUN node_modules/.bin/esbuild workroom/browser/main.ts --bundle --platform=node 
  && mkdir /out/node_modules \
  && cp -a node_modules/playwright-core /out/node_modules/playwright-core \
  && cp workroom/supervisor.ts workroom/scrub.ts /out/
+
+# Playwright's headless shell of Chromium, and the ffmpeg it records each session's video with: the zips playwright-core
+# downloads on linux/arm64 at the version package-lock.json pins, fetched from the same addresses and checked by their
+# SHA-256, then unpacked and marked installed where playwright-core looks for them. The build stops if playwright-core
+# names other builds, so a new playwright-core comes with new pins.
+FROM debian AS chromium
+ARG CHROMIUM_VERSION=159.0.8154.6
+ARG CHROMIUM_REVISION=1255
+ARG CHROMIUM_SHA256=e1262e9f4f244c441dcb54aa0e9abe4cf7b266ab02dc666fd975bd55aba9b3dc
+ARG FFMPEG_REVISION=1013
+ARG FFMPEG_SHA256=457360e803a7d8d5f8f7f5ecf562b2d338f6b4f7f86339d0c31938a451e8878b
+COPY --from=bundle /out/node_modules/playwright-core/browsers.json /tmp/browsers.json
+RUN node -e 'const [file, revision, version, ffmpeg] = process.argv.slice(1); \
+      const named = Object.fromEntries(require(file).browsers.map((b) => [b.name, b])); \
+      const shell = named["chromium-headless-shell"]; \
+      if (shell.revision === revision && shell.browserVersion === version && named.ffmpeg.revision === ffmpeg) process.exit(0); \
+      console.error(`playwright-core wants Chromium ${shell.browserVersion} (${shell.revision}) and ffmpeg ${named.ffmpeg.revision}: set the CHROMIUM_ and FFMPEG_ arguments to them, with the SHA-256 of each zip.`); \
+      process.exit(1);' /tmp/browsers.json "${CHROMIUM_REVISION}" "${CHROMIUM_VERSION}" "${FFMPEG_REVISION}" \
+ && apt-install curl ca-certificates unzip \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/shell.zip "https://cdn.playwright.dev/builds/cft/${CHROMIUM_VERSION}/linux-arm64/chrome-headless-shell-linux-arm64.zip" \
+ && echo "${CHROMIUM_SHA256}  /tmp/shell.zip" | sha256sum -c - \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/ffmpeg.zip "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/${FFMPEG_REVISION}/ffmpeg-linux-arm64.zip" \
+ && echo "${FFMPEG_SHA256}  /tmp/ffmpeg.zip" | sha256sum -c - \
+ && unzip -q /tmp/shell.zip -d "/opt/ms-playwright/chromium_headless_shell-${CHROMIUM_REVISION}" \
+ && unzip -q /tmp/ffmpeg.zip -d "/opt/ms-playwright/ffmpeg-${FFMPEG_REVISION}" \
+ && touch "/opt/ms-playwright/chromium_headless_shell-${CHROMIUM_REVISION}/INSTALLATION_COMPLETE" "/opt/ms-playwright/ffmpeg-${FFMPEG_REVISION}/INSTALLATION_COMPLETE" \
+ && chmod -R a+rX,go-w /opt/ms-playwright
 
 FROM debian AS guest
 ARG SOURCE_DATE_EPOCH
@@ -84,10 +110,9 @@ RUN curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/bun.zip "ht
  && rm -rf /tmp/bun* /tmp/foundry.tar.gz \
  && bun --version && forge --version && "/opt/svm/${SOLC_VERSION}/solc-${SOLC_VERSION}" --version
 
-# The supervisor, the browser service and the headless shell of the Chromium that playwright-core expects.
+# The supervisor, the browser service, and the Chromium and ffmpeg that playwright-core expects.
 COPY --from=bundle /out/ /opt/guest/
-RUN PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node /opt/guest/node_modules/playwright-core/cli.js install --only-shell --no-progress chromium \
- && chmod -R a+rX /opt/ms-playwright
+COPY --from=chromium /opt/ms-playwright/ /opt/ms-playwright/
 
 COPY deploy/runner/sa-guest /opt/guest/sa-guest
 COPY deploy/runner/sa-guest.service /etc/systemd/system/sa-guest.service
@@ -115,6 +140,7 @@ RUN printf '%s\n' 'sa-job:x:20000:' 'sa-unpack:x:20100:' 'sa-browser:x:20200:' '
  && chmod 0755 /opt/guest /opt/guest/sa-guest \
  && chmod 0644 /opt/guest/supervisor.ts /opt/guest/scrub.ts /opt/guest/browser.mjs /etc/systemd/system/sa-guest.service \
  && printf '%s\n' vsock vmw_vsock_virtio_transport > /etc/modules-load.d/sa-guest.conf \
+ && printf '%s\n' 'kernel.unprivileged_userns_clone = 0' 'user.max_user_namespaces = 0' > /etc/sysctl.d/90-sa-guest.conf \
  && echo workroom > /etc/hostname \
  && systemctl set-default multi-user.target \
  && systemctl enable sa-guest.service \
@@ -140,7 +166,6 @@ ARG SOLC_VERSION=0.8.36
 RUN apt-install -t bookworm-backports e2fsprogs \
  && apt-install python3 zstd \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
- && printf '%s\n' 'kernel.unprivileged_userns_clone = 0' 'user.max_user_namespaces = 0' > /etc/sysctl.d/90-sa-guest.conf \
 COPY deploy/runner/make-disk /usr/local/bin/make-disk
 COPY --from=guest / /rootfs/
 RUN DEBIAN_SNAPSHOT="${DEBIAN_SNAPSHOT}" BUN_RELEASE="${BUN_RELEASE}" FOUNDRY_RELEASE="${FOUNDRY_RELEASE}" SOLC_VERSION="${SOLC_VERSION}" make-disk /rootfs /out
