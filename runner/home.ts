@@ -22,6 +22,10 @@ export interface Home {
   state: string;
   /** Present: the runner drains, then exits and stays stopped. */
   stop: string;
+  /** The runner's TMPDIR: the system's per-user temp folders are outside its sandbox. */
+  tmp: string;
+  /** The sandbox profile `install` writes for the launchd agent; a LaunchDaemon's lives with its root-owned files. */
+  profile: string;
   logs: string;
 }
 
@@ -30,8 +34,9 @@ export const BUNDLE_NAME = "shipped-runner.mjs";
 /** macOS refuses a unix socket path of 104 bytes or more; this leaves room for the file system's own rounding. */
 export const SOCKET_PATH_MAX = 100;
 
-export function homeOf(env: NodeJS.ProcessEnv = process.env): Home {
-  const root = env.SHIPPED_RUNNER_HOME?.trim() || join(homedir(), ".shipped-runner");
+/** The runner's folders for the user whose home is `user`: this process's user unless another is named. */
+export function homeOf(env: NodeJS.ProcessEnv = process.env, user = homedir()): Home {
+  const root = env.SHIPPED_RUNNER_HOME?.trim() || join(user, ".shipped-runner");
   return {
     root,
     config: join(root, "config.json"),
@@ -41,7 +46,9 @@ export function homeOf(env: NodeJS.ProcessEnv = process.env): Home {
     app: join(root, "app"),
     state: join(root, "state.json"),
     stop: join(root, "STOP"),
-    logs: env.SHIPPED_RUNNER_LOGS?.trim() || join(homedir(), "Library", "Logs", "shipped-runner"),
+    tmp: join(root, "tmp"),
+    profile: join(root, "sandbox.sb"),
+    logs: env.SHIPPED_RUNNER_LOGS?.trim() || join(user, "Library", "Logs", "shipped-runner"),
   };
 }
 

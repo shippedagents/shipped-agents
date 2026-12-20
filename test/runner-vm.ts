@@ -5,7 +5,7 @@ import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { RUNNER_PROTOCOL, setupSchema, type Setup } from "../src/runner/wire.ts";
 import { socketsOf } from "../runner/home.ts";
-import { jobSockets, type VmLauncher } from "../runner/launcher.ts";
+import { consoleOf, jobSockets, type VmLauncher } from "../runner/launcher.ts";
 import { processStart } from "../runner/machine.ts";
 import { stopProcess } from "../runner/state.ts";
 
@@ -100,6 +100,7 @@ export function scriptedLauncher({ behaviour = "supervisor", wallet = null, setu
         started,
         control: sockets.control,
         exited,
+        console: consoleOf(job.dir),
         async destroy() {
           await stopProcess({ pid, started }, processStart, { termMs: 2_000 });
           held.supervisor?.kill("SIGKILL");

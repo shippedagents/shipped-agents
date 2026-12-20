@@ -92,7 +92,7 @@ const underSite = (sites: readonly string[], host: string) => sites.some((site) 
  * hosts add nothing beyond that: each has to be under a site already ({@link hostsOutside}), so the list never opens
  * a host no proof covers.
  */
-export const allowedHost = (network: { sites: readonly string[] } | null, host: string) => CODE_HOSTS.includes(host) || (network !== null && underSite(network.sites, host));
+export const allowedHost = (network: { sites: readonly string[] } | null, host: string) => network !== null && (CODE_HOSTS.includes(host) || underSite(network.sites, host));
 
 /** A hire's hosts that are not a site or a subdomain of one: the quote refuses each. */
 export const hostsOutside = (network: { sites: readonly string[]; hosts: readonly string[] }) => network.hosts.filter((host) => !underSite(network.sites, host));

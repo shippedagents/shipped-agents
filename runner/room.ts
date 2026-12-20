@@ -5,7 +5,7 @@ import { guard } from "../src/net.ts";
 import { CHUNK_MAX, GUEST_LINE_MAX, guestHelloSchema, hostRefusal, openSecrets, PROOF_PATH, proofNames, RESERVED_NAMES, setupAnswerSchema, WAIT_MAX, ROOM_GRACE_SECONDS, type Closed, type Open, type Setup } from "../src/runner/wire.ts";
 import { backoff, pause, type Clock } from "./clock.ts";
 import { DeskError, RoomGone, type Desk } from "./desk.ts";
-import { egressProxy, type EgressLimits, type Policy } from "./egress.ts";
+import { egressProxy, resolveChecked, type EgressLimits, type Policy, type Reason } from "./egress.ts";
 import { jobDir } from "./home.ts";
 import type { VmLauncher, Vm } from "./launcher.ts";
 import type { Log } from "./log.ts";
@@ -18,6 +18,8 @@ export const ROOM_TIMES = {
   setupMs: 60_000,
   /** The VM is killed this long after the workroom's `until`, whatever the desk says. */
   killAfterMs: 60_000,
+  /** The longest a workroom lives from the moment the runner takes it, whatever `until` the desk sends. */
+  lifeMs: 2 * 60 * 60_000,
   /** Without one answer from the desk for this long, the desk has counted the workroom lost. */
   giveUpMs: (ROOM_GRACE_SECONDS + 30) * 1_000,
   /** How long the runner keeps trying to report a workroom's end. */
@@ -35,6 +37,7 @@ const UP_HELD_MAX = 2 * CHUNK_MAX;
  */
 const UP_HISTORY = CHUNK_MAX;
 const PROOF_BYTES_MAX = 64 << 10;
+const PROOF_RESOLVE_MS = 10_000;
 
 export interface RoomDeps {
   desk: Desk;
@@ -54,6 +57,8 @@ export interface RoomDeps {
 
 export interface Room {
   readonly instance: string;
+  /** The VM's console log, once it runs: the service keeps it under its size limit. */
+  console(): string | null;
   /** Ends the workroom now: its VM destroyed and its end reported as `why`. A second call changes nothing. */
   stop(why: "destroyed" | "failed", detail: string): void;
   /** How it ended, once its VM is gone and the end is reported (or the reporting gave up). */
@@ -121,27 +126,34 @@ function parseLine<T>(line: string, schema: { safeParse(value: unknown): { succe
 
 /**
  * Whether `site` proves the client's control of it: https://<site>/.well-known/shipped-agents.txt names the client's
- * wallet. Fetched by the same rules as the workroom's own traffic: resolved here, every address public, connected to
- * the address checked. Answers why not, or null.
+ * wallet. Fetched by the same rules as the workroom's own traffic: resolved here once, every address public and none of
+ * them the Mac's own, and those answers pinned into the guard, so the fetch connects to an address checked here and
+ * cannot resolve again. Answers why not, with the reason the egress summary counts, or null.
  */
-export async function proveSite(site: string, client: string, policy: Policy): Promise<string | null> {
+export async function proveSite(site: string, client: string, policy: Policy): Promise<{ reason: Reason; detail: string } | null> {
+  const where = `https://${site}${PROOF_PATH}`;
+  const unfetched = (reason: Reason, why: string) => ({ reason, detail: `The proof file at ${where} could not be fetched: ${why}` });
   const mapped = policy.map.get(site);
+  const answers = mapped ? [{ address: mapped.address, family: isIP(mapped.address) }] : await resolveChecked(site, policy, PROOF_RESOLVE_MS);
+  if (answers === "dns_failed") return unfetched("proof", `${site} could not be resolved.`);
+  if (answers === "private_address") return unfetched("private_address", `${site} resolves to an address outside the public internet.`);
+  if (answers === "own_address") return unfetched("own_address", `${site} resolves to this machine, its network or the address it is seen from.`);
   const net = guard({
     limits: { maxBytes: PROOF_BYTES_MAX, timeoutMs: 15_000, idleMs: 10_000, requests: 1 },
-    resolve: mapped ? async () => [{ address: mapped.address, family: isIP(mapped.address) }] : policy.resolve,
+    resolve: async () => answers,
     allow: mapped ? (address) => address === mapped.address : policy.allow,
     ...(policy.ca ? { ca: policy.ca } : {}),
   });
-  const where = `https://${site}${PROOF_PATH}`;
   let response: Response;
   try {
     response = await net.fetch(`https://${site}${mapped ? `:${mapped.port}` : ""}${PROOF_PATH}`, { headers: { accept: "text/plain" } });
   } catch (error) {
-    return `The proof file at ${where} could not be fetched: ${(error as Error).message.slice(0, 120)}`;
+    return unfetched("proof", (error as Error).message.slice(0, 120));
   }
-  if (!response.ok) return `The proof file at ${where} answered ${response.status}.`;
-  if (net.truncated(response)) return `The proof file at ${where} is larger than ${PROOF_BYTES_MAX / 1024} KiB.`;
-  if (!proofNames(await response.text(), client)) return `The proof file at ${where} does not name the client's wallet.`;
+  const refused = (detail: string) => ({ reason: "proof" as const, detail });
+  if (!response.ok) return refused(`The proof file at ${where} answered ${response.status}.`);
+  if (net.truncated(response)) return refused(`The proof file at ${where} is larger than ${PROOF_BYTES_MAX / 1024} KiB.`);
+  if (!proofNames(await response.text(), client)) return refused(`The proof file at ${where} does not name the client's wallet.`);
   return null;
 }
 
@@ -218,7 +230,10 @@ export function startRoom(open: Open, deps: RoomDeps): Room {
     ending = { why, detail };
     controller.abort(new Error(detail));
   };
-  const deadline = deps.clock.at(open.until * 1_000 + times.killAfterMs, () => stop("timeout", "The workroom's time ran out, and its VM was stopped a minute after."));
+  // The desk's `until` is trusted only so far: a workroom never outlives `lifeMs` from now.
+  const capped = deps.clock.now() + times.lifeMs;
+  const end = Math.min(open.until * 1_000, capped);
+  const deadline = deps.clock.at(end + times.killAfterMs, () => stop("timeout", end === capped ? "The workroom reached the runner's two-hour limit, and its VM was stopped." : "The workroom's time ran out, and its VM was stopped a minute after."));
 
   /** Tries a request for the live workroom until the desk answers, the workroom ends, or the desk has been gone too long. */
   async function retry<T>(what: string, quit: AbortSignal, work: () => Promise<T>): Promise<T> {
@@ -310,22 +325,24 @@ export function startRoom(open: Open, deps: RoomDeps): Room {
   async function setup(control: Socket, began: number, secrets: Record<string, string>) {
     parseLine(await readLine(control, times.setupMs, signal), guestHelloSchema, "hello");
     const bootMs = Date.now() - began;
-    const message: Setup = { type: "setup", instance, kind: open.kind, until: open.until, browser: open.browser, network: open.network !== null, sites: open.network?.sites ?? [], secrets };
+    const message: Setup = { type: "setup", instance, kind: open.kind, until: Math.floor(end / 1_000), browser: open.browser, network: open.network !== null, sites: open.network?.sites ?? [], secrets };
     control.write(`${JSON.stringify(message)}\n`);
     const answer = parseLine(await readLine(control, times.setupMs, signal), setupAnswerSchema, "setup answer");
     return { bootMs, answer };
   }
 
   async function life(): Promise<Ending> {
+    // The desk checks names when it quotes; one that gets here anyway is the desk's fault, not the client's.
     for (const name of [...(open.network?.sites ?? []), ...(open.network?.hosts ?? [])]) {
       const why = hostRefusal(name);
-      if (why) return { why: "refused", detail: why };
+      if (why) return { why: "failed", detail: why };
     }
+    // Every site, every time: there is no setting that skips a proof.
     for (const site of open.network?.sites ?? []) {
-      const why = await until(proveSite(site, open.client, deps.policy), signal);
-      if (!why) continue;
-      proxy.refuse(site, 443, "proof");
-      return { why: "refused", detail: why };
+      const proof = await until(proveSite(site, open.client, deps.policy), signal);
+      if (!proof) continue;
+      proxy.refuse(site, 443, proof.reason);
+      return { why: "refused", detail: proof.detail };
     }
     let secrets: Record<string, string> = {};
     if (open.secrets) {
@@ -335,7 +352,7 @@ export function startRoom(open: Open, deps: RoomDeps): Room {
         return { why: "failed", detail: "The workroom's secrets could not be opened with this runner's key." };
       }
       const reserved = Object.keys(secrets).find((name) => RESERVED_NAMES.has(name));
-      if (reserved) return { why: "refused", detail: `A secret may not be named ${reserved}.` };
+      if (reserved) return { why: "failed", detail: `A secret may not be named ${reserved}.` };
     }
     if (signal.aborted) throw signal.reason as Error;
     const began = Date.now();
@@ -398,5 +415,5 @@ export function startRoom(open: Open, deps: RoomDeps): Room {
     return closed;
   })();
 
-  return { instance, stop, done };
+  return { instance, stop, done, console: () => (vm as Vm | null)?.console ?? null };
 }

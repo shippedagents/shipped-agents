@@ -25,6 +25,8 @@ export interface Vm {
   readonly control: Promise<Socket>;
   /** Settles when the VM's process has exited, whoever ended it. */
   readonly exited: Promise<void>;
+  /** The file the VM's console goes to, which grows for as long as the guest prints. */
+  readonly console: string;
   /** Stops the VM, SIGTERM and then SIGKILL, and deletes its folder. */
   destroy(): Promise<void>;
 }
@@ -75,13 +77,13 @@ export async function jobSockets(dir: string, egress: (socket: Socket) => void):
   };
 }
 
-/** The guest kernel's command line: the console on the first virtio console, root on the first disk. */
 /**
  * The guest's kernel command line. Apple's framework gives a Linux guest no console but the virtio one, whose driver
  * loads only from the initrd: with hvc0 alone named, the kernel finds no console at all and the boot stalls before the
  * initrd runs. tty0 is built in, so the boot goes on, and hvc0 takes over the console once its driver loads.
  */
 export const CMDLINE = "console=tty0 console=hvc0 root=/dev/vda rw quiet";
+export const consoleOf = (dir: string) => join(dir, "console.log");
 const MIB = 1 << 20;
 
 /**
@@ -113,7 +115,7 @@ export function vfkitArgs({ cpus, memoryMiB, dir, image }: { cpus: number; memor
     "--device",
     `virtio-vsock,port=1025,socketURL=${egress},listen`,
     "--device",
-    `virtio-serial,logFilePath=${join(dir, "console.log")}`,
+    `virtio-serial,logFilePath=${consoleOf(dir)}`,
     "--device",
     "virtio-rng",
   ];
@@ -175,6 +177,7 @@ export function vfkitLauncher(options: VfkitOptions): VmLauncher {
           started,
           control: sockets.control,
           exited,
+          console: consoleOf(job.dir),
           async destroy() {
             const stopped = await stopProcess({ pid, started }, options.processStart, options.termMs === undefined ? {} : { termMs: options.termMs });
             sockets.close();

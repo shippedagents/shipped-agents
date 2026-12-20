@@ -14,6 +14,7 @@ import { configSchema, type Config } from "../runner/config.ts";
 import { deskClient } from "../runner/desk.ts";
 import type { Policy } from "../runner/egress.ts";
 import { homeOf, jobDir } from "../runner/home.ts";
+import { NO_OWN } from "../runner/own.ts";
 import { memoryLog } from "../runner/log.ts";
 import { processStart, type Machine } from "../runner/machine.ts";
 import type { RoomTimes } from "../runner/room.ts";
@@ -78,7 +79,7 @@ function fakeClock(start: number) {
   };
 }
 
-async function harness({ behaviour = "supervisor", config = {}, times = {}, policy, clock, wallet = null, setupFails = null }: { behaviour?: Behaviour; config?: Partial<Config>; times?: Partial<RoomTimes>; policy?: Policy; clock?: ReturnType<typeof fakeClock>; wallet?: string | null; setupFails?: string | null } = {}) {
+async function harness({ behaviour = "supervisor", config = {}, times = {}, policy, clock, wallet = null, setupFails = null, consoleMaxBytes }: { behaviour?: Behaviour; config?: Partial<Config>; times?: Partial<RoomTimes>; policy?: Policy; clock?: ReturnType<typeof fakeClock>; wallet?: string | null; setupFails?: string | null; consoleMaxBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sar-"));
   const home = homeOf({ SHIPPED_RUNNER_HOME: dir, SHIPPED_RUNNER_LOGS: join(dir, "logs") });
   const { signPem, sealPem } = newRunnerKeys();
@@ -97,7 +98,7 @@ async function harness({ behaviour = "supervisor", config = {}, times = {}, poli
     seal: keys.seal,
     desk: deskClient({ url: desk.url, key: keys.sign, id: keys.id, secret }),
     launcher: vms.launcher,
-    policy: policy ?? { resolve: async () => [], allow: () => false, map: new Map() },
+    policy: policy ?? { resolve: async () => [], allow: () => false, own: NO_OWN, map: new Map() },
     machine,
     awake,
     clock: clock ?? wallClock,
@@ -107,6 +108,7 @@ async function harness({ behaviour = "supervisor", config = {}, times = {}, poli
     beatMs: 100,
     tickMs: 50,
     times: { retryMaxMs: 200, ...times },
+    ...(consoleMaxBytes ? { consoleMaxBytes } : {}),
   });
   const exited = service.run();
   let closed = false;
@@ -292,7 +294,7 @@ test("an open waits while the runner is full or holds work back, and is taken on
   await h.desk.waitOpened(first.instance);
   h.desk.offer(second);
   await h.desk.waitFor(() => h.log.lines.find((l) => l.event === "open_left" && l.instance === second.instance));
-  h.machine.level = 2;
+  h.machine.level = 4;
   h.vms.refuse("vfkit is not installed at /opt/homebrew/bin/vfkit.");
   const room = connect(h.desk.stream(first.instance), first.instance);
   await room.hello({ commands: 200 }, 1);
@@ -301,13 +303,12 @@ test("an open waits while the runner is full or holds work back, and is taken on
   const held = await h.desk.waitBeat((b) => b.rooms.length === 0);
   assert.deepEqual([held.accepting, held.why, held.free], [false, "vfkit is not installed at /opt/homebrew/bin/vfkit.", 1]);
   h.vms.refuse(null);
-  assert.equal((await h.desk.waitBeat(() => true)).why, "The kernel reports memory pressure (level 2).");
-  h.machine.level = 1;
+  assert.equal((await h.desk.waitBeat(() => true)).why, "The kernel reports memory pressure (level 4).");
+  // By the owner's decision only critical pressure holds work back: warning pressure and heavy swap do not.
+  h.machine.level = 2;
   h.machine.swap = 9 * 2 ** 30;
-  assert.equal((await h.desk.waitBeat((b) => b.why !== "The kernel reports memory pressure (level 2).")).why, "Swap in use is 9 GiB, at or over 8 GiB.");
-  h.machine.swap = 0;
   h.machine.free = 12 * 2 ** 30;
-  assert.equal((await h.desk.waitBeat((b) => !b.why?.startsWith("Swap"))).why, "Only 12 GiB of disk is free, under the 20 GiB floor.");
+  assert.equal((await h.desk.waitBeat((b) => b.why !== "The kernel reports memory pressure (level 4).")).why, "Only 12 GiB of disk is free, under the 20 GiB floor.");
   assert.equal(h.desk.opened.has(second.instance), false);
   h.machine.free = 100 * 2 ** 30;
   await h.desk.waitOpened(second.instance);
@@ -346,7 +347,7 @@ test("a guest whose setup fails is reported failed, with its reason, and never r
   await h.close();
 });
 
-test("a site whose proof file does not name the client is refused before any VM starts; a proven one opens", BOUNDED, async () => {
+test("every site's proof is checked at open: one that does not name the client is refused before any VM starts, even after a proven one; a proven one opens", BOUNDED, async () => {
   const dir = mkdtempSync(join(tmpdir(), "sar-tls-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=app.example.com", "-addext", "subjectAltName=DNS:app.example.com,DNS:other.example.com"], { stdio: "ignore" });
   const cert = readFileSync(join(dir, "c.pem"), "utf8");
@@ -360,7 +361,7 @@ test("a site whose proof file does not name the client is refused before any VM 
   cleanups.push(() => void server.close());
   const port = (server.address() as AddressInfo).port;
   const map = new Map([["app.example.com", { address: "127.0.0.1", port }], ["other.example.com", { address: "127.0.0.1", port }]]);
-  const h = await harness({ policy: { resolve: async () => [], allow: () => false, map, ca: cert } });
+  const h = await harness({ policy: { resolve: async () => [], allow: () => false, own: NO_OWN, map, ca: cert } });
 
   const refused = openOf({ network: { sites: ["other.example.com"], hosts: [] } });
   h.desk.offer(refused);
@@ -369,10 +370,108 @@ test("a site whose proof file does not name the client is refused before any VM 
   assert.equal(closed.detail, "The proof file at https://other.example.com/.well-known/shipped-agents.txt does not name the client's wallet.");
   assert.deepEqual(closed.egress.refused, [{ host: "other.example.com", port: 443, reason: "proof", count: 1 }]);
   assert.equal(h.vms.setups.length, 0, "no VM started");
+  const second = openOf({ network: { sites: ["app.example.com", "other.example.com"], hosts: [] } });
+  h.desk.offer(second);
+  const after = await h.desk.waitClosed(second.instance);
+  assert.deepEqual([after.why, after.detail], ["refused", "The proof file at https://other.example.com/.well-known/shipped-agents.txt does not name the client's wallet."]);
+  assert.equal(h.vms.setups.length, 0, "the second site's proof is checked too");
 
-  const proven = openOf({ network: { sites: ["app.example.com"], hosts: ["api.example.com"] } });
+  const proven = openOf({ network: { sites: ["app.example.com"], hosts: ["api.app.example.com"] } });
   h.desk.offer(proven);
   await h.desk.waitOpened(proven.instance);
   assert.deepEqual([h.vms.setups[0]!.network, h.vms.setups[0]!.sites], [true, ["app.example.com"]]);
+  await h.close();
+});
+
+test("a workroom is killed two hours after the runner took it, whatever later until the desk sent", BOUNDED, async () => {
+  const clock = fakeClock(Date.now());
+  const h = await harness({ clock });
+  const open = openOf({ until: Math.floor(clock.now() / 1000) + 10 * 3600 });
+  h.desk.offer(open);
+  await h.desk.waitOpened(open.instance);
+  assert.equal(h.vms.setups[0]!.until, Math.floor(clock.now() / 1000) + 2 * 3600, "the guest is told the two-hour end");
+  clock.advance(2 * 3600_000 + 59_000);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(h.desk.closed.has(open.instance), false, "alive until a minute past the two hours");
+  clock.advance(1_000);
+  const closed = await h.desk.waitClosed(open.instance);
+  assert.deepEqual([closed.why, closed.detail], ["timeout", "The workroom reached the runner's two-hour limit, and its VM was stopped."]);
+  assert.equal(await processStart(h.vms.pids[0]!), null);
+  await h.close();
+});
+
+test("under the hard disk floor every live workroom is destroyed and closed as failed, saying why", BOUNDED, async () => {
+  const h = await harness();
+  const open = openOf();
+  h.desk.offer(open);
+  await h.desk.waitOpened(open.instance);
+  h.machine.free = 7 * 2 ** 30;
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(h.desk.closed.has(open.instance), false, "above the 6 GiB floor it runs on");
+  h.machine.free = 5.5 * 2 ** 30;
+  const closed = await h.desk.waitClosed(open.instance);
+  assert.deepEqual([closed.why, closed.detail], ["failed", "Only 5.5 GiB of disk was free, under the 6 GiB the runner keeps, so the workroom was stopped."]);
+  assert.equal(await processStart(h.vms.pids[0]!), null, "the VM is gone");
+  assert.equal(h.log.lines.filter((l) => l.event === "disk_floor").length, 1, "logged once, though the ticks go on");
+  await h.close();
+});
+
+test("a VM's console log is emptied once it passes its limit, and the runner logs that it did", BOUNDED, async () => {
+  const h = await harness({ consoleMaxBytes: 64 << 10 });
+  const open = openOf();
+  h.desk.offer(open);
+  await h.desk.waitOpened(open.instance);
+  const log = join(jobDir(h.home, open.instance), "console.log");
+  writeFileSync(log, Buffer.alloc(32 << 10, 0x61));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(readFileSync(log).length, 32 << 10, "under the limit it is left alone");
+  writeFileSync(log, Buffer.alloc(80 << 10, 0x61), { flag: "a" });
+  await h.desk.waitFor(() => h.log.lines.find((l) => l.event === "console_trimmed"));
+  assert.equal(readFileSync(log).length, 0);
+  assert.equal(h.desk.closed.has(open.instance), false, "the workroom runs on");
+  await h.close();
+});
+
+test("the address the desk sees the runner from becomes its own, and no work is taken before the desk answers a beat", BOUNDED, async () => {
+  const seen: (string | null | undefined)[] = [];
+  const own = { has: () => false, seen: (address: string | null | undefined) => void seen.push(address) };
+  const h = await harness({ policy: { resolve: async () => [], allow: () => false, own, map: new Map() } });
+  h.desk.fault("beat", "drop", { times: 3 });
+  const open = openOf();
+  h.desk.offer(open);
+  await h.desk.waitFor(() => h.desk.fired.length === 3);
+  assert.equal(h.vms.setups.length, 0, "no VM while no beat was answered");
+  await h.desk.waitOpened(open.instance);
+  assert.equal(seen[0], "86.12.34.56");
+  await h.close();
+});
+
+test("an open the runner cannot read is set aside and reported failed, and the good open beside it runs", BOUNDED, async () => {
+  const h = await harness();
+  const bad = { ...openOf(), protocol: 3 };
+  const good = openOf();
+  h.desk.offer(bad);
+  h.desk.offer({ instance: "not an instance" });
+  h.desk.offer(good);
+  await h.desk.waitOpened(good.instance);
+  const closed = await h.desk.waitClosed(bad.instance);
+  assert.deepEqual([closed.why, closed.detail], ["failed", "The desk's open for this workroom is not the shape this runner takes."]);
+  assert.deepEqual(
+    h.log.lines.filter((l) => l.event === "work_item_refused").slice(0, 2).map((l) => [l.what, l.instance]),
+    [
+      ["open", bad.instance],
+      ["open", null],
+    ],
+  );
+  await h.close();
+});
+
+test("a host name the desk should have refused fails the workroom as the desk's fault, not the client's", BOUNDED, async () => {
+  const h = await harness();
+  const open = openOf({ network: { sites: ["desk.shippedagents.com"], hosts: [] } });
+  h.desk.offer(open);
+  const closed = await h.desk.waitClosed(open.instance);
+  assert.deepEqual([closed.why, closed.detail], ["failed", "desk.shippedagents.com belongs to Shipped or to the cloud the desk runs on, which no hire may reach."]);
+  assert.equal(h.vms.setups.length, 0);
   await h.close();
 });

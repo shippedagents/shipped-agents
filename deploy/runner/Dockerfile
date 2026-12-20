@@ -62,6 +62,7 @@ RUN node -e 'const [file, revision, version, ffmpeg] = process.argv.slice(1); \
  && echo "${CHROMIUM_SHA256}  /tmp/shell.zip" | sha256sum -c - \
  && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o /tmp/ffmpeg.zip "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/${FFMPEG_REVISION}/ffmpeg-linux-arm64.zip" \
  && echo "${FFMPEG_SHA256}  /tmp/ffmpeg.zip" | sha256sum -c - \
+ && mkdir -p /opt/ms-playwright \
  && unzip -q /tmp/shell.zip -d "/opt/ms-playwright/chromium_headless_shell-${CHROMIUM_REVISION}" \
  && unzip -q /tmp/ffmpeg.zip -d "/opt/ms-playwright/ffmpeg-${FFMPEG_REVISION}" \
  && touch "/opt/ms-playwright/chromium_headless_shell-${CHROMIUM_REVISION}/INSTALLATION_COMPLETE" "/opt/ms-playwright/ffmpeg-${FFMPEG_REVISION}/INSTALLATION_COMPLETE" \
