@@ -45,7 +45,7 @@ const now = () => Math.floor(Date.now() / 1000);
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const WALLET = "0x00000000000000000000000000000000000000a1";
 const DEPLOYER_KEY = `0x${"4b".repeat(32)}`;
-const MACHINE = { sites: ["app.example.com"], hosts: ["rpc.example.org"], browser: true, secrets: ["DEPLOYER_KEY"] };
+const MACHINE = { sites: ["app.example.com"], hosts: ["rpc.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] };
 const EGRESS: Egress = { hosts: [{ host: "app.example.com", port: 443, connections: 4, bytesIn: 52_000, bytesOut: 3_100 }], refused: [{ host: "tracker.example.net", port: 443, reason: "not_listed", count: 2 }], bytesIn: 52_000, bytesOut: 3_100 };
 const JOB_CHAIN = { get: async () => ({ state: "in_progress" }), deliver: async () => ({ tx: { hash: "0x" } }), evidence: async () => ({ tx: { hash: "0x" } }) };
 
@@ -213,7 +213,7 @@ test("a runner job: shell, a background command and the browser on the test mach
   const tools = Object.fromEntries((first.tools ?? []).map((t) => [(t as { name: string }).name, t as { description: string; input_schema: { properties: Record<string, unknown> } }]));
   assert.ok(tools.browser, "the browser tool");
   assert.ok("background" in tools.shell!.input_schema.properties);
-  assert.match(tools.shell!.description, /only network is a proxy to the client's hosts \(app\.example\.com, rpc\.example\.org\) and the public code hosts \(github\.com/);
+  assert.match(tools.shell!.description, /only network is a proxy to the client's hosts \(app\.example\.com, rpc\.app\.example\.com\) and the public code hosts \(github\.com/);
   assert.match(tools.shell!.description, /environment variables of every command: DEPLOYER_KEY/);
   assert.match(JSON.stringify(first.messages), /The client's sites, which you may open and test with the browser tool: app\.example\.com\./);
   for (const request of m.requests) assert.ok(!JSON.stringify(request).includes(DEPLOYER_KEY.slice(2)), "the secret's value never reaches the model");

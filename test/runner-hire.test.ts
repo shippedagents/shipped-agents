@@ -28,7 +28,7 @@ const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.test" })
 const ctx = { config, provider: zeroAddress, agentId: 7n, agentWallet: "0x00000000000000000000000000000000000A9E17" as const, now: now(), registry: zeroAddress, shell: true, runner: { browser: true, network: true, secrets: true } as RunnerOffers | null };
 const job = (runner: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) =>
   quoteRequest.parse({ product: "job", client: CLIENT, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "5", deadline: now() + 86_400, reviewer: "0x000000000000000000000000000000000000BEEF", workroom: true, ...(runner ? { runner } : {}), ...extra });
-const refused = (request: ReturnType<typeof job>, code: string, options: Partial<typeof ctx> = {}) => assert.throws(() => buildQuote(request, { ...ctx, ...options }), (e: QuoteError) => e.code === code || assert.fail(`${e.code}: ${e.message}`));
+const refused = (request: ReturnType<typeof job>, code: string, options: Partial<typeof ctx> = {}, why?: string) => assert.throws(() => buildQuote(request, { ...ctx, ...options }), (e: QuoteError) => e.code === code || assert.fail(`${why ?? code}: ${e.code}: ${e.message}`));
 
 test("a runner hire is a workroom job or run that names its test machine; anything else is refused with what to change", () => {
   const site = { sites: ["app.example.com"], browser: true };
@@ -44,7 +44,7 @@ test("a runner hire is a workroom job or run that names its test machine; anythi
   refused(job({ secrets: Array.from({ length: 11 }, (_, n) => `KEY_${n}`) }), "bad_runner");
   refused(job({ browser: true }), "bad_runner");
   refused(job(site), "runner_browser_off", { runner: { browser: false, network: true, secrets: true } });
-  refused(job({ hosts: ["rpc.example.org"] }), "runner_network_off", { runner: { browser: true, network: false, secrets: true } });
+  refused(job({ sites: ["example.org"], hosts: ["rpc.example.org"] }), "runner_network_off", { runner: { browser: true, network: false, secrets: true } });
   refused(job({ secrets: ["DEPLOYER_KEY"] }), "runner_secrets_off", { runner: { browser: true, network: true, secrets: false } });
   // A shell with the code hosts alone needs none of the three.
   assert.equal(buildQuote(job({}), { ...ctx, runner: { browser: false, network: false, secrets: false } }).terms.runner, true);
@@ -59,12 +59,32 @@ test("a runner hire is a workroom job or run that names its test machine; anythi
   assert.match(message, /is not a host name in lowercase/);
 });
 
+test("a host outside the hire's sites is refused by name, and so is a site or host of Shipped's or of the desk's cloud", () => {
+  const messageOf = (request: ReturnType<typeof job>) => {
+    try {
+      buildQuote(request, ctx);
+    } catch (error) {
+      return [(error as QuoteError).code, (error as Error).message];
+    }
+    return null;
+  };
+  assert.deepEqual(messageOf(job({ sites: ["app.example.com"], hosts: ["api.app.example.com", "rpc.example.org"] })), ["host_outside_sites", "rpc.example.org is not one of your sites or a subdomain of one. Each of runner.hosts must be a site or a subdomain of a site, such as api.example.com under example.com. List its site in runner.sites, with its proof file, or leave the host out."]);
+  refused(job({ hosts: ["api.example.com"] }), "host_outside_sites");
+  refused(job({ sites: ["app.example.com"], hosts: ["example.com"] }), "host_outside_sites", {}, "a site's parent domain is outside it");
+  assert.equal(buildQuote(job({ sites: ["example.com"], hosts: ["api.example.com", "rpc.eu.example.com"] }), ctx).private.runner?.hosts.length, 2);
+  for (const [field, name] of [["sites", "desk.shippedagents.com"], ["sites", "shippedagents.com"], ["sites", "app.phala.network"], ["sites", "cloud.phala.com"], ["hosts", "x.phala.cloud"]] as const) {
+    const [code, message] = messageOf(job(field === "sites" ? { sites: [name] } : { sites: ["example.com"], hosts: [name] }))!;
+    assert.equal(code, "bad_runner", name);
+    assert.match(message!, new RegExp(`^${name.replaceAll(".", "\\.")} belongs to Shipped or to the cloud the desk runs on, which no hire may reach\\. Each of runner\\.${field} is a public host name`), name);
+  }
+});
+
 test("a runner quote's public terms say runner and nothing more; its private part names the sites, hosts and secrets by name", () => {
-  const q = buildQuote(job({ sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] }), ctx);
+  const q = buildQuote(job({ sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] }), ctx);
   assert.deepEqual([q.terms.workroom, q.terms.runner, q.terms.visibility], [true, true, "parties"]);
   assert.doesNotMatch(q.document, /example\.com|DEPLOYER_KEY/, "nothing of the machine in the public terms");
   assert.equal(termsV2Schema.safeParse(JSON.parse(q.document)).success, true);
-  assert.deepEqual(q.private.runner, { sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.deepEqual(q.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
   assert.equal(q.terms.private, privateHash(q.private));
   const row = { terms: q.document, private: canonical(q.private) };
   assert.deepEqual(termsOf(row).runner, q.private.runner);
@@ -195,6 +215,26 @@ test("a runner quote is refused while the machine is offline, past the day's lim
   assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, {}))), [429, "runner_client_limit"]);
   const other = await d.client();
   assert.equal((await d.post("/v1/quotes", runnerJob(other.address, reviewer.address, {}))).status, 201, "another wallet still has its own");
+});
+
+test("where workrooms run on the test machine, a workroom quote names runner, and an empty one asks for the code hosts alone", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const { runner: _, ...plain } = runnerJob(client.address, reviewer.address, {});
+  const refused = await d.post("/v1/quotes", plain);
+  assert.equal(refused.status, 400);
+  assert.deepEqual(await refused.json(), { error: "runner_needed", detail: `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.` });
+  const run = await d.post("/v1/quotes", { product: "run", client: client.address, docsUrl: "https://docs.product.test/start", brief: "Count the rows in my files and list the malformed ones, with their line numbers.", workroom: true });
+  assert.deepEqual(await errorOf(run), [400, "runner_needed"], "a run's workroom too");
+  for (const empty of [{}, { sites: [], hosts: [], browser: false, secrets: [] }]) {
+    const quote = await d.quote(runnerJob(client.address, reviewer.address, empty));
+    const terms = termsOf(d.store.quotes.get(quote.quoteId)!);
+    assert.deepEqual([terms.workroom, terms.runner], [true, { sites: [], hosts: [], browser: false, secrets: [] }], "the signed terms carry the runner block");
+  }
+  // Shipped's and the desk cloud's own hosts, and a host under no site, are refused through the desk as in the quote.
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["desk.shippedagents.com"], browser: true }))), [400, "bad_runner"]);
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["app.example.com"], hosts: ["api.phala.network"] }))), [400, "bad_runner"]);
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["app.example.com"], hosts: ["api.example.com"] }))), [400, "host_outside_sites"]);
 });
 
 test("test secrets go in with the client's signature, are listed by name and never answered, and the hire waits for every one", async () => {

@@ -353,8 +353,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
-  // A runner hire's test secrets are a few KiB each, under the limit every request has.
-  mountTestSecrets(app, files?.secrets ?? null, async (quote, signature) => {
+  // A runner hire's test secrets are a few KiB each, under the limit every request has. A desk without the test machine
+  // serves no such route, as before it.
+  if (files?.secrets) mountTestSecrets(app, files.secrets, async (quote, signature) => {
     const row = store.quotes.get(quote);
     if (!row) return false;
     const message = messageFromJson(row.message);

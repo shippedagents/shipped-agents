@@ -3,7 +3,7 @@ import { keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } fr
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
-import { hostRefusal, HOSTS_MAX, RESERVED_NAMES, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
+import { hostRefusal, HOSTS_MAX, hostsOutside, RESERVED_NAMES, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { caip10, USDG } from "./chain.ts";
 import { DELIVERY_V2, DELIVERY_V4, type DELIVERY_V3 } from "./delivery.ts";
 import { PART_REFUND, REFUND_AFTER, REFUND_FEE_FROM, type RefundRule } from "./refund.ts";
@@ -25,7 +25,7 @@ const FUND_WINDOW = 600;
 /** The most one delivery's files may take on any desk: what a quote assumes when it is not told the desk's own limit. */
 const ARCHIVE_MAX = 256 * 1024 * 1024;
 
-export { address, quoteRequest, seatQuoteRequest, type QuoteRequest, type Visibility } from "./quote-request.ts";
+export { address, quoteRequest, quoteRequestWithoutRunner, seatQuoteRequest, type QuoteRequest, type Visibility } from "./quote-request.ts";
 
 /** Terms quoted before the client's words were kept private: every field is in the served document. */
 export const TERMS_V1 = "shipped-agents/terms/v1";
@@ -628,6 +628,9 @@ export function checkRunner(asked: RunnerHire, workroom: boolean, offers: Runner
   };
   listed(asked.sites, "sites", SITES_MAX);
   listed(asked.hosts, "hosts", HOSTS_MAX);
+  // A host is reached only under a site the client proved it controls, so the list never opens one no proof covers.
+  const [outside] = hostsOutside(asked);
+  if (outside) throw new QuoteError("host_outside_sites", `${outside} is not one of your sites or a subdomain of one. Each of runner.hosts must be a site or a subdomain of a site, such as api.example.com under example.com. List its site in runner.sites, with its proof file, or leave the host out.`);
   const twice = [...asked.sites, ...asked.hosts].find((name, i, all) => all.indexOf(name) !== i);
   if (twice) throw bad(`${twice} is listed twice. Name each host once, as a site or as a host.`);
   if (asked.secrets.length > SECRETS_MAX) throw bad(`Name at most ${SECRETS_MAX} secrets.`);

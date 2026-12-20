@@ -102,9 +102,8 @@ export type TestSecrets = ReturnType<typeof testSecrets>;
  * request's body; `GET /v1/quotes/:id/secrets` says which the desk holds, by name. Each request carries the client's
  * signature over the quote, checked first: without it every request gets the same 404, as for workroom files.
  */
-export function mountSecrets(app: Hono, secrets: TestSecrets | null, signedBy: (quote: string, signature: string) => Promise<boolean>) {
+export function mountSecrets(app: Hono, secrets: TestSecrets, signedBy: (quote: string, signature: string) => Promise<boolean>) {
   const client = async (c: Context) => {
-    if (!secrets) throw new DeskError(404, "no_runner", "This desk runs no hires on a test machine, so it takes no test secrets.");
     const quote = c.req.param("id") ?? "";
     const signature = c.req.header(SIGNATURE_HEADER) ?? "";
     if (!UUID.test(quote) || !/^0x[0-9a-fA-F]{2,}$/.test(signature) || !(await signedBy(quote, signature).catch(() => false))) {
