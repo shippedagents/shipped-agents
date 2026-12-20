@@ -71,29 +71,37 @@ function memory(): Store & { dump: () => string } {
 }
 
 test("test machine: a job on it asks for its sites, hosts, browser and secret names, parties only, and the request reopens the build", () => {
-  const b = job({ job: { ...job().job, visibility: "public" }, runner: machine({ sites: "App.Example.com\n", hosts: "api.example.com, rpc.example.org", browser: true, secrets: ["DEPLOYER_KEY"] }) });
+  const b = job({ job: { ...job().job, visibility: "public" }, runner: machine({ sites: "App.Example.com\n", hosts: "api.app.example.com, cdn.app.example.com", browser: true, secrets: ["DEPLOYER_KEY"] }) });
   const p = problemsOf(b, ctx);
   assert.equal(readyToQuote(p), true, JSON.stringify(p));
   const request = requestOf(b, client) as Record<string, unknown>;
   assert.equal(request.visibility, "parties");
-  assert.deepEqual(request.runner, { sites: ["app.example.com"], hosts: ["api.example.com", "rpc.example.org"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.deepEqual(request.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com", "cdn.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
   const back = buildOf(requestOf(b, client));
   assert.equal(back.runner.on, true);
   assert.ok(sameRequest(requestOf(back, client), requestOf(b, client)), "asking again asks for the same hire");
   const plain = requestOf(job(), client) as Record<string, unknown>;
-  assert.equal("runner" in plain, false, "a workroom without the test machine asks for none");
+  assert.equal("runner" in plain, false, "a workroom on a desk without the test machine asks for none");
+  assert.deepEqual((requestOf(job(), client, config) as Record<string, unknown>).runner, { sites: [], hosts: [], browser: false, secrets: [] }, "on a desk whose workrooms run on the test machine, every workroom asks for it");
+  assert.equal("runner" in (requestOf(job({ workroom: false }), client, config) as Record<string, unknown>), false, "a hire without a workroom asks for no machine on any desk");
+  const unasked = job();
+  assert.ok(sameRequest(requestOf(buildOf(requestOf(unasked, client, config)), client, config), requestOf(unasked, client, config)), "asking again asks for the same machine");
   assert.deepEqual((requestOf(job({ runner: machine() }), client) as Record<string, unknown>).runner, { sites: [], hosts: [], browser: false, secrets: [] }, "on alone, the public code hosts only");
   assert.equal("runner" in (requestOf({ ...b, workroom: false }, client) as Record<string, unknown>), false, "with the workroom off, the machine stays in the build and out of the request");
 });
 
 test("test machine: what the desk would refuse stops the quote on the Brief step, field by field", () => {
   const brief = (runner: Build["runner"], offer: Partial<typeof OFFER> | null = {}) => problemsOf(job({ runner }), { ...ctx, config: { ...config, runner: offer === null ? undefined : { ...OFFER, ...offer } } } as never).brief;
-  assert.match(brief(machine(), { live: false }).runner!, /The test machine is offline right now/);
-  assert.match(brief(machine(), null).runner!, /offline/);
+  for (const runner of [machine(), emptyRunner()]) assert.match(brief(runner, { live: false }).workroom!, /^Shipped's test machine, where this desk runs every workroom, is offline right now\. Ask again in a few minutes, or turn the workroom off\.$/);
+  assert.match(brief(machine(), null).runner!, /This desk runs no workroom on a test machine\. Turn it off to ask for a quote\./);
+  assert.deepEqual(brief(emptyRunner(), null), {}, "a desk without the machine runs a workroom without it");
   assert.match(brief(machine({ sites: "127.0.0.1" })).runnerSites!, /is not a host name in lowercase/);
   assert.match(brief(machine({ hosts: "staging.internal" })).runnerHosts!, /is not a public internet host/);
   assert.match(brief(machine({ sites: "a.example.com b.example.com c.example.com d.example.com e.example.com f.example.com" })).runnerSites!, /List at most 5 sites/);
   assert.match(brief(machine({ sites: "app.example.com", hosts: "app.example.com" })).runnerHosts!, /app\.example\.com is listed twice/);
+  assert.equal(brief(machine({ sites: "app.example.com", hosts: "api.example.com" })).runnerHosts, "api.example.com is not one of your sites or a host under one. List only hosts your sites need under them, such as api.app.example.com for app.example.com, or add it as a site with its own proof file.");
+  assert.match(brief(machine({ hosts: "rpc.example.org" })).runnerHosts!, /rpc\.example\.org is not one of your sites or a host under one/);
+  assert.deepEqual(brief(machine({ sites: "app.example.com example.com", hosts: "api.app.example.com cdn.example.com" })), {}, "a host under any of the sites");
   assert.match(brief(machine({ browser: true })).runnerBrowser!, /The browser opens only your own sites/);
   assert.match(brief(machine({ sites: "app.example.com", browser: true }), { browser: false }).runnerBrowser!, /offers no browser now/);
   assert.match(brief(machine({ hosts: "api.example.com" }), { network: false }).runnerSites!, /reaches only the public code hosts now/);
@@ -111,6 +119,8 @@ test("test machine: what the desk would refuse stops the quote on the Brief step
   assert.equal(fieldOf("run", "bad_runner", "Name each secret once."), "runnerSecrets");
   assert.equal(fieldOf("run", "bad_runner", "x is listed twice. Name each host once, as a site or as a host."), "runnerHosts");
   assert.equal(fieldOf("run", "runner_unavailable", "This desk does not run hires on a test machine."), "runner");
+  assert.equal(fieldOf("job", "host_outside_sites", "api.example.com is not one of the hire's sites or under one."), "runnerHosts");
+  assert.equal(fieldOf("run", "runner_needed", "A workroom on this desk runs on its test machine."), "workroom");
 });
 
 test("test machine: a secret's value never reaches the build, a kept draft or the request, and a reload holds none", () => {
@@ -165,35 +175,37 @@ async function machinePage(page: Page, { live = true }: { live?: boolean } = {})
   return Object.assign(requests, { signed, stored });
 }
 
-/** Turns the test machine on in the open Brief step and fills it: a site, a host, the browser and one secret. */
+/** Turns the workroom on in the open Brief step and fills its test machine: a site, a host, the browser and one secret. */
 async function fillMachine(page: Page, value = KEY) {
   await page.getByLabel("Have the agent work in a workroom").check();
-  await page.getByLabel("Run the workroom on Shipped's test machine").check();
   await page.locator("#c-runnerSites").fill("app.example.com");
-  await page.locator("#c-runnerHosts").fill("api.example.com");
+  await page.locator("#c-runnerHosts").fill("api.app.example.com");
   await page.getByLabel("Give the agent a browser on your sites").check();
   await page.getByRole("button", { name: "Add a test secret" }).click();
   await page.getByLabel("Secret 1: name").fill("deployer_key");
   await page.getByLabel("Secret 1: value").fill(value);
 }
 
-it("the test machine shows in the workroom only while the desk says it is checked in, with the proof file and the code hosts", async () => {
+it("the test machine shows in the workroom only while the desk says it is checked in, with the proof file and the code hosts, and every workroom runs on it", async () => {
   const off = await world.open();
   await machinePage(off.page, { live: false });
   await fillRun(off.page);
   await off.page.getByLabel("Have the agent work in a workroom").check();
   await off.page.getByRole("button", { name: "Choose files" }).waitFor();
-  assert.equal(await off.page.getByLabel("Run the workroom on Shipped's test machine").count(), 0);
+  assert.match((await off.page.locator("#c-workroom-hint").textContent()) ?? "", /^On this desk every workroom runs on Shipped's test machine, outside the attested enclave, and the report says so\./);
+  assert.equal(await off.page.locator("#c-runner-title").count(), 0);
   await off.context.close();
 
   const { page, problems, context } = await world.open();
   await machinePage(page);
   await fillRun(page);
   await page.getByLabel("Have the agent work in a workroom").check();
-  await page.getByLabel("Run the workroom on Shipped's test machine").check();
+  assert.match((await page.locator("#c-workroom-hint").textContent()) ?? "", /The shell reaches the public code hosts and the sites you list below\./);
+  assert.equal(await page.getByLabel("Run the workroom on Shipped's test machine").count(), 0, "nothing to turn on: every workroom here runs on the machine");
   const section = page.locator("#c-runner-title").locator("..");
   const text = (await section.textContent()) ?? "";
-  assert.match(text, /That machine is outside the attested enclave, and the report says so\./);
+  assert.equal(await page.locator("#c-runner-title").textContent(), "Test machine");
+  assert.match(text, /Every workroom on this desk runs on Shipped's test machine, a separate computer outside the attested enclave, and the report says so\./);
   assert.match(text, /It always reaches the public code hosts: github\.com, codeload\.github\.com/);
   assert.match(text, /Each site must serve https:\/\/<site>\/\.well-known\/shipped-agents\.txt with your wallet's address on a line of its own\./);
   assert.equal(await page.getByLabel("Secret 1: value").count(), 0);
@@ -213,11 +225,11 @@ it("a runner run: its machine reaches the quote by name, the secret goes up once
   const quoteId = await getQuote(page);
 
   const part = JSON.parse(world.store.quotes.get(quoteId)!.private!) as { runner: unknown };
-  assert.deepEqual(part.runner, { sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.deepEqual(part.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
   const review = (await page.locator("#step-review-body").textContent()) ?? "";
   assert.match(review, /Send your test secret/);
   assert.match(review, /DEPLOYER_KEY, sent sealed once you sign/);
-  assert.match(review, /Outside the attested enclave\. It reaches only the public code hosts and the hosts named here/);
+  assert.match(review, /Outside the attested enclave\. Its network reaches only your site and the hosts under it, and the public code hosts\. The report lists every connection it made\./);
   assert.ok(!(await requests.stored()).includes(KEY));
 
   await reviewAndSign(page);
@@ -351,6 +363,11 @@ it("a runner report shows the trust sentence, the test wallet, the network and e
   for (const words of [TRUST, WALLET, "app.example.com", "471 KiB", "tracker.example.net, not on this hire's list, 3 times", "In all, 474 KiB received and 21 KiB sent.", "home-1.png", "browser.jsonl", "manifest.json", "The browser left out 1 screenshot at its limits.", withheldNote(1)]) assert.ok(shown.includes(words), words);
   assert.match(shown, /Browser steps2/);
   assert.match(shown, /4 files from the browser/);
+  const checks = page.locator("#verdict-head").locator("..").locator("..");
+  const row = (label: string) => checks.locator("li").filter({ hasText: label });
+  assert.match((await row("The test machine section matches the work log").textContent()) ?? "", /passed/);
+  assert.match((await row("The test machine's work, outside the attestation").textContent()) ?? "", /not checked.*outside the attested enclave, so no attestation covers it/);
+  assert.match((await page.locator("#verdict-head").locator("..").textContent()) ?? "", /The browser and shell work ran on Shipped's test machine, outside the attested enclave, and no check covers it\./);
 
   const saving = page.waitForEvent("download");
   await section.getByRole("button", { name: "Download the evidence" }).click();

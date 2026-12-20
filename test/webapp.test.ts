@@ -70,7 +70,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  * reads a run's findings report (docs/web.md). The test machine's checks on the build, its terms rows and the step that
  * sends its secrets stay in the first load, as the workroom's own do.
  */
-const FIRST_LOAD = { raw: 1_251_328, brotli: 304_128 };
+const FIRST_LOAD = { raw: 1_254_400, brotli: 304_128 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and leaves the figure and its footage for later", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;

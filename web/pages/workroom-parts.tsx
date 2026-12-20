@@ -30,7 +30,8 @@ type RoomFormProps = {
 
 /**
  * The files, a job's acceptance checks and the test machine, once the client has chosen a workroom. A run has no
- * checks. The test machine shows only while the desk says it is checked in, or when the build already asks for it.
+ * checks. The test machine shows only while the desk says it is checked in, or when the build already asks for it
+ * from a desk that runs no workroom there, so it can be turned off.
  */
 export function RoomForm({ inputs, checks, onInputs, onChecks, runner, offer, wallet, onRunner, err }: RoomFormProps) {
   return (
@@ -51,12 +52,14 @@ const FieldError = ({ id, error }: { id: string; error: string | null | undefine
   ) : null;
 
 /**
- * The test machine: the sites the agent tests and the proof each must serve, the other hosts, the browser, and the
- * test secrets by name and value. A part the desk does not offer shows only when the build already holds it, so it can
- * be taken out. Values are typed into password fields and held in this page alone.
+ * The test machine: the sites the agent tests and the proof each must serve, the hosts under them, the browser, and the
+ * test secrets by name and value. On a desk that offers it, every workroom runs there, so there is nothing to turn on;
+ * a build kept from such a desk shows a switch to turn it off. A part the desk does not offer shows only when the
+ * build already holds it, so it can be taken out. Values are typed into password fields and held in this page alone.
  */
 function MachineField({ runner, offer, wallet, onChange, err }: { runner: RunnerForm; offer: RunnerOffer | undefined; wallet: string | null; onChange: (runner: RunnerForm) => void; err: (field: string) => string | null | undefined }) {
   const [, setTyped] = useState(0);
+  const always = offer !== undefined;
   const set = (patch: Partial<RunnerForm>) => onChange({ ...runner, ...patch });
   const network = Boolean(offer?.network) || hostsOf(runner.sites).length > 0 || hostsOf(runner.hosts).length > 0;
   const browser = Boolean(offer?.browser) || runner.browser;
@@ -73,18 +76,26 @@ function MachineField({ runner, offer, wallet, onChange, err }: { runner: Runner
   return (
     <section class="stack-sm" aria-labelledby="c-runner-title">
       <h3 id="c-runner-title">
-        Test machine <span class="field-optional">Optional</span>
+        Test machine
+        {!always && (
+          <>
+            {" "}
+            <span class="field-optional">Optional</span>
+          </>
+        )}
       </h3>
-      <label class="check-row">
-        <input type="checkbox" {...described("c-runner", { hint: true, error: err("runner") })} checked={runner.on} onChange={(e) => set({ on: e.currentTarget.checked })} />
-        <span>Run the workroom on Shipped's test machine</span>
-      </label>
+      {!always && (
+        <label class="check-row">
+          <input type="checkbox" {...described("c-runner", { hint: true, error: err("runner") })} checked={runner.on} onChange={(e) => set({ on: e.currentTarget.checked })} />
+          <span>Run the workroom on Shipped's test machine</span>
+        </label>
+      )}
       <div class="field-hint" id="c-runner-hint">
-        <p>The shell runs on a separate machine with network, where commands can also run in the background, such as a local anvil. That machine is outside the attested enclave, and the report says so.</p>
+        <p>{always ? "Every workroom on this desk runs on Shipped's test machine, a separate computer outside the attested enclave, and the report says so." : "The shell runs on a separate machine outside the attested enclave, and the report says so."} Commands there have network, and can run in the background, such as a local anvil.</p>
         {codeHosts.length > 0 && <p>It always reaches the public code hosts: {listOf([...codeHosts])}.</p>}
       </div>
       <FieldError id="c-runner-error" error={err("runner")} />
-      {runner.on && (
+      {(always || runner.on) && (
         <div class="stack">
           {network && (
             <>
@@ -95,19 +106,17 @@ function MachineField({ runner, offer, wallet, onChange, err }: { runner: Runner
                 hint={
                   <>
                     <p>Hosts the agent opens as pages and tests, one a line, up to {offer?.sitesMax ?? 5}, such as app.example.com.</p>
-                    {offer?.proof !== false && (
-                      <p>
-                        Each site must serve <span class="addr">https://&lt;site&gt;{PROOF_PATH}</span> with {wallet ? <span class="addr">{wallet}</span> : "your wallet's address"} on a line of its own. The desk reads it before it quotes, and the test machine reads it again when the work starts.
-                      </p>
-                    )}
+                    <p>
+                      Each site must serve <span class="addr">https://&lt;site&gt;{PROOF_PATH}</span> with {wallet ? <span class="addr">{wallet}</span> : "your wallet's address"} on a line of its own. The desk reads it before it quotes, and the test machine reads it again when the work starts, so keep it there until the work is done.
+                    </p>
                   </>
                 }
                 error={err("runnerSites")}
               >
                 <textarea class="mono" {...described("c-runnerSites", { hint: true, error: err("runnerSites") })} rows={2} style={{ minHeight: "64px" }} value={runner.sites} onInput={(e) => set({ sites: e.currentTarget.value })} placeholder="app.example.com" spellcheck={false} autoComplete="off" />
               </Field>
-              <Field id="c-runnerHosts" label="Other hosts" optional hint={`Hosts the pages or commands need, such as an API or an RPC endpoint, one a line, up to ${offer?.hostsMax ?? 20}. They are never opened as pages.`} error={err("runnerHosts")}>
-                <textarea class="mono" {...described("c-runnerHosts", { hint: true, error: err("runnerHosts") })} rows={2} style={{ minHeight: "64px" }} value={runner.hosts} onInput={(e) => set({ hosts: e.currentTarget.value })} placeholder="api.example.com" spellcheck={false} autoComplete="off" />
+              <Field id="c-runnerHosts" label="Other hosts" optional hint={`Hosts under your sites that the pages or commands need, such as api.app.example.com for app.example.com, one a line, up to ${offer?.hostsMax ?? 20}. They are never opened as pages.`} error={err("runnerHosts")}>
+                <textarea class="mono" {...described("c-runnerHosts", { hint: true, error: err("runnerHosts") })} rows={2} style={{ minHeight: "64px" }} value={runner.hosts} onInput={(e) => set({ hosts: e.currentTarget.value })} placeholder="api.app.example.com" spellcheck={false} autoComplete="off" />
               </Field>
             </>
           )}
@@ -128,7 +137,7 @@ function MachineField({ runner, offer, wallet, onChange, err }: { runner: Runner
               <h4 id="c-runnerSecrets-title">Test secrets</h4>
               <div class="field-hint" id="c-runnerSecrets-hint">
                 <p>Credentials for the test alone, such as a testnet key or a staging account's password, up to {offer?.secretsMax ?? 10}. Commands see each as an environment variable of its name, and the agent is given the name only.</p>
-                <p>Values are never stored in your browser. They go to the desk, sealed, right after you sign. The record replaces a value wherever a command prints it as is, in hex or in base64. A command can still transform it, so give only credentials worth nothing outside the test.</p>
+                <p>Values are never stored in your browser. They go to the desk, sealed, right after you sign. Wherever a value shows in the text the shell or the browser hands back, as it is, in hex or in base64, the record shows its name instead. A screenshot shows a page as it looks, and a command can still transform a value, so give only credentials worth nothing outside the test.</p>
               </div>
               {runner.secrets.map((name, n) => {
                 const value = secretValue(name);
@@ -534,17 +543,19 @@ export function WorkroomStepOne({ step, terms }: { step: WorkroomStep; terms: Pi
   );
 }
 
-/** Why the test machine refused a connection, in the client's words. */
+/** Why the test machine refused a connection, in the client's words: every reason the runner reports. */
 const REFUSED: Record<string, string> = {
   not_listed: "not on this hire's list",
   private_address: "a private address",
+  own_address: "an address of the test machine or its network",
   dns_failed: "the name did not resolve",
   port: "a port other than 443 or 80",
   rate: "over the connection rate",
   bytes: "over the data allowance",
   connect_failed: "the connection failed",
   bad_request: "a request the machine does not take",
-  proof: "the site's proof file did not name your wallet",
+  name_mismatch: "the connection named another host",
+  proof: "the site's proof file was missing or did not name your wallet",
 };
 const KIND: Record<EvidenceFile["kind"], string> = { screenshot: "Screenshot", video: "Video", log: "Log", manifest: "List of files" };
 const times = (n: number) => (n === 1 ? "once" : `${n.toLocaleString("en-GB")} times`);

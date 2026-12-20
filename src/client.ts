@@ -25,7 +25,7 @@ import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } fr
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { checkEvidence } from "./runner/evidence-check.ts";
-import { SECRET_BYTES_MAX } from "./runner/names.ts";
+import { hostsOutside, SECRET_BYTES_MAX } from "./runner/names.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, UNATTESTED, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
@@ -319,13 +319,26 @@ function secretsProblem(named: readonly string[], given: Record<string, string>,
   return null;
 }
 
-/** A runner hire's test machine in the words the client confirms before signing. */
-function machineLine({ sites, hosts, browser, secrets }: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] }) {
-  const own = [...sites, ...hosts];
-  const reach = own.length ? `It reaches ${andList(own)} and the public code hosts.` : "It reaches the public code hosts only.";
+/**
+ * A runner hire's test machine in the words the client confirms before signing. Its network reaches the sites and every
+ * host under them, which is all a hire's hosts may be, and the public code hosts.
+ */
+function machineLine(product: Product, { sites, browser, secrets }: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] }) {
+  const one = sites.length === 1;
+  const reach = sites.length ? `Its network reaches ${andList(sites)} and the hosts under ${one ? "it" : "them"}, and the public code hosts.` : "Its network reaches the public code hosts only.";
   const pages = browser ? ` The agent has a browser on ${andList(sites)}.` : "";
   const sealed = secrets.length ? ` Your test ${secrets.length === 1 ? "secret" : "secrets"} ${andList(secrets)} ${secrets.length === 1 ? "goes" : "go"} to the desk sealed once you sign.` : "";
-  return `Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. ${reach}${pages}${sealed}`;
+  const proof = sites.length && product === "job" ? ` ${one ? "The site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the job is given up as your fault: your payment comes back without the agent's bond.` : "";
+  return `Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. ${reach}${pages}${sealed}${proof}`;
+}
+
+/** Refuses a test machine with a host that is not one of its sites or under one, as the desk would, before anything is quoted. */
+function refuseHosts(request: QuoteInput) {
+  if (request.product === "seat" || !request.runner) return;
+  const outside = hostsOutside({ sites: request.runner.sites ?? [], hosts: request.runner.hosts ?? [] });
+  if (!outside.length) return;
+  const one = outside.length === 1;
+  throw new CheckFailed("hosts", `${andList(outside)} ${one ? "is" : "are"} not one of the hire's sites or a host under one. A host is a site or a subdomain of one, such as api.app.example.com under app.example.com. List ${one ? "it" : "each"} as a site, with its own proof file, or leave ${one ? "it" : "them"} out. Nothing was signed.`);
 }
 
 /** The test secrets a request names: none for a seat, or a hire without a test machine. */
@@ -461,8 +474,21 @@ export function createClient(options: ClientOptions = {}) {
 
   const getTask = async (taskId: string, signal?: AbortSignal) => api.get<TaskView>(`/v1/tasks/${id(taskId, "task")}`, { signal });
 
+  /**
+   * The request a hire is quoted with. A host outside the test machine's sites is refused before anything is asked. On a
+   * desk whose workrooms run on its test machine (`runner` in /v1/config), every workroom hire carries runner, as the
+   * desk requires: one that names none asks for the public code hosts alone, with no browser or test secrets.
+   */
+  async function machined<T extends QuoteInput>(request: T): Promise<T> {
+    refuseHosts(request);
+    if (request.product === "seat" || request.workroom !== true || request.runner !== undefined) return request;
+    if (!(await facts()).config.runner) return request;
+    return { ...request, runner: { sites: [], hosts: [], browser: false, secrets: [] } };
+  }
+
   /** A renewal goes with the holder's read proof, so its quote carries the seat's own caps; nothing else needs one. */
-  async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
+  async function quote(asked: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
+    const request = await machined(asked);
     const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
     if (!renewal) return api.post<QuoteView>("/v1/quotes", request, { signal });
     return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers: { ...headers, [TEAM_TERMS_HEADER]: TEAM_TERMS } }));
@@ -584,7 +610,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (t.refund) lines.push(refundTerms(t.refund.feeFrom, formatTime(t.refund.from)));
     }
-    if (words.runner) lines.push(machineLine(words.runner));
+    if (words.runner) lines.push(machineLine(t.product, words.runner));
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
@@ -719,8 +745,9 @@ export function createClient(options: ClientOptions = {}) {
    * agent to open the Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass
    * the Hire from a progress event as `resume` to continue after a crash; nothing is signed or funded twice.
    */
-  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {}, secrets = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
-    if (!resume?.signature) refuseSecrets(request, secrets);
+  async function hireJob(asked: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {}, secrets = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(asked, secrets);
+    const request = await machined(asked);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -929,8 +956,9 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {}, secrets = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
-    if (!resume?.signature) refuseSecrets(request, secrets);
+  async function paid(asked: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {}, secrets = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(asked, secrets);
+    const request = await machined(asked);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;

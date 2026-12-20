@@ -67,10 +67,10 @@ test("hire run asks for the sites, hosts, browser and secrets it is given, reads
     const file = join(dir, "password.txt");
     writeFileSync(file, `${PASSWORD}\n`);
     const t = terminal(me.key, { DEPLOYER_KEY: KEY });
-    assert.equal(await t.run(hireRun("--site", "app.example.com", "--host", "api.example.com", "--browser", "--secret", "DEPLOYER_KEY", "--secret", `STAGING_PASSWORD=@${file}`)), EXIT.ok, t.text());
+    assert.equal(await t.run(hireRun("--site", "app.example.com", "--host", "api.app.example.com", "--browser", "--secret", "DEPLOYER_KEY", "--secret", `STAGING_PASSWORD=@${file}`)), EXIT.ok, t.text());
     const { hire } = JSON.parse(t.out.find((line) => line.startsWith("{"))!) as { hire: { quote: { quoteId: string; private: { runner: unknown } } } };
     const quoteId = hire.quote.quoteId;
-    assert.deepEqual(hire.quote.private.runner, { sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY", "STAGING_PASSWORD"] });
+    assert.deepEqual(hire.quote.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY", "STAGING_PASSWORD"] });
     assert.deepEqual(h.files!.secrets!.reveal(quoteId), { DEPLOYER_KEY: KEY, STAGING_PASSWORD: PASSWORD }, "the file's text without its final line break");
     const order = t.requests;
     assert.ok(order.indexOf(`PUT /v1/quotes/${quoteId}/secrets/STAGING_PASSWORD`) < order.indexOf(`POST /v1/quotes/${quoteId}/pay`), order.join("\n"));
@@ -100,6 +100,8 @@ test("the test machine's flags are refused before anything is quoted, and a valu
       [["--site", "127.0.0.1"], /--site: "127\.0\.0\.1" is not a host name in lowercase/],
       [["--host", "staging.internal"], /--host: staging\.internal is not a public internet host/],
       [["--site", "app.example.com", "--host", "app.example.com"], /app\.example\.com is named twice/],
+      [["--site", "app.example.com", "--host", "api.example.com"], /--host api\.example\.com is not a --site or a subdomain of one\. A host is one your sites need, under one of them, such as api\.app\.example\.com with --site app\.example\.com\./],
+      [["--host", "rpc.example.org"], /--host rpc\.example\.org is not a --site or a subdomain of one\./],
       [["--browser"], /--browser opens only your own sites\. Pass at least one --site with it\./],
       [["--site", "a.example.com", "--site", "b.example.com", "--site", "c.example.com", "--site", "d.example.com", "--site", "e.example.com", "--site", "f.example.com"], /Pass --site at most 5 times/],
     ];
@@ -119,6 +121,15 @@ test("the test machine's flags are refused before anything is quoted, and a valu
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("--workroom alone, on a desk whose workrooms run on its test machine, asks for the machine and says before signing that it runs outside the attested enclave", async () => {
+  const me = await buyer();
+  const t = terminal(me.key);
+  assert.equal(await t.run(hireRun()), EXIT.ok, t.text());
+  const { hire } = JSON.parse(t.out.find((line) => line.startsWith("{"))!) as { hire: { quote: { private: { runner: unknown } } } };
+  assert.deepEqual(hire.quote.private.runner, { sites: [], hosts: [], browser: false, secrets: [] });
+  assert.match(t.text(), /^  - Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so\. Its network reaches the public code hosts only\.$/m);
 });
 
 test("--test-machine alone asks for the machine with the public code hosts only", async () => {

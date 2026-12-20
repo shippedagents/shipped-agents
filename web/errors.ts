@@ -64,6 +64,8 @@ const REFUSED: Record<string, string> = {
   runner_secrets_off: "The test machine takes no test secrets now",
   bad_runner: "The test machine cannot be set up as asked",
   site_unproven: "A site does not name your wallet",
+  host_outside_sites: "A host is not under one of your sites",
+  runner_needed: "Workrooms on this desk run on the test machine",
   runner_client_limit: "This wallet has reached today's limit of test machine hires",
   runner_desk_limit: "The test machine has taken all its hires for today",
   no_evidence: "No evidence to download",

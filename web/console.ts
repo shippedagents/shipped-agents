@@ -11,7 +11,7 @@ import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 import { FIGURE_VERSION, FIGURE_VERSIONS, isSeed } from "../src/figure/version.ts";
 import { checksOf, checksProblem, inputsProblem, restoreChecks, restoreInputs, type InputFile } from "./workroom.ts";
-import { emptyRunner, restoreRunner, runnerFormOf, runnerOf, runnerProblems, type RunnerForm } from "./runner.ts";
+import { emptyRunner, onMachine, restoreRunner, runnerFormOf, runnerOf, runnerProblems, type RunnerForm } from "./runner.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -354,7 +354,8 @@ export function seatCapsOf(build: Pick<Build, "caps">): { model?: string; spend?
 function roomProblems(build: Build, config: Pick<DeskConfig, "workroom"> & Partial<Pick<DeskConfig, "runner">>): Errors {
   if (!roomy(build)) return {};
   const errors: Errors = { ...runnerProblems(build.runner, config.runner) };
-  if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
+  if (config.runner && !config.runner.live) errors.workroom = "Shipped's test machine, where this desk runs every workroom, is offline right now. Ask again in a few minutes, or turn the workroom off.";
+  else if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
   const files = inputsProblem(build.inputs);
   if (files) errors.inputs = files;
   const checks = build.product === "job" ? checksProblem(build.job.checks) : null;
@@ -370,13 +371,13 @@ export const openBuild = (build: Pick<Build, "product" | "workroom" | "job" | "r
   !roomy(build) && (build.product === "job" ? build.job.visibility : build.product === "run" ? build.run.visibility : null) === "public";
 
 /**
- * What a workroom adds to the request: the workroom itself, the files and a job's checks, and the visibility the desk
- * requires of it, which is the parties only.
+ * What a workroom adds to the request: the workroom itself, the files and a job's checks, the visibility the desk
+ * requires of it, which is the parties only, and the test machine on a desk whose workrooms run there.
  */
-function roomOf(build: Build): Partial<Extract<QuoteInput, { product: "job" }>> {
+function roomOf(build: Build, config: Partial<Pick<DeskConfig, "runner">>): Partial<Extract<QuoteInput, { product: "job" }>> {
   if (!roomy(build)) return {};
   const checks = build.product === "job" ? build.job.checks : [];
-  return { visibility: "parties", workroom: true, ...(build.inputs.length ? { inputs: build.inputs.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}), ...(checks.length ? { checks: checksOf(checks) } : {}), ...(build.runner.on ? { runner: runnerOf(build.runner) } : {}) };
+  return { visibility: "parties", workroom: true, ...(build.inputs.length ? { inputs: build.inputs.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}), ...(checks.length ? { checks: checksOf(checks) } : {}), ...(onMachine(build.runner, config.runner) ? { runner: runnerOf(build.runner) } : {}) };
 }
 
 /** Why a job cannot take skills that ask for secrets, said at the Skills step and the same as the desk's refusal. */
@@ -509,10 +510,10 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 }
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
-export function requestOf(build: Build, client: Address, config: Pick<DeskConfig, "hire"> = {}): QuoteInput {
+export function requestOf(build: Build, client: Address, config: Pick<DeskConfig, "hire"> & Partial<Pick<DeskConfig, "runner">> = {}): QuoteInput {
   const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
-  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills, config), ...roomOf(build), ...figure };
-  if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
+  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills, config), ...roomOf(build, config), ...figure };
+  if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build, config) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   const caps = seatCapsOf(build);
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...(Object.keys(caps).length ? { caps } : {}), ...figure };
 }

@@ -19,7 +19,7 @@ import { plural } from "../plural.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
 import type { RunnerPart } from "../runner/part.ts";
-import { hostRefusal, HOSTS_MAX, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "../runner/wire.ts";
+import { hostRefusal, HOSTS_MAX, hostsOutside, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "../runner/wire.ts";
 import { withheldNote } from "../runner/wording.ts";
 import type { CheckResult } from "../lines.ts";
 import type { RunPart } from "../runreport.ts";
@@ -397,6 +397,8 @@ function machineOf(io: Io, values: Values): Machine {
   }
   const twice = [...sites, ...hosts].find((name, i, all) => all.indexOf(name) !== i);
   if (twice) throw new Usage(`${twice} is named twice. Name each host once, with --site or with --host.`);
+  const outside = hostsOutside({ sites, hosts })[0];
+  if (outside) throw new Usage(`--host ${outside} is not a --site or a subdomain of one. A host is one your sites need, under one of them, such as api.app.example.com with --site app.example.com. Pass it as a --site, with its own proof file, or leave it out.`);
   if (browser && !sites.length) throw new Usage("--browser opens only your own sites. Pass at least one --site with it.");
   if (given.length > SECRETS_MAX) throw new Usage(`Pass --secret at most ${SECRETS_MAX} times.`);
   const secrets: Record<string, string> = {};
@@ -1286,7 +1288,9 @@ ${CLI} withdraw. Missing flags are asked for in a terminal.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
                         more, up to 20. Skills that need a secret come with a seat only.
   --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
-                        in /work/out. The hire is private to you and your reviewer.
+                        in /work/out. On a desk whose /v1/config shows runner, the workroom runs on Shipped's test
+                        machine, outside the attested enclave, with network to the public code hosts. The hire is
+                        private to you and your reviewer.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before the job is accepted.
   --check <command>     An acceptance check, run once the agent delivers, from /work in a fresh workroom with the
@@ -1296,12 +1300,13 @@ ${CLI} withdraw. Missing flags are asked for in a terminal.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --test-machine        Run the workroom on Shipped's test machine, outside the attested enclave, with network to
                         the public code hosts, such as github.com and registry.npmjs.org. Only where /v1/config shows
-                        runner. --site, --host, --browser and --secret ask for it too.
+                        runner, where every workroom runs there without it. --site, --host, --browser and --secret
+                        ask for it too.
   --site <host>         A site of yours the agent opens as pages and tests, such as app.example.com. It must serve
-                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own.
-                        Repeat for more, up to 5.
-  --host <host>         Another host the pages or commands need, such as an API or an RPC endpoint. Never opened as
-                        a page. Repeat for more, up to 20.
+                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own,
+                        when you ask for the quote and when the work starts. Repeat for more, up to 5.
+  --host <host>         A host under one of your sites that the pages or commands need, such as api.app.example.com
+                        under app.example.com. Never opened as a page. Repeat for more, up to 20.
   --browser             Give the agent a browser on your sites, at desktop and phone sizes. Needs --site.
   --secret <NAME>       A test credential the commands see as the environment variable NAME, read here from that
                         variable. --secret NAME=@<path> reads it from a file instead. A value on the command line is
@@ -1354,17 +1359,20 @@ fails. Missing flags are asked for in a terminal.
   --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
-                        in /work/out. The run is private to you.
+                        in /work/out. On a desk whose /v1/config shows runner, the workroom runs on Shipped's test
+                        machine, outside the attested enclave, with network to the public code hosts. The run is
+                        private to you.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
   --test-machine        Run the workroom on Shipped's test machine, outside the attested enclave, with network to
                         the public code hosts, such as github.com and registry.npmjs.org. Only where /v1/config shows
-                        runner. --site, --host, --browser and --secret ask for it too.
+                        runner, where every workroom runs there without it. --site, --host, --browser and --secret
+                        ask for it too.
   --site <host>         A site of yours the agent opens as pages and tests, such as app.example.com. It must serve
-                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own.
-                        Repeat for more, up to 5.
-  --host <host>         Another host the pages or commands need, such as an API or an RPC endpoint. Never opened as
-                        a page. Repeat for more, up to 20.
+                        https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own,
+                        when you ask for the quote and when the work starts. Repeat for more, up to 5.
+  --host <host>         A host under one of your sites that the pages or commands need, such as api.app.example.com
+                        under app.example.com. Never opened as a page. Repeat for more, up to 20.
   --browser             Give the agent a browser on your sites, at desktop and phone sizes. Needs --site.
   --secret <NAME>       A test credential the commands see as the environment variable NAME, read here from that
                         variable. --secret NAME=@<path> reads it from a file instead. A value on the command line is

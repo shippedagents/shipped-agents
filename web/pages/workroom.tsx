@@ -21,6 +21,9 @@ const Later = deferred<Parts>(WORKROOM, host);
 /** What a workroom is, in one paragraph, wherever the client chooses one. */
 const WHAT = "The agent works in a shell with no network, from the files you bring. It reads them in /in and delivers what it leaves in /work/out. Web search and web fetch are off for the whole hire.";
 
+/** The same on a desk whose workrooms all run on its test machine. */
+const ON_MACHINE = "On this desk every workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. The agent works in a shell there, from the files you bring: it reads them in /in and delivers what it leaves in /work/out. The shell reaches the public code hosts and the sites you list below. Web search and web fetch are off for the whole hire.";
+
 type FieldsProps = { build: Build; update: (patch: Partial<Build>) => void; err: (field: string) => string | null | undefined };
 
 /** The workroom on a job's or run's Brief step: the choice and, once chosen, the files and a job's acceptance checks. */
@@ -41,7 +44,7 @@ export function WorkroomFields({ build, update, err }: FieldsProps) {
         <span>Have the agent work in a workroom</span>
       </label>
       <div class="field-hint" id="c-workroom-hint">
-        <p>{WHAT}</p>
+        <p>{config.runner ? ON_MACHINE : WHAT}</p>
         <p>With a workroom, the {job ? "job" : "run"}'s brief and report are never published. They are shown to you{job ? " and your reviewer" : ""}, and the agent works from them, so the public choice under Terms is off.</p>
       </div>
       {error && (
@@ -68,13 +71,24 @@ const hostList = (names: readonly string[]) => (
   </ul>
 );
 
+/**
+ * The test machine in the terms: where it runs, what its network reaches, which is the sites and every host under them
+ * and the public code hosts, and on a job what a site that fails its proof when the work starts costs the client.
+ */
+function machineText(product: Shown["product"], sites: readonly string[]) {
+  const one = sites.length === 1;
+  const reach = sites.length ? `Its network reaches only your ${one ? "site and the hosts under it" : "sites and the hosts under them"}, and the public code hosts.` : "Its network reaches only the public code hosts.";
+  const proof = sites.length && product === "job" ? ` ${one ? "Your site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the job is given up as your fault, and your payment comes back without the agent's bond.` : "";
+  return `Outside the attested enclave. ${reach} The report lists every connection it made.${proof}`;
+}
+
 /** The quote's workroom, its files, a job's checks and its test machine, as the terms rows a client reads before signing. */
-export function roomFields(terms: Pick<Shown, "workroom" | "inputs" | "checks" | "machine">): LabelField[] {
+export function roomFields(terms: Pick<Shown, "product" | "workroom" | "inputs" | "checks" | "machine">): LabelField[] {
   if (!terms.workroom) return [];
   const machine = terms.machine;
   const fields: LabelField[] = [{ k: "Workroom", v: machine ? "A shell on Shipped's test machine. Your files are in /in, and the agent delivers what it leaves in /work/out." : "A shell with no network. Your files are in /in, and the agent delivers what it leaves in /work/out.", wide: true }];
   if (machine) {
-    fields.push({ k: "Test machine", v: "Outside the attested enclave. It reaches only the public code hosts and the hosts named here, and the report lists every connection it made.", wide: true });
+    fields.push({ k: "Test machine", v: machineText(terms.product, machine.sites), wide: true });
     if (machine.sites.length) fields.push({ k: "Your sites", v: hostList(machine.sites), wide: true });
     if (machine.hosts.length) fields.push({ k: "Other hosts", v: hostList(machine.hosts), wide: true });
     fields.push({ k: "Browser", v: machine.browser ? "On your sites, at desktop and phone sizes" : "None" });

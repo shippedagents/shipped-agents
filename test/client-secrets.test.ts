@@ -85,7 +85,7 @@ test("a runner job sends its test secrets after signing and before the accept", 
   const reviewer = await h.client();
   const { seen, fetch } = recorded();
   const client = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch, maxWait: 1 });
-  const request = { product: "job" as const, client: buyer.address, title: "Deploy and drive the flow", brief: "Deploy the contracts to a local anvil with my test key and report every transaction.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: reviewer.address, workroom: true as const, runner: { hosts: ["rpc.example.org"], secrets: ["DEPLOYER_KEY"] } };
+  const request = { product: "job" as const, client: buyer.address, title: "Deploy and drive the flow", brief: "Deploy the contracts to a local anvil with my test key and report every transaction.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: reviewer.address, workroom: true as const, runner: { secrets: ["DEPLOYER_KEY"] } };
   const stop = new Error("stopped once accepted");
   let quoteId = "";
   await assert.rejects(
@@ -130,8 +130,8 @@ test("secrets that miss a name, add one, or hold an empty or oversized value are
 
 test("a client refuses a quote whose test machine names other sites, hosts, browser or secrets than it asked for", async () => {
   const buyer = await h.client(10_000_000n);
-  const asked = { sites: ["app.example.com"], hosts: ["api.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] };
-  const changes: Record<string, unknown>[] = [{ sites: ["staging.example.com"] }, { hosts: ["api.example.com", "rpc.example.org"] }, { browser: false }, { secrets: ["OTHER_KEY"] }];
+  const asked = { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] };
+  const changes: Record<string, unknown>[] = [{ sites: ["staging.example.com"] }, { hosts: ["api.app.example.com", "cdn.app.example.com"] }, { browser: false }, { secrets: ["OTHER_KEY"] }];
   for (const change of changes) {
     const desk = h.fetcher();
     // A desk that quotes another machine than the request names.

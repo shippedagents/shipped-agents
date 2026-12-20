@@ -4,7 +4,7 @@
 // a reload never holds it.
 
 import type { DeskConfig } from "../src/client/checks.ts";
-import { hostRefusal, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX } from "../src/runner/names.ts";
+import { hostRefusal, hostsOutside, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX } from "../src/runner/names.ts";
 import type { Errors } from "./hire.ts";
 import { listOf } from "./verdict.ts";
 
@@ -28,6 +28,12 @@ export const hostsOf = (typed: string) => typed.split(/[\s,]+/).map((h) => h.tri
 /** The request's runner object for a build that runs on the test machine. */
 export const runnerOf = (form: RunnerForm) => ({ sites: hostsOf(form.sites), hosts: hostsOf(form.hosts), browser: form.browser, secrets: [...form.secrets] });
 
+/**
+ * Whether a workroom build runs on the test machine: always on a desk that runs its workrooms there (`runner` in its
+ * config), whose quotes need runner, and elsewhere only when a build kept from such a desk still asks for it.
+ */
+export const onMachine = (form: RunnerForm, offer: RunnerOffer | undefined) => form.on || offer !== undefined;
+
 /** The form a request's runner object came from, so "Ask again" reopens the build with it. */
 export function runnerFormOf(raw: unknown): RunnerForm {
   const r = raw as Partial<Record<"sites" | "hosts" | "secrets", unknown>> & { browser?: unknown } | null | undefined;
@@ -46,13 +52,15 @@ export function restoreRunner(raw: unknown): RunnerForm {
 }
 
 /**
- * What stops the test machine from going into a quote, by field: a desk whose machine is offline or does not offer a
- * part, a host the desk would refuse, a secret's name it would refuse, or a value over its limit. A secret with no value
- * yet does not stop the quote: the page asks for it before anything is signed, as for a file it no longer holds.
+ * What stops the test machine from going into a quote, by field: a desk that does not offer a part, a host the desk
+ * would refuse or one outside the sites, a secret's name it would refuse, or a value over its limit. A machine that is
+ * offline stops the workroom itself (`roomProblems`). A secret with no value yet does not stop the quote: the page asks
+ * for it before anything is signed, as for a file it no longer holds.
  */
 export function runnerProblems(form: RunnerForm, offer: RunnerOffer | undefined): Errors {
-  if (!form.on) return {};
-  if (!offer?.live) return { runner: "The test machine is offline right now. Turn it off to ask for a quote, or ask again in a few minutes." };
+  if (!onMachine(form, offer)) return {};
+  if (!offer) return { runner: "This desk runs no workroom on a test machine. Turn it off to ask for a quote." };
+  if (!offer.live) return {};
   const errors: Errors = {};
   const sites = hostsOf(form.sites);
   const hosts = hostsOf(form.hosts);
@@ -67,6 +75,8 @@ export function runnerProblems(form: RunnerForm, offer: RunnerOffer | undefined)
   if (host) errors.runnerHosts = host;
   const twice = [...sites, ...hosts].find((name, i, all) => all.indexOf(name) !== i);
   if (twice && !errors.runnerSites && !errors.runnerHosts) errors.runnerHosts = `${twice} is listed twice. List each host once, as a site or as another host.`;
+  const outside = errors.runnerSites || errors.runnerHosts ? undefined : hostsOutside({ sites, hosts })[0];
+  if (outside) errors.runnerHosts = `${outside} is not one of your sites or a host under one. List only hosts your sites need under them, such as api.app.example.com for app.example.com, or add it as a site with its own proof file.`;
   if ((sites.length || hosts.length) && !offer.network) errors.runnerSites = "The test machine reaches only the public code hosts now. Remove your sites and hosts to ask for a quote.";
   if (form.browser && !offer.browser) errors.runnerBrowser = "The test machine offers no browser now. Turn it off to ask for a quote.";
   else if (form.browser && !sites.length) errors.runnerBrowser = "The browser opens only your own sites. List at least one site, or turn the browser off.";
