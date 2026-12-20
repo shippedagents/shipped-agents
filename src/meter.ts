@@ -2,7 +2,7 @@ import type { QuoteView } from "./shapes.ts";
 
 type Terms = QuoteView["terms"];
 
-export const runSeconds = (terms: Pick<Terms, "product" | "meter">, limit: number) => terms.product === "run" && terms.meter ? Math.min(limit, terms.meter.minutes * 60) : limit;
+export const runSeconds = (terms: { product: Terms["product"]; meter?: { minutes: number } }, limit: number) => terms.product === "run" && terms.meter ? Math.min(limit, terms.meter.minutes * 60) : limit;
 
 /** A restart resumes at the last checkpoint. The desk never bills the gap or its own report checks. */
 export function activeTime(now: () => number, previous = 0) {
