@@ -63,7 +63,7 @@ export function screenSettings(env: NodeJS.ProcessEnv = process.env) {
     const nanos = BigInt(whole!) * 1_000_000_000n + BigInt(fraction.padEnd(9, "0"));
     if (nanos > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("SA_SCREEN_MODEL_CAP is too large to count exactly.");
     modelCapNanos = Number(nanos);
-    boundedUsage(model, 4_096);
+    boundedUsage(model, SCREEN_OUTPUT);
   }
   return {
     model,
@@ -455,7 +455,12 @@ create table if not exists screen_budget (id text primary key, at integer not nu
 create index if not exists screen_budget_at on screen_budget(at);
 `;
 
+const SCREEN_OUTPUT = 4_096;
 const SCREEN_WINDOW = 30 * 86_400;
+const MAX_WAITING = 128;
+const WAIT_MS = 10_000;
+// The client gives the whole request 30 seconds, including signature checks and opening the job.
+const SIGNED_REVIEW_MS = 25_000;
 
 const UNAVAILABLE = "The desk could not review this brief just now.";
 /** A desk with no model key reviews nothing, so asking again never helps: no Retry-After. */
@@ -516,25 +521,75 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
     return { ...(JSON.parse(row.verdict) as Verdict), by: "cache" };
   }
 
-  /** Counts `reviews` more for the client and the desk, all or none: a hire read in pieces is let in whole. */
+  const bound = settings.modelCapNanos === null ? null : boundedUsage(settings.model, SCREEN_OUTPUT);
+  const waiting = new Set<{ client: string; until: number; finish: (result: string | Verdict) => void }>();
+  let active = 0;
+  const busy = () => retry("screen_wait", "The desk is still reviewing earlier briefs.", "Try again in a few seconds.", 3);
+  const exhausted = () => retry("screen_budget", "The desk cannot review this brief within its review budget right now.", "Try again later.", 300);
+
+  // A queued piece holds a place under both rate limits. Only a review that starts goes on the record.
   function admitted(client: string, reviews = 1): Verdict | null {
     const at = now();
     db.prepare("delete from screen_calls where at < ?").run(at - 86_400);
     const count = (sql: string, ...args: (string | number)[]) => Number((db.prepare(sql).get(...args) as { n: number }).n);
-    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) + reviews > settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
+    if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) + waiting.size + reviews > settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
     const who = client.toLowerCase();
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) + reviews > settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) + reviews > settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
-    const add = db.prepare("insert into screen_calls (client, at) values (?, ?)");
-    for (let n = 0; n < reviews; n++) add.run(who, at);
+    const requested = reviews + [...waiting].filter((w) => w.client === who).length;
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) + requested > settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
+    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) + requested > settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
+    if (waiting.size && waiting.size + reviews > MAX_WAITING) return busy();
     return null;
   }
 
-  async function review(terms: Reviewed, ctx: ScreenContext, forecast = false): Promise<Verdict> {
+  const record = (client: string) => db.prepare("insert into screen_calls (client, at) values (?, ?)").run(client.toLowerCase(), now());
+
+  // A completed call can free the difference between its full reservation and its metered use.
+  // Reserve for the oldest waiter synchronously, before any new request can take the same room.
+  function reserve(client?: string): string | null {
+    const at = now();
+    const id = randomUUID();
+    const inserted = db.prepare("insert into screen_budget (id, at, cost_nanos) select ?, ?, ? where coalesce((select sum(cost_nanos) from screen_budget where at >= ?), 0) + ? <= ?").run(id, at, bound!.costNanos, at - SCREEN_WINDOW, bound!.costNanos, settings.modelCapNanos!);
+    if (!inserted.changes) return null;
+    if (client) record(client);
+    active++;
+    return id;
+  }
+
+  function wake() {
+    active--;
+    for (const waiter of waiting) {
+      if (Date.now() >= waiter.until) {
+        waiter.finish(busy());
+        continue;
+      }
+      const id = reserve(waiter.client);
+      if (!id && active) break;
+      waiter.finish(id ?? exhausted());
+    }
+  }
+
+  function wait(client: string): Promise<string | Verdict> {
+    return new Promise((resolve) => {
+      const waiter = {
+        client: client.toLowerCase(),
+        until: Date.now() + WAIT_MS,
+        finish(result: string | Verdict) {
+          waiting.delete(waiter);
+          clearTimeout(timer);
+          resolve(result);
+        },
+      };
+      const timer = setTimeout(() => waiter.finish(busy()), WAIT_MS);
+      waiting.add(waiter);
+    });
+  }
+
+  async function review(terms: Reviewed, ctx: ScreenContext, forecast = false, client?: string): Promise<Verdict> {
     if (!api) return NO_KEY;
+    const until = Date.now() + SIGNED_REVIEW_MS;
     const params: MessageCreateParamsNonStreaming = {
       model: settings.model,
-      max_tokens: 4_096,
+      max_tokens: SCREEN_OUTPUT,
       system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content: briefFor(terms, ctx, forecast) }],
       thinking: { type: "adaptive" },
@@ -542,17 +597,24 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
       ...(settings.modelCapNanos === null ? { betas: ["server-side-fallback-2026-07-01" as const], fallbacks: "default" as const } : STANDARD_REQUEST),
     };
     for (let attempt = 1; ; attempt++) {
-      const bound = settings.modelCapNanos === null ? null : boundedUsage(settings.model, params.max_tokens);
+      const first = attempt === 1 ? client : undefined;
       let reserved: string | null = null;
       if (bound) {
-        const at = now();
-        reserved = randomUUID();
-        const inserted = db.prepare("insert into screen_budget (id, at, cost_nanos) select ?, ?, ? where coalesce((select sum(cost_nanos) from screen_budget where at >= ?), 0) + ? <= ?").run(reserved, at, bound.costNanos, at - SCREEN_WINDOW, bound.costNanos, settings.modelCapNanos!);
-        if (!inserted.changes) return retry("screen_budget", "The desk cannot review this brief within its review budget right now.", "Try again later.", 300);
-      }
+        if (client && Date.now() >= until) return busy();
+        reserved = reserve(first);
+        if (!reserved) {
+          // Draft advice never queues. Neither a spent allowance nor an unknown charge can be freed by waiting.
+          if (!first || !active) return exhausted();
+          if (waiting.size >= MAX_WAITING) return busy();
+          const result = await wait(first);
+          if (typeof result !== "string") return result;
+          reserved = result;
+        }
+      } else if (first) record(first);
       let message: BetaMessage;
       try {
-        message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: bound ? 0 : 1 });
+        const timeout = bound && client ? Math.max(1, Math.min(settings.timeoutMs, until - Date.now())) : settings.timeoutMs;
+        message = await api.create(params, { signal: AbortSignal.timeout(timeout), timeout, maxRetries: bound ? 0 : 1 });
         // What a review costs is the desk's spend as much as a run's, so it is metered as a run's turns are.
         if (message.usage) {
           let used: TurnUsage;
@@ -576,6 +638,8 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
         return retry("screen_unavailable", UNAVAILABLE, "Try again in a minute.", 60);
+      } finally {
+        if (reserved) wake();
       }
       if (message.stop_reason === "refusal") return { decision: "decline", code: "refused", reason: "The desk does not take this brief.", deliverable: null, caps: null, by: "model", retryAfter: null };
       const text = message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
@@ -654,7 +718,7 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
     if (running) return running;
     const limited = counted ? null : admitted(terms.client);
     if (limited) return limited;
-    const work = review(terms, ctx, forecast).then((verdict) => {
+    const work = review(terms, ctx, forecast, terms.client).then((verdict) => {
       const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;
       if (kept.decision !== "retry") db.prepare("insert into screen_verdicts (key, verdict, at) values (?, ?, ?) on conflict (key) do update set verdict = excluded.verdict, at = excluded.at").run(key, JSON.stringify(kept), now());
       return kept;

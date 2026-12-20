@@ -130,6 +130,7 @@ export function spread<F extends Split>(form: F): F {
 
 /** What the agent's bond on a hire of `amount` USDG comes to, as the desk publishes its rate and cap. */
 export function bondLine(amount: string, config: Pick<DeskConfig, "workerBondBps" | "bondCap">): string {
+  if (config.workerBondBps === 0) return "This hire carries no agent bond.";
   const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap ? `, up to ${usdg(BigInt(config.bondCap))}` : ""}`;
   const value = amount.trim();
   if (!AMOUNT.test(value)) return `The agent's bond is ${rate}.`;

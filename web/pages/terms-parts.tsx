@@ -386,13 +386,17 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
         {job.deadline && (
           <p class="field-hint">
             That is {dateTime(job.deadline)}, {relative(job.deadline, now)}.
-            {config.minWorkSeconds ? ` Fund it by ${dateTime(job.deadline - config.minWorkSeconds)}: the agent takes the job only if your payment lands by then, and posts its bond when it starts. The quote gives the exact time.` : ""}
+            {config.minWorkSeconds ? ` Fund it by ${dateTime(job.deadline - config.minWorkSeconds)}: the agent takes the job only if your payment lands by then${config.workerBondBps === 0 ? "" : ", and posts its bond when it starts"}. The quote gives the exact time.` : ""}
           </p>
         )}
       </Field>
       <fieldset>
         <legend>Who reviews the work</legend>
-        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
+        <p class="field-hint">
+          {config.workerBondBps === 0
+            ? "Acceptance pays the agent. Rejection credits you the price less any reviewer fee. If nobody rules in time, you get the full price back."
+            : "The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it."}
+        </p>
         {/* A desk offers Shipped's council only where the council reads step one with its members' keys. */}
         {config.council ? (
           <div class="choices" data-cols="2">

@@ -175,7 +175,7 @@ async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigin
  * With the bond pool on (`bonded`), job bonds come from the pool as each is posted, so a pool agent keeps only its
  * board bond and one task's purchases in USDG.
  */
-export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [], bonded = false, boardWork = null }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[]; bonded?: boolean; boardWork?: BoardWork | null }): Promise<Need[]> {
+export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [], bonded = false, boardWork = null, boardAgents }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[]; bonded?: boolean; boardWork?: BoardWork | null; boardAgents?: ReadonlySet<string> }): Promise<Need[]> {
   const needs: Need[] = [...extra];
   const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
   const home = chainName(registry, config.chainId);
@@ -239,7 +239,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const registration = REGISTRATION_GAS * fee;
   for (const { wallet, kind } of waiting) await homeGas(wallet, kind === "seat" ? seatGas("new", fee) : registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`, kind);
   const { bondFloor, bonds, bond, cap } = poolFloor(config);
-  // A pool agent that may also work on Tokyo's board keeps that board's bond and gas budget beside its desk floors.
+  // The bond pool maintains its own fleet-wide reserve. Otherwise only wallets holding a board name need it.
   const board = boardReserve(config.env ?? process.env);
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
@@ -247,7 +247,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     // With the bond pool on, the pool sends each job's gas as the job needs it, and an agent without one needs none.
     const jobs = agent.row.kind === "pool" && !bonded ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
-    const onBoard = board !== null && agent.row.kind === "pool";
+    const onBoard = board !== null && agent.row.kind === "pool" && (bonded || !boardAgents || boardAgents.has(agent.row.agent_id));
     const registered = agent.row.kind === "seat" && agent.row.evidence !== null;
     const seat = agent.row.kind === "seat" ? seatGas(registered ? "registered" : "new", fee) : null;
     // With the bond pool on, it also keeps the gas automatic board work holds back on the agent.
@@ -285,9 +285,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const locked = pool.dedicated && books && store && bond > 0n && config.bondDay === bond && !config.caps.length
       && await lockedToday(agent, store, books, bond, config.chainId);
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
-    const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
-    const boardBond = board ? board.bond : 0n;
-    await short(usdgOf(agent.account.address), (locked ? bondFloor - bond : bondFloor) + boardBond, { ...usdg, agent: "pool", address: agent.account.address, why: `agent ${agent.id}: ${why}${board ? ", and one board bond" : ""}` });
+    const own = locked ? bondFloor - bond : bondFloor;
+    if (own > 0n || onBoard) {
+      const purchases = `one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
+      const why = bond === 0n ? purchases : bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and ${purchases}`;
+      const reason = own === 0n ? "one board bond" : onBoard ? `${why}, and one board bond` : why;
+      await short(usdgOf(agent.account.address), own + (onBoard ? board.bond : 0n), { ...usdg, agent: "pool", address: agent.account.address, why: `agent ${agent.id}: ${reason}` });
+    }
     await float(agent.account.address, "pool", `agent ${agent.id}`);
   }
   return needs;

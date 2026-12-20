@@ -718,7 +718,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (job.state === "partly_paid" || job.state === "refunded") return endedWaiting(task, agent, book, { escrow, priceIn, posted });
     const takeBy = takeByOf(terms);
     // A job whose terms name no bond is ready once it holds its price, if the payment landed in time.
-    const late = bond === 0n && bondPool !== null && now() > takeBy && task.funded_at === null && !(await fundedBy(task.job_id!, price, takeBy));
+    const late = bond === 0n && now() > takeBy && task.funded_at === null && !(await fundedBy(task.job_id!, price, takeBy));
     if (job.state === "in_progress" && bonded && !late) {
       if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
       // The agent has the gas to give the job up since it opened it, and gets the rest here, as it would with a bond.
