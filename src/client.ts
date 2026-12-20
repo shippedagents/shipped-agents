@@ -28,7 +28,7 @@ import { checkEvidence } from "./runner/evidence-check.ts";
 import { SECRET_BYTES_MAX } from "./runner/names.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, UNATTESTED, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine, partsNamed, refundTerms } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -1356,6 +1356,7 @@ export function createClient(options: ClientOptions = {}) {
     const named = DELIVERY_FORMATS.includes(doc.format) ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
     const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
     const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
+    if (doc.workroom?.runner) unread.push({ ...UNATTESTED });
     const listed = [];
     if (listsParts(doc.format)) {
       const signed = await signedParts(doc.termsHash, proof);

@@ -55,6 +55,13 @@ export interface Verdict {
 const hashOf = (text: string) => keccak256(stringToBytes(text));
 const same = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 
+/**
+ * What a runner hire's verification lists as not checked, always: the work on the test machine, which runs outside the
+ * enclave, so no attestation covers it and no check can confirm it. The attestation covers the record of that work as
+ * the agent received it.
+ */
+export const UNATTESTED = { name: "test_machine", detail: "The browser and shell work ran on Shipped's test machine, outside the attested enclave, so no attestation covers it. Its screenshots, recordings and command records are as that machine reported them." } as const;
+
 /** What the attestation covers: the deliverable and the whole transcript, delivery line included. */
 export const attestedData = (deliverableHash: Hash, transcriptHead: Hash) => hashOf(canonical({ deliverableHash, transcriptHead }));
 
@@ -191,6 +198,7 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       (r.evidenceNote !== mine.evidenceNote || canonical(r.dropped) !== canonical(mine.dropped) || r.withheld !== mine.withheld) && "what was left out",
     ].filter(Boolean);
     add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, network and evidence files are the ones the record gives.");
+    notChecked.push({ ...UNATTESTED });
   }
 
   // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,
