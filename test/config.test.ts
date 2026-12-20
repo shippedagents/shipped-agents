@@ -83,10 +83,9 @@ test("SA_LIMITS is a JSON object of the limits it replaces, and a misspelt field
   assert.throws(load({ SA_LIMITS: '{"ip": 5}' }), /^Error: SA_LIMITS\.ip is \{ burst, perMinute \}\.$/);
 });
 
-test("SA_IDLE_SEATS keeps at most 100 seat agents ready", () => {
-  assert.equal(load({ SA_IDLE_SEATS: "100" })().idleSeats, 100);
-  assert.equal(load({ SA_IDLE_SEATS: "0" })().idleSeats, 0);
-  assert.throws(load({ SA_IDLE_SEATS: "101" }), /^Error: SA_IDLE_SEATS is a whole number from 0 to 100\.$/);
+test("SA_IDLE_SEATS can prepare seats for more than one team", () => {
+  for (const seats of [0, 100, 101, 1000]) assert.equal(load({ SA_IDLE_SEATS: String(seats) })().idleSeats, seats);
+  for (const value of ["-1", "1.5", "1001", "many"]) assert.throws(load({ SA_IDLE_SEATS: value }), /^Error: SA_IDLE_SEATS is a whole number from 0 to 1000\.$/);
 });
 
 test("SA_MAX_SEATS caps all non-retired seats, including ones already hired", () => {

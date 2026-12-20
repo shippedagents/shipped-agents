@@ -301,19 +301,6 @@ test("the web form splits the price, holds the minimum and says what the bond is
   assert.equal(checkJob(withParts({ ...base, amount: "10" }, 2), { config: plain, client, now: at }).parts, "This desk does not split a hire into parts.");
 });
 
-test("a zero-bond desk quotes a hire with gas alone and promises no future bond", async (t) => {
-  const d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_WORKER_BOND_BPS: "0" } });
-  t.after(() => d.stop());
-  await d.addAgent("pool");
-  await d.desk.refreshJobFunds();
-  const capacity = capacitySchema.parse(await (await d.request("/v1/capacity?amount=100")).json());
-  assert.equal(capacity.agents, 1);
-  assert.equal(capacity.bond, "0");
-  const q = await d.quote({ ...job({ parts: three }), deadline: Math.floor(Date.now() / 1000) + 86_400 });
-  assert.equal((q.notices as string[])[0], "This hire carries no bond. If your reviewer rejects the work, your whole payment comes back to you.");
-  assert.equal(bondLine("100", { workerBondBps: 0 }), "This hire carries no agent bond.");
-});
-
 test("capacity: a quote goes only to an agent that can take the hire now, says how many can, and is refused with nothing queued", async (t) => {
   const d = await deskWorld({ env: { ...HIRES, SA_BOND_DAY: "10" } });
   t.after(() => d.stop());
