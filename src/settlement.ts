@@ -1,16 +1,17 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { concat, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, parseSignature, toHex, type Address, type Hash, type Hex, type LocalAccount, type PublicClient } from "viem";
+import { concat, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, parseSignature, toHex, zeroAddress, type Address, type Hash, type Hex, type LocalAccount, type PublicClient, type TransactionReceipt } from "viem";
 import { z } from "zod";
 import { LOG_SPAN } from "./chain.ts";
 import { spending } from "./gas.ts";
 import { DeskError } from "./errors.ts";
 import type { Logger } from "./log.ts";
+import { passHeads, type Heads } from "./payments.ts";
 
 /**
  * The till: every x402 payment lands in a wallet the desk holds, and stays there until the work it paid for is
- * delivered (a run) or started (a seat), when it moves to the revenue wallet, or fails, when it goes back to whoever
- * paid. Nothing here sends a plain transfer. The till signs an EIP-3009 authorization for each movement and the desk
+ * delivered (a run) or started (a seat), or fails and goes back to whoever paid. Releases go to revenue unless the
+ * signed run names its worker as recipient. The till signs an EIP-3009 authorization for each movement and the desk
  * submits it and pays the gas, so:
  *
  * - the till never needs gas;
@@ -67,9 +68,15 @@ export const exactPayload = z.object({
 });
 export type Authorization = z.infer<typeof exactPayload>["authorization"];
 
-/** `split`: all of it moved, part to revenue and the rest back to the payer. */
+/** `split`: all of it moved, part earned and the rest back to the payer. */
 export type PaymentState = "pending" | "held" | "released" | "refunded" | "split" | "void";
 export type MoveKind = "release" | "refund";
+
+export interface Specialist {
+  agentId: string;
+  wallet: Address;
+  fee: string;
+}
 
 export interface PaymentRow {
   id: string;
@@ -86,7 +93,18 @@ export interface PaymentRow {
   want: MoveKind | null;
   /** How much of it the decision moves. Null: everything still in the till. */
   want_amount: string | null;
-  /** What has moved so far, to revenue and back to the payer. */
+  /** A direct run payout, pinned before settlement. Its receipt survives a later partial refund. */
+  agent_wallet: string | null;
+  agent_tx: string | null;
+  specialist_id: string | null;
+  specialist_wallet: string | null;
+  specialist_fee: string | null;
+  specialist_tx: string | null;
+  specialist_paid: string;
+  /** A two-worker decision is fixed before the first signature. Both amounts are null until then. */
+  lead_due: string | null;
+  specialist_due: string | null;
+  /** What has moved so far, earned and back to the payer. */
   released: string;
   refunded: string;
   /** For one seat's part of a bundle's payment: the id of the authorization that paid the whole bundle. */
@@ -121,6 +139,9 @@ export interface PaymentView {
   refunded: string;
   settledTx: string | null;
   movedTx: string | null;
+  agentWallet?: string;
+  agentTx?: string | null;
+  specialist?: { agentId: string; wallet: string; fee: string; paid: string; tx: string | null };
 }
 
 /** The id of a payment: one per authorizer and nonce, which is what the token itself refuses to use twice. */
@@ -128,7 +149,11 @@ export const paymentIdOf = (auth: { from: Address; nonce: string }) => keccak256
 
 export const stateOf = (p: Pick<PaymentRow, "state" | "want">): PaymentView["state"] => (p.state === "held" && p.want ? (p.want === "release" ? "releasing" : "refunding") : p.state);
 
-export const paymentView = (p: PaymentRow): PaymentView => ({ id: p.id, amount: p.amount, payer: p.payer, state: stateOf(p), released: p.released, refunded: p.refunded, settledTx: p.settle_tx, movedTx: p.moved_tx });
+export const paymentView = (p: PaymentRow): PaymentView => ({
+  id: p.id, amount: p.amount, payer: p.payer, state: stateOf(p), released: p.released, refunded: p.refunded, settledTx: p.settle_tx, movedTx: p.moved_tx,
+  ...(p.agent_wallet ? { agentWallet: p.agent_wallet, agentTx: p.agent_tx } : {}),
+  ...(p.specialist_wallet ? { specialist: { agentId: p.specialist_id!, wallet: p.specialist_wallet, fee: p.specialist_fee!, paid: p.specialist_paid, tx: p.specialist_tx } } : {}),
+});
 
 /** The id of one seat's part of a bundle's payment: the authorization's id and the seat's place in the bundle. */
 export const bundlePartId = (bundle: string, n: number) => keccak256(concat([bundle as Hex, toHex(n, { size: 32 })]));
@@ -157,16 +182,50 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     create index if not exists till_moves_payment on till_moves(payment_id, state);
   `);
   const have = new Set((db.prepare("pragma table_info(till_payments)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["want_amount", "text"], ["released", "text not null default '0'"], ["refunded", "text not null default '0'"], ["bundle", "text"]] as const) {
+  for (const [name, type] of [
+    ["agent_wallet", "text"], ["agent_tx", "text"], ["want_amount", "text"], ["released", "text not null default '0'"], ["refunded", "text not null default '0'"], ["bundle", "text"],
+    ["specialist_id", "text"], ["specialist_wallet", "text"], ["specialist_fee", "text"], ["specialist_tx", "text"], ["specialist_paid", "text not null default '0'"],
+    ["lead_due", "text"], ["specialist_due", "text"],
+  ] as const) {
     if (!have.has(name)) db.exec(`alter table till_payments add column ${name} ${type}`);
   }
-  db.exec("create index if not exists till_payments_bundle on till_payments(bundle)");
+  // A retry or a rollback must never redirect a previously approved worker release.
+  tx(() => db.exec(`
+    create index if not exists till_payments_bundle on till_payments(bundle);
+    create trigger if not exists till_pin_worker before update of agent_wallet on till_payments
+      when new.agent_wallet is not old.agent_wallet
+      begin select raise(abort, 'The run payout wallet is fixed.'); end;
+    create unique index if not exists till_active_specialist on till_payments(specialist_id) where state in ('pending','held') and specialist_id is not null;
+    create trigger if not exists till_pin_specialist before update of specialist_id, specialist_wallet, specialist_fee, lead_due, specialist_due on till_payments
+      when new.specialist_id is not old.specialist_id or new.specialist_wallet is not old.specialist_wallet or new.specialist_fee is not old.specialist_fee
+        or (old.lead_due is not null and (new.lead_due is not old.lead_due or new.specialist_due is not old.specialist_due))
+      begin select raise(abort, 'The run specialist and agreed payouts are fixed.'); end;
+    drop trigger if exists till_check_worker;
+    create trigger till_check_worker before insert on till_moves
+      when new.kind = 'release' and exists (
+        select 1 from till_payments where id = new.payment_id and agent_wallet is not null
+          and (want is not 'release' or want_amount is not new.value or
+            case when agent_tx is null then agent_wallet is not new.to_address or (specialist_id is not null and lead_due is not new.value)
+            else specialist_wallet is not new.to_address or specialist_tx is not null or specialist_fee is not new.value or specialist_due is not new.value end)
+      )
+      begin select raise(abort, 'The run payout does not match the recorded decision.'); end;
+    create trigger if not exists till_pin_receipts before update of payer, agent_tx, specialist_tx, specialist_paid on till_payments
+      when old.specialist_id is not null and (
+        (old.payer is not null and old.payer is not new.payer)
+        or (old.agent_tx is not null and old.agent_tx is not new.agent_tx)
+        or (old.specialist_tx is not null and old.specialist_tx is not new.specialist_tx)
+        or (new.specialist_paid is not case when new.specialist_tx is null then '0' else old.specialist_fee end)
+      )
+      begin select raise(abort, 'A split payment cannot change its payer or receipts.'); end;
+  `));
   const now = () => Math.floor(Date.now() / 1000);
+  const anvil = chainId === 31337;
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
 
   const get = (id: string) => one<PaymentRow>("select * from till_payments where id = ?", id);
+  const specialistBusy = (agentId: string) => !!one("select 1 from till_payments where specialist_id = ? and state in ('pending','held')", agentId);
   /** A client's x402 authorization, as the till takes one: to the till, and valid no longer than a payment is waited for. */
   const checked = (payload: unknown) => {
     const parsed = exactPayload.parse(payload);
@@ -175,13 +234,13 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     if (BigInt(auth.validBefore) > BigInt(now() + PAY_WINDOW)) throw new DeskError(400, "bad_payment", `The payment authorization stays valid too long. Sign one that expires within ${PAY_TIMEOUT} seconds. Nothing was charged.`);
     return parsed;
   };
-  const insert = (id: string, taskId: string, quoteId: string, amount: string, parsed: z.infer<typeof exactPayload>, block: bigint, bundle: string | null) =>
+  const insert = (id: string, taskId: string, quoteId: string, amount: string, parsed: z.infer<typeof exactPayload>, block: bigint, bundle: string | null, agentWallet: Address | null = null, specialist?: Specialist) =>
     run(
-      "insert into till_payments (id, task_id, quote_id, payer, amount, authorization, block, settle_tx, state, want, want_amount, released, refunded, moved_tx, reason, bundle, created_at, updated_at) values (?, ?, ?, null, ?, ?, ?, null, 'pending', null, null, '0', '0', null, null, ?, ?, ?)",
-      id, taskId, quoteId, amount, JSON.stringify(parsed), Number(block), bundle, now(), now(),
+      "insert into till_payments (id, task_id, quote_id, payer, amount, authorization, block, settle_tx, state, want, want_amount, released, refunded, moved_tx, reason, bundle, agent_wallet, specialist_id, specialist_wallet, specialist_fee, created_at, updated_at) values (?, ?, ?, null, ?, ?, ?, null, 'pending', null, null, '0', '0', null, null, ?, ?, ?, ?, ?, ?, ?)",
+      id, taskId, quoteId, amount, JSON.stringify(parsed), Number(block), bundle, agentWallet, specialist?.agentId ?? null, specialist?.wallet ?? null, specialist?.fee ?? null, now(), now(),
     );
   const live = (id: string) => one<MoveRow>("select * from till_moves where payment_id = ? and state = 'signed'", id);
-  const setPayment = (id: string, from: PaymentState, patch: Partial<Pick<PaymentRow, "state" | "payer" | "settle_tx" | "want" | "want_amount" | "released" | "refunded" | "moved_tx" | "reason">>) => {
+  const setPayment = (id: string, from: PaymentState, patch: Partial<Pick<PaymentRow, "state" | "payer" | "settle_tx" | "want" | "want_amount" | "released" | "refunded" | "agent_tx" | "specialist_tx" | "specialist_paid" | "moved_tx" | "reason">>) => {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
     return Number(run(`update till_payments set ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? where id = ? and state = ?`, ...keys.map((k) => patch[k] ?? null), now(), id, from).changes) === 1;
   };
@@ -219,10 +278,25 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     // No log shows a transaction that used it: the authorization was cancelled, or the node is behind. Decide only once
     // any settlement would have shown.
     if (!entry) return lapsed(SETTLE_GRACE) ? unpaid : null;
-    const { logs } = await reads.getTransactionReceipt({ hash: entry.transactionHash });
-    const [transfer] = parseEventLogs({ abi: [transferEvent], logs: logs.filter((l) => l.logIndex === entry.logIndex + 1 && isAddressEqual(l.address, asset)) });
+    const receipt = await reads.getTransactionReceipt({ hash: entry.transactionHash });
+    if (receipt.status !== "success" || receipt.transactionHash !== entry.transactionHash || receipt.blockNumber !== entry.blockNumber || receipt.blockHash !== entry.blockHash || receipt.blockNumber > head.number) return null;
+    const [transfer] = parseEventLogs({ abi: [transferEvent], logs: receipt.logs.filter((l) => l.logIndex === entry.logIndex + 1 && isAddressEqual(l.address, asset)) });
     const paid = transfer && isAddressEqual(transfer.args.from, auth.from) && isAddressEqual(transfer.args.to, till.address) && transfer.args.value === BigInt(auth.value);
     return paid ? { tx: entry.transactionHash } : unpaid;
+  }
+
+  /** A facilitator's notification can precede finality or name a transaction that a reorg replaced. */
+  async function funded(payment: PaymentRow, heads: Heads) {
+    const { safe } = await heads(reads, chainId);
+    if (safe.number < BigInt(payment.block)) return false;
+    const { authorization } = JSON.parse(payment.authorization) as { authorization: Authorization };
+    const found = await arrival(authorization, payment.block, safe);
+    if (!found) return false;
+    if ("reason" in found || authorization.from !== payment.payer || authorization.value !== payment.amount || paymentIdOf(authorization) !== payment.id) {
+      throw new Error("The confirmed settlement does not fund this run.");
+    }
+    if (found.tx !== payment.settle_tx) setPayment(payment.id, "held", { settle_tx: found.tx });
+    return true;
   }
 
   // Movements go one at a time: each waits for the chain before the next is decided.
@@ -233,21 +307,41 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     return next;
   };
 
+  function recipientOf(payment: PaymentRow) {
+    if (payment.want === "refund") return payment.payer;
+    if (payment.agent_tx) return payment.specialist_wallet;
+    return payment.agent_wallet ?? (revenue && getAddress(revenue));
+  }
+
+  // Commit the next leg with the receipt of the preceding one. A restarted desk needs only the till to finish.
+  function splitStep(payment: PaymentRow): Pick<PaymentRow, "want" | "want_amount"> {
+    if (!payment.agent_tx) return { want: "release", want_amount: payment.lead_due };
+    if (payment.specialist_due === payment.specialist_fee && !payment.specialist_tx) return { want: "release", want_amount: payment.specialist_fee };
+    const left = remaining(payment);
+    return left > 0n ? { want: "refund", want_amount: left.toString() } : { want: null, want_amount: null };
+  }
+
   function finish(move: MoveRow, hash: Hash | null) {
     tx(() => {
       if (Number(run("update till_moves set state = 'done', tx = coalesce(?, tx) where nonce = ? and state = 'signed'", hash, move.nonce).changes) !== 1) return;
       const payment = get(move.payment_id)!;
+      const direct = !!payment.agent_wallet && move.kind === "release";
+      const specialist = direct && !!payment.agent_tx;
+      if (direct && (!hash || move.to_address !== recipientOf(payment) || move.value !== payment.want_amount || payment.specialist_tx)) throw new Error("The agent payout does not match the recorded decision.");
       const released = BigInt(payment.released) + (move.kind === "release" ? BigInt(move.value) : 0n);
       const refunded = BigInt(payment.refunded) + (move.kind === "refund" ? BigInt(move.value) : 0n);
       const left = BigInt(payment.amount) - released - refunded;
       const state: PaymentState = left > 0n ? "held" : refunded === 0n ? "released" : released === 0n ? "refunded" : "split";
-      setPayment(move.payment_id, "held", { state, released: released.toString(), refunded: refunded.toString(), want: null, want_amount: null, moved_tx: hash ?? move.tx });
+      const receipt = specialist ? { specialist_tx: hash, specialist_paid: move.value } : direct ? { agent_tx: hash } : {};
+      const totals = { released: released.toString(), refunded: refunded.toString() };
+      const next = payment.lead_due ? splitStep({ ...payment, ...totals, ...receipt }) : { want: null, want_amount: null };
+      if (!setPayment(move.payment_id, "held", { state, ...totals, ...next, moved_tx: hash ?? move.tx, ...receipt })) throw new Error("The payment is no longer held.");
     });
     log.info(`till: ${move.kind === "release" ? "released" : "refunded"} payment`, { payment: move.payment_id, to: move.to_address, value: move.value, tx: hash ?? move.tx });
   }
 
   async function begin(payment: PaymentRow): Promise<MoveRow> {
-    const to = payment.want === "release" ? revenue : payment.payer;
+    const to = recipientOf(payment);
     if (!to) throw new Error(payment.want === "release" ? "No revenue wallet is configured." : "The payment has no payer to refund.");
     const [block, at] = await Promise.all([reads.getBlockNumber(), chainTime()]);
     const nonce = toHex(randomBytes(32));
@@ -260,7 +354,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       if (live(payment.id)) throw new Error(`Payment ${payment.id} already has a movement in flight.`);
       // The decision may have changed while this was being signed; a stale signature is dropped, never sent.
       const current = get(payment.id);
-      if (current?.want !== move.kind || current.want_amount !== payment.want_amount || current.released !== payment.released || current.refunded !== payment.refunded) {
+      if (current?.want !== move.kind || recipientOf(current) !== move.to_address || current.want_amount !== payment.want_amount || current.released !== payment.released || current.refunded !== payment.refunded) {
         throw new Error(`Payment ${payment.id} changed its movement while it was being signed.`);
       }
       run(
@@ -271,44 +365,73 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     return move;
   }
 
-  /** True, and the movement recorded as done, once the chain shows the authorization used. */
-  async function landed(move: MoveRow, blockNumber?: bigint): Promise<boolean> {
+  /** The payer can inspect the exact transfer to the worker even after a refund replaces moved_tx. */
+  function workerReceipt(move: MoveRow, hash: Hash, receipt: TransactionReceipt) {
+    const logs = receipt.logs.filter((log) => isAddressEqual(log.address, asset));
+    const used = parseEventLogs({ abi: [authorizationUsed], logs }).find((l) => l.args.nonce === move.nonce && isAddressEqual(l.args.authorizer, till.address));
+    const transfer = used && parseEventLogs({ abi: [transferEvent], logs }).find((l) => l.logIndex === used.logIndex + 1);
+    if (receipt.status !== "success" || receipt.transactionHash !== hash || !transfer || !isAddressEqual(transfer.args.from, till.address) || !isAddressEqual(transfer.args.to, move.to_address as Address) || transfer.args.value !== BigInt(move.value)) {
+      throw new Error("The receipt does not show the authorized agent payout.");
+    }
+    finish(move, receipt.transactionHash);
+  }
+
+  /** A use visible only at the tip stops rebroadcasts but leaves the same signed movement open for the next pass. */
+  async function landed(move: MoveRow, heads: Heads, blockNumber?: bigint): Promise<boolean> {
     if (!(await used(till.address, move.nonce, blockNumber))) return false;
-    finish(move, move.tx ? (move.tx as Hash) : await txOf(till.address, move.nonce, move.block, blockNumber));
+    const payment = get(move.payment_id);
+    if (payment?.agent_wallet && (!anvil || move.kind === "release" || payment.specialist_id)) {
+      if (!anvil && blockNumber === undefined) {
+        blockNumber = (await heads(reads, chainId)).safe.number;
+        if (blockNumber < BigInt(move.block) || !(await used(till.address, move.nonce, blockNumber))) return true;
+      }
+      const to = blockNumber ?? (await reads.getBlock({ blockTag: "latest" })).number;
+      const entry = await usedLog(till.address, move.nonce as Hex, BigInt(move.block), to);
+      if (!entry) throw new Error("The agent payout is waiting for its transaction log.");
+      const receipt = await reads.getTransactionReceipt({ hash: entry.transactionHash });
+      if (receipt.blockNumber > to || receipt.blockNumber !== entry.blockNumber || receipt.blockHash !== entry.blockHash) throw new Error("The payout receipt does not match the confirmed block.");
+      workerReceipt(move, entry.transactionHash, receipt);
+    } else finish(move, move.tx ? (move.tx as Hash) : await txOf(till.address, move.nonce, move.block, blockNumber));
     return true;
   }
 
-  async function push(move: MoveRow) {
-    if (await landed(move)) return;
+  async function push(move: MoveRow, heads: Heads, retry: boolean) {
+    if (await landed(move, heads)) return;
     if (move.tx) {
       // Sent before: give that transaction time to land before sending the authorization again.
       await reads.waitForTransactionReceipt({ hash: move.tx as Hash, timeout: receiptTimeout }).catch(() => null);
-      if (await landed(move)) return;
+      if (await landed(move, heads)) return;
     }
     const head = await reads.getBlock({ blockTag: "latest" });
     if (head.timestamp >= BigInt(move.valid_before)) {
-      // Unused and past its validBefore: the token will never accept it, so a fresh one is safe to sign. Both are read at
-      // one block, so a node that is behind cannot call a used one unused.
-      if (await landed(move, head.number)) return;
+      // Replacing a nonce on the latest block alone could pay twice if a reorg restores its use before expiry.
+      const safe = anvil ? head : (await heads(reads, chainId)).safe;
+      if (safe.timestamp < BigInt(move.valid_before) || await landed(move, heads, safe.number)) return;
       run("update till_moves set state = 'dead', error = 'expired unused' where nonce = ? and state = 'signed'", move.nonce);
       return;
     }
+    const payment = get(move.payment_id);
+    // A movement saved by an earlier release may have been signed before funding was confirmed.
+    if (retry && !anvil && payment?.agent_wallet && !(await funded(payment, heads))) return;
     const { r, s, v, yParity } = parseSignature(move.signature as Hex);
     let hash: Hash;
-    const payment = get(move.payment_id);
     try {
       hash = await spending({ purpose: "till", taskId: payment?.task_id ?? null }, () => submit({ address: asset, abi: tokenAbi, functionName: "transferWithAuthorization", args: [till.address, move.to_address, BigInt(move.value), 0n, BigInt(move.valid_before), move.nonce, Number(v ?? BigInt(yParity + 27)), r, s] }));
     } catch (error) {
       // An earlier send of this same authorization may have landed while this one was being prepared.
-      if (await landed(move)) return;
-      run("update till_moves set error = ? where nonce = ?", (error as Error).message.slice(0, 300), move.nonce);
+      if (await landed(move, heads)) return;
+      run("update till_moves set error = ? where nonce = ? and state = 'signed'", (error as Error).message.slice(0, 300), move.nonce);
       throw error;
     }
-    run("update till_moves set tx = ?, error = null where nonce = ?", hash, move.nonce);
+    run("update till_moves set tx = ?, error = null where nonce = ? and state = 'signed'", hash, move.nonce);
     const receipt = await reads.waitForTransactionReceipt({ hash, timeout: receiptTimeout });
-    if (receipt.status === "success") return finish({ ...move, tx: hash }, hash);
-    if (await landed({ ...move, tx: null })) return;
-    run("update till_moves set error = 'reverted' where nonce = ?", move.nonce);
+    if (receipt.status === "success") {
+      if (!anvil && payment?.agent_wallet) return;
+      if ((move.kind === "release" && payment?.agent_wallet) || payment?.specialist_id) return workerReceipt(move, hash, receipt);
+      return finish({ ...move, tx: hash }, hash);
+    }
+    if (await landed({ ...move, tx: null }, heads)) return;
+    run("update till_moves set error = 'reverted' where nonce = ? and state = 'signed'", move.nonce);
     throw new Error(`The till movement for payment ${move.payment_id} reverted in ${hash}.`);
   }
 
@@ -316,15 +439,25 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   const pushing = new Map<string, Promise<PaymentRow | null>>();
 
   /** Moves a payment the desk decided on until the chain says it moved. Safe to call any number of times. */
-  const drive = (id: string): Promise<PaymentRow | null> => {
+  const drive = (id: string, heads: Heads): Promise<PaymentRow | null> => {
     const running = pushing.get(id);
     if (running) return running;
     const next = serial(async () => {
       for (let round = 0; round < 3; round++) {
         const payment = get(id);
         if (!payment || payment.state !== "held" || !payment.want) return payment ?? null;
-        const move = live(id) ?? (await begin(payment));
-        await push(move);
+        if (payment.lead_due) {
+          const next = splitStep(payment);
+          if (next.want !== payment.want || next.want_amount !== payment.want_amount) throw new Error("The movement does not match the approved split.");
+        }
+        const signed = live(id);
+        if (!anvil && payment.agent_wallet && !signed && !(await funded(payment, heads))) break;
+        const move = signed ?? (await begin(payment));
+        if (payment.agent_wallet && (move.kind !== payment.want || move.value !== (payment.want_amount ?? remaining(payment).toString()) || move.to_address !== recipientOf(payment))) {
+          throw new Error("The signed movement does not match the run payment.");
+        }
+        await push(move, heads, !!signed);
+        if (live(id)?.nonce === move.nonce) break;
       }
       return get(id) ?? null;
     }).finally(() => pushing.delete(id));
@@ -333,14 +466,20 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   };
 
   /**
-   * Records what should happen to a task's payment: release to revenue or refund to the payer, all of what is left in
+   * Records what should happen to a task's payment: release to its recipient or refund to the payer, all of what is left in
    * the till or `amount` of it. A decision stands once made: a refund asked for while a release is under way, or the
    * other way round, is refused.
    */
-  function decide(taskId: string, kind: MoveKind, reason: string, amount?: bigint): PaymentRow | null {
+  function decide(taskId: string, kind: MoveKind, reason: string, amount?: bigint, agentWallet?: Address): PaymentRow | null {
     return tx(() => {
       const payment = all<PaymentRow>("select * from till_payments where task_id = ? and state in ('pending', 'held') order by created_at", taskId).at(-1);
       if (!payment) return null;
+      if (payment.specialist_id && (kind === "release" || payment.lead_due || (amount !== undefined && amount !== BigInt(payment.amount)))) {
+        throw new Error("The two-worker payment requires its approved split or a full refund before release.");
+      }
+      if (kind === "release" && (payment.agent_wallet !== (agentWallet ?? null) || (agentWallet && (payment.agent_tx || amount === undefined)))) {
+        throw new Error("A direct release must match the run's approved wallet and charge.");
+      }
       const part = amount === undefined ? null : amount.toString();
       if (amount !== undefined && (amount <= 0n || amount > remaining(payment))) throw new Error(`Payment ${payment.id} has ${remaining(payment)} left in the till, not ${amount}.`);
       if (payment.want === kind && payment.want_amount === part) return payment;
@@ -353,8 +492,9 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   return {
     address: till.address,
     get,
+    specialistBusy,
     forTask: (taskId: string) => all<PaymentRow>("select * from till_payments where task_id = ? order by created_at", taskId),
-    moves: (paymentId: string) => all<MoveRow>("select * from till_moves where payment_id = ? order by created_at", paymentId),
+    moves: (paymentId: string) => all<MoveRow>("select * from till_moves where payment_id = ? order by created_at, rowid", paymentId),
     list: (state?: PaymentState, limit = 100) => (state ? all<PaymentRow>("select * from till_payments where state = ? order by created_at desc limit ?", state, limit) : all<PaymentRow>("select * from till_payments order by created_at desc limit ?", limit)),
     /** Payments by state; for money still in the till, what is left of it. */
     totals: () => all<{ state: PaymentView["state"]; n: number; amount: string }>(
@@ -363,10 +503,22 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     balance: () => reads.readContract({ address: asset, abi: tokenAbi, functionName: "balanceOf", args: [till.address] }),
 
     /** Records a verified payment before it settles. Runs inside the request's transaction, so it never half-exists. */
-    hold({ taskId, quoteId, payload, block }: { taskId: string; quoteId: string; payload: unknown; block: bigint }): PaymentRow {
+    hold({ taskId, quoteId, payload, block, agentWallet, specialist }: { taskId: string; quoteId: string; payload: unknown; block: bigint; agentWallet?: Address; specialist?: Specialist }): PaymentRow {
       const parsed = checked(payload);
       const id = paymentIdOf(parsed.authorization);
-      insert(id, taskId, quoteId, parsed.authorization.value, parsed, block, null);
+      const recipient = agentWallet === undefined ? null : getAddress(agentWallet);
+      if (recipient === zeroAddress || recipient === till.address) throw new DeskError(409, "bad_payment", "The agent cannot receive this payment. Nothing was charged.");
+      if (specialist) {
+        const { agentId, fee } = specialist;
+        const wallet = getAddress(specialist.wallet);
+        if (!recipient || wallet === recipient || wallet === zeroAddress || wallet === till.address || typeof agentId !== "string" || !/^[1-9]\d{0,19}$/.test(agentId) ||
+            typeof fee !== "string" || !/^[1-9]\d{0,77}$/.test(fee) || BigInt(fee) >= BigInt(parsed.authorization.value)) {
+          throw new DeskError(409, "bad_payment", "The specialist or fee is invalid. Nothing was charged.");
+        }
+        if (specialistBusy(agentId)) throw new DeskError(409, "agent_unavailable", "The specialist is already working on another task. Nothing was charged.");
+        specialist = { agentId, wallet, fee };
+      }
+      insert(id, taskId, quoteId, parsed.authorization.value, parsed, block, null, recipient, specialist);
       return get(id)!;
     },
 
@@ -397,7 +549,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       const signer = (JSON.parse(payment.authorization) as { authorization: Authorization }).authorization.from;
       const who = payer && /^0x[0-9a-fA-F]{40}$/.test(payer) ? getAddress(payer) : signer;
       if (who !== signer) log.warn("till: settlement payer differs from the authorization's signer", { payment: id, payer: who, signer });
-      return setPayment(id, "pending", { state: "held", payer: who, settle_tx: hash });
+      return setPayment(id, "pending", { state: "held", payer: payment.agent_wallet ? signer : who, settle_tx: hash });
     },
 
     /** The transaction that paid the till with a pending payment, or null when the chain shows none now. */
@@ -411,25 +563,41 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
 
     decide,
 
-    drive,
+    drive: (id: string) => drive(id, passHeads()),
 
     /** Decided movements that have not reached the chain since `before` (unix seconds), with the last send error. */
     stuck: (before: number) => all<PaymentRow>("select * from till_payments where state = 'held' and want is not null and updated_at < ? order by updated_at", before).map((payment) => ({ payment, error: live(payment.id)?.error ?? null })),
 
     /**
-     * Decides the next step for a task's payment: toward `release` in total to revenue and, when `final`, the rest back
+     * Decides the next step for a task's payment: toward `release` in total to its recipient and, when `final`, the rest back
      * to the payer. That is a seat's fee as its month is used, or what is left of it when the month is cut short.
      * `push` moves it; while a step is under way nothing more is decided, so the release and the refund of the rest go
-     * one after the other, a pass apart. Safe to call on every pass.
+     * one after the other, a pass apart. With a specialist, the whole plan is recorded at once. Pass the signed
+     * specialist only when used, and include the fee in the total release in that case.
      */
-    toward(taskId: string, release: bigint, final: boolean, reason: string): PaymentRow | null {
+    toward(taskId: string, release: bigint, final: boolean, reason: string, agentWallet?: Address, specialist?: Specialist): PaymentRow | null {
       const payment = all<PaymentRow>("select * from till_payments where task_id = ? and state = 'held' order by created_at", taskId).at(-1);
       if (!payment || payment.want) return payment ?? null;
+      if (specialist && (specialist.agentId !== payment.specialist_id || getAddress(specialist.wallet) !== payment.specialist_wallet || specialist.fee !== payment.specialist_fee)) {
+        throw new Error("The specialist does not match the signed payment.");
+      }
+      if (payment.specialist_id && (release !== 0n || specialist)) {
+        const fee = BigInt(payment.specialist_fee!);
+        const lead = release - (specialist ? fee : 0n);
+        if (!final || agentWallet !== payment.agent_wallet || lead <= 0n || lead + fee > BigInt(payment.amount) || payment.lead_due) {
+          throw new Error("The two-worker release does not match its wallet or prepaid limits.");
+        }
+        // The first decision wins even if a separate process has just started a release or refund.
+        run(`update till_payments set lead_due = ?, specialist_due = ?, want = 'release', want_amount = ?, reason = ?, updated_at = ?
+          where id = ? and state = 'held' and want is null and lead_due is null`,
+          lead.toString(), specialist ? payment.specialist_fee : "0", lead.toString(), reason, now(), payment.id);
+        return get(payment.id)!;
+      }
       const left = remaining(payment);
       const owed = release - BigInt(payment.released);
       const kind: MoveKind | null = owed > 0n ? "release" : final && left > 0n ? "refund" : null;
       if (!kind) return payment;
-      return decide(taskId, kind, reason, kind === "release" && owed < left ? owed : left);
+      return decide(taskId, kind, reason, kind === "release" && owed < left ? owed : left, agentWallet);
     },
 
     /**
@@ -437,8 +605,9 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
      * fails for this pass. A movement can wait minutes for its receipt, so nothing else waits on this.
      */
     async push() {
+      const heads = passHeads();
       for (const payment of all<PaymentRow>("select * from till_payments where state = 'held' and want is not null order by created_at")) {
-        await drive(payment.id).catch((error: Error) => log.warn("till: movement not done yet", { payment: payment.id, error }));
+        await drive(payment.id, heads).catch((error: Error) => log.warn("till: movement not done yet", { payment: payment.id, error }));
       }
     },
 

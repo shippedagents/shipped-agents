@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
+import { formatUnits, getAddress, isAddress, zeroAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { zeniJob } from "./board/contract.ts";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, chainRegistry, specOf, USDC_BASE } from "./chains.ts";
 import { NATIVE, type AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
+import { MAX_READINGS, shortestRun } from "./checkclock.ts";
 import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
 import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
@@ -38,6 +39,8 @@ export interface Config {
   revenueWallet: Address | null;
   treasury: Address | null;
   prices: { jobMin: bigint; jobMax: bigint; run: bigint; seat: bigint };
+  runPilot?: Address | null;
+  runMeter?: { pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; apiMax?: string; payout?: "agent" };
   workerBondBps: number;
   /**
    * The most an agent locks in bonds over a day, in USDG units, or null for the USDG day cap or one bond on the largest
@@ -254,8 +257,10 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-/** The most agents of one kind a desk keeps ready: as many seats as one bundle takes. */
+/** Idle seats and board fleets stay bounded by one bundle. */
 export const MAX_AGENTS = BUNDLE_MAX;
+/** Jobs and commissioned runs share a separate pool, apart from the dedicated board agent. */
+export const MAX_POOL_AGENTS = 200;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -284,6 +289,30 @@ function bondBps(env: NodeJS.ProcessEnv): number {
   const bps = int(env, "SA_WORKER_BOND_BPS", 1000);
   if (bps > MAX_WORKER_BOND_BPS) throw new Error(`SA_WORKER_BOND_BPS is at most ${MAX_WORKER_BOND_BPS}, a fifth of the price.`);
   return bps;
+}
+
+function runMeter(env: NodeJS.ProcessEnv, chainId: number, caps: AssetRule[]): Config["runMeter"] {
+  if (env.SA_RUN_PAYOUT && !["agent", "desk"].includes(env.SA_RUN_PAYOUT)) throw new Error("SA_RUN_PAYOUT is desk or agent.");
+  if (env.SA_RUN_PILOT && (!env.SA_PRICE_RUN_MINUTE || address(env, "SA_RUN_PILOT") === zeroAddress)) {
+    throw new Error("SA_RUN_PILOT needs a nonzero client wallet and SA_PRICE_RUN_MINUTE.");
+  }
+  if (!env.SA_PRICE_RUN_MINUTE) {
+    if (env.SA_RUN_PAYOUT === "agent") throw new Error("SA_RUN_PAYOUT=agent needs SA_PRICE_RUN_MINUTE.");
+    return;
+  }
+  const rate = usdgToUnits(env.SA_PRICE_RUN_MINUTE, "SA_PRICE_RUN_MINUTE");
+  if (rate <= 0n) throw new Error("SA_PRICE_RUN_MINUTE must be positive. Leave it unset for fixed-price runs only.");
+  const seconds = shortestRun({ readings: env.SA_REPORT_READING === "1" ? MAX_READINGS : 0, rewrite: true, edit: env.SA_REPORT_EDIT === "1" });
+  const minMinutes = Math.ceil(seconds / 60);
+  const maxMinutes = Math.floor(int(env, "SA_TASK_MAX_SECONDS", 7_200, 300, 86_400) / 60);
+  if (maxMinutes < minMinutes) throw new Error(`Metered runs need at least ${minMinutes} minutes including report checks. Raise SA_TASK_MAX_SECONDS.`);
+  const usd = caps.find((c) => c.chainId === chainId && c.asset === USDG && c.decimals === 6);
+  return {
+    perMinute: rate.toString(), minMinutes, maxMinutes, tasks: true,
+    ...(env.SA_RUN_PILOT ? { pilot: true as const } : {}),
+    ...(usd ? { apiMax: (usd.perJob < rate ? usd.perJob : rate).toString() } : {}),
+    ...(env.SA_RUN_PAYOUT === "agent" ? { payout: "agent" as const, specialists: true as const } : {}),
+  };
 }
 
 /**
@@ -650,6 +679,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const topupMax = usdg(env, "SA_TOPUP_MAX", "500");
   if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
   const priced = prices(env, dev);
+  const chainId = int(env, "SA_CHAIN_ID", CHAIN_ID, 1);
   const bondShare = bondBps(env);
   const capped = bondCap(env);
   const sealed = sealedOf(env, dev);
@@ -661,13 +691,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host,
     port: int(env, "SA_PORT", 8080, 1, 65_535),
     publicUrl,
-    chainId: int(env, "SA_CHAIN_ID", CHAIN_ID, 1),
+    chainId,
     rpc: env.SA_RPC_URL || undefined,
     engagementRegistry: address(env, "SA_ENGAGEMENT_REGISTRY"),
     registryFromBlock: BigInt(fromBlock),
     revenueWallet: address(env, "SA_REVENUE_WALLET"),
     treasury: address(env, "SA_TREASURY"),
     prices: priced,
+    runMeter: runMeter(env, chainId, caps),
+    runPilot: address(env, "SA_RUN_PILOT"),
     workerBondBps: bondShare,
     bondDay: bondDay(env, priced, bondShare, capped),
     hire: hire(env, priced),
@@ -685,7 +717,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requestAccessUrl,
     // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_AGENTS),
-    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_AGENTS),
+    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     clientKeys: clientKeys === "1",
@@ -867,6 +899,7 @@ export function publicView(config: Config) {
     revenueWallet: config.revenueWallet,
     treasury: config.treasury,
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
+    ...(config.runMeter ? { runMeter: config.runMeter } : {}),
     workerBondBps: config.workerBondBps,
     ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
     ...(config.firstBond ? { firstBond: config.firstBond } : {}),

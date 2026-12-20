@@ -1128,28 +1128,51 @@ it("seat schedules: none at first, one added with its next run and deleted, and 
   await page.getByText("No schedules yet.").waitFor({ timeout: 20_000 });
   await page.getByText("Limits on this desk: 5 schedules per seat, 12 runs a day.").waitFor();
 
+  const review = page.getByRole("button", { name: "Review schedule" });
   const add = page.getByRole("button", { name: "Sign and add" });
+  const signs = () => client.calls.filter((c) => c === "personal_sign").length;
+  const before = signs();
   const instruction = page.getByLabel("Instruction");
   const times = page.getByLabel("Times");
   await instruction.fill("Check the sellers.");
   await page.getByText("Write at least 20 characters.").waitFor();
-  assert.equal(await add.isDisabled(), true);
+  assert.equal(await review.isDisabled(), true);
   await instruction.fill("Check for new x402 sellers on Base and add them to the sellers note.");
   for (const [value, refusal] of [["9am", "9am is not a time such as 09:00."], ["06:00, 10:00, 14:00, 18:00, 22:00", "At most four times."]] as const) {
     await times.fill(value);
     await page.getByText(refusal).waitFor();
-    assert.equal(await add.isDisabled(), true);
+    assert.equal(await review.isDisabled(), true);
   }
   await page.locator("#schedule-zone").selectOption("Asia/Tokyo");
   await times.fill("09:00, 09:30");
-  await add.click();
+  assert.equal(await review.isDisabled(), true);
   await page.getByText("Times in a schedule are at least an hour apart.").waitFor({ timeout: 20_000 });
   assert.deepEqual(stored(), []);
 
   await times.fill("09:00");
-  await add.click();
+  await review.click();
+  const panel = page.getByRole("region", { name: `Review recurring work for seat ${seatId}` });
+  await panel.getByText(/Mon, Tue, Wed, Thu, Fri at 09:00 \(Asia\/Tokyo\) · 5 runs per week/).waitFor();
+  await panel.getByText(/09:00 · .*00:00 UTC/).first().waitFor();
+  await panel.getByText("Monthly limits").waitFor();
+  await panel.getByRole("button", { name: "Edit schedule" }).click();
+  assert.equal(await times.inputValue(), "09:00");
+  const longer = "Read the free API and summarise the latest offers. ".repeat(4) + "Leave out anything paid.";
+  await instruction.fill(longer);
+  await review.click();
+  await panel.getByText(longer, { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "Discard draft" }).click();
+  assert.equal(await instruction.inputValue(), "");
+  assert.equal(signs(), before, "checking, editing and discarding a draft need no signature");
+  assert.deepEqual(stored(), []);
+  await instruction.fill("Check for new x402 sellers on Base and add them to the sellers note.");
+  await page.locator("#schedule-zone").selectOption("Asia/Tokyo");
+  await review.click();
+  await add.dblclick();
   const cards = page.locator(".thread > li");
   await cards.first().waitFor({ timeout: 20_000 });
+  assert.equal(signs(), before + 1, "the approval asks for one signature even on a double click");
+  assert.equal(stored().length, 1);
   const [first] = stored();
   assert.deepEqual([first!.text, JSON.parse(first!.days), JSON.parse(first!.times), first!.time_zone], ["Check for new x402 sellers on Base and add them to the sellers note.", ["mon", "tue", "wed", "thu", "fri"], ["09:00"], "Asia/Tokyo"]);
   const next = new Date(first!.next_at * 1000);
@@ -1159,13 +1182,15 @@ it("seat schedules: none at first, one added with its next run and deleted, and 
   for (const [n, time] of ["10:00", "11:00", "12:00", "13:00"].entries()) {
     await instruction.fill(`Check for new x402 sellers on Base, pass ${n + 2}, and add them to the sellers note.`);
     await times.fill(time);
+    await review.click();
     await add.click();
     await cards.nth(n + 1).waitFor({ timeout: 20_000 });
   }
   assert.equal(stored().length, 5);
   await instruction.fill("Check for new x402 sellers on Base once more and add them to the sellers note.");
   await times.fill("15:00");
-  await add.click();
+  assert.equal(await review.isDisabled(), true);
+  assert.equal(signs(), before + 5, "a schedule beyond the limit never opens the wallet");
   await page.getByText("A seat keeps at most 5 schedules. Delete one first.").waitFor({ timeout: 20_000 });
   assert.equal(stored().length, 5);
   assert.equal(await cards.count(), 5);

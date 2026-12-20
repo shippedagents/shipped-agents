@@ -1,18 +1,15 @@
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import type { Hire } from "../../src/client.ts";
 import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
-import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, openBuild, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, openBuild, takesSkills, oneOff, PRODUCT_NAME, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, dateTime, jobMinimum, jobPrice, plural, relative, short, usdg } from "../format.ts";
-import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, partsAllowed, presetDeadline, saved as savedIn, spread, together, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
-import type { Capacity } from "../../src/shapes.ts";
+import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
+import { councilShort, LIMITS, offersSpecialists, openFor, saved as savedIn, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
@@ -29,6 +26,11 @@ import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, PausedNotice, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 import { InviteNotice, RedeemInvite, useInviteGate } from "../invite.tsx";
 import { WorkroomFields } from "./workroom.tsx";
+import { deferred, type ModuleFile } from "./later.tsx";
+import * as termsHost from "./terms-host.ts";
+
+declare const TERMS_FORM: ModuleFile;
+const TermsPanel = deferred<typeof import("./terms-parts.tsx")>(TERMS_FORM, termsHost);
 
 /** Session and local storage, or a store that keeps nothing when the browser refuses them. */
 function storage(which: "sessionStorage" | "localStorage"): Store {
@@ -66,7 +68,6 @@ function seatFigure(agentId: string) {
 /** The step whose answer brings each piece of the agent: its light lifts off the field answered there. */
 
 const STATUS_WORD: Record<Status | "active", string> = { todo: "To do", done: "Done", problem: "Needs a fix", info: "To read", none: "Not used", pending: "Pending", active: "Active" };
-const PRODUCT_WORD: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
 
 const excerpt = (text: string, n = 64) => {
   const t = text.trim().replace(/\s+/g, " ");
@@ -82,7 +83,7 @@ const hostOf = (url: string) => {
 };
 
 /** A cap in its own asset: "12.5 USDC". */
-const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} ${c.symbol}`;
+export const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.decimals)} ${c.symbol}`;
 
 /** One figure per asset and chain: "20 USDG a task on Robinhood Chain; 20 USDC a task on Base". */
 const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
@@ -115,7 +116,21 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     update({ quoteId: kept.quote.quoteId, ...(build.renew && seat ? { figure: draftFigureOf({ id: seat.seed, version: seat.version }) } : {}) });
     focusStep("review");
   });
-  const skilled = takesSkills(build.product);
+  const choosing = oneOff(build) && !!build.run.specialist && offersSpecialists(config.runMeter);
+  const [pool, setPool] = useState<RosterEntry[] | null>(null);
+  useEffect(() => {
+    if (!choosing) return;
+    let live = true;
+    setPool(null);
+    anon.roster().then(
+      (r) => live && setPool(r.agents.filter((a) => a.free && a.takes.includes("run") && !a.takes.includes("seat"))),
+      () => live && setPool([]),
+    );
+    return () => { live = false; };
+  }, [anon, choosing]);
+  // Once a quote names both agents, its own reservation can change their roster availability.
+  const available = useMemo(() => choosing && !hire ? pool?.map((a) => a.agentId) ?? null : undefined, [choosing, pool, hire]);
+  const skilled = takesSkills(build);
   const catalog = useCatalog(skilled);
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
   const unkept = build.product === "seat" && !build.seat ? build.uploads.filter((u) => u.state === "waiting" && !filesOf(u.hash)).map((u) => u.name) : [];
@@ -123,8 +138,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const reach = useMemo(() => reachOf(loadout, catalog.bundled, session?.account ?? null, build.product === "seat" ? build.uploads : [], skilled ? build.skills : []), [loadout, catalog.bundled, session?.account, build.uploads, skilled, build.product, build.skills]);
   const unread = skilled && !build.seat ? reach.unread : [];
   const changed = skilled ? changedOf(build, catalog.listings) : [];
-  const keyed = build.product === "job" ? build.skills.filter((id) => reach.secrets.some((s) => s.skills.includes(id))) : [];
-  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept, unread, changed, keyed }), [build, config, session?.account, now, listed, unkept.join(), unread.join(), changed.join(), keyed.join()]);
+  const keyed = skilled && build.product !== "seat" ? build.skills.filter((id) => reach.secrets.some((s) => s.skills.includes(id))) : [];
+  const problems = useMemo(() => problemsOf(build, { config, client: session?.account ?? null, now, listed, unkept, unread, changed, keyed, pool: available }), [build, config, session?.account, now, listed, available, unkept.join(), unread.join(), changed.join(), keyed.join()]);
   // A skill chosen before this page kept versions, or added by a link, is taken at the version listed when first seen.
   useEffect(() => {
     const unseen = build.skills.filter((id) => !build.versions[id]);
@@ -135,7 +150,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     if (catalog.error !== null || !catalog.listings) return catalog.reload();
     for (const l of catalog.listings) if (build.skills.includes(l.id) && !catalog.bundled.get(l.id)) void catalog.retry(l).catch(() => undefined);
   };
-  const conflicts = useMemo(() => (build.product === "job" ? conflictsOf(build.skills, reach, SKILL_LIMIT, "job") : [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)]), [build.product, build.skills, build.uploads, reach]);
+  const conflicts = useMemo(() => (build.product !== "seat" ? conflictsOf(build.skills, reach, SKILL_LIMIT, oneOff(build) ? "task" : "job") : [...conflictsOf(build.skills, reach, SKILL_LIMIT), ...uploadConflicts(build.uploads, build.skills)]), [build.product, build.run.mode, build.skills, build.uploads, reach]);
   const [checked, setChecked] = useState<Report | null>(null);
   // The desk refused the payment because a skill of the client's own did not reach it: the Skills step says what to do.
   const [unsent, setUnsent] = useState(false);
@@ -199,7 +214,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const locked = Boolean(hire?.signature) || phase === "checking" || phase === "signing";
   // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
   const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address, config)) || (ownKey && !hire.ownKey)));
-  const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
+  const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : oneOff(build) ? "Hire for a one-off task" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
   usePage(title);
 
   function update(patch: Partial<Build>) {
@@ -226,6 +241,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   const advice = adviceOf(build);
   const draftKey = JSON.stringify(draftOf(build));
+  const taskProblem = oneOff(build) && (problems.engagement.product ? "product" : Object.keys(problems.terms)[0]);
 
   /**
    * Asks the desk about the brief as it stands. Its answer is kept with the draft it read; a later edit sets it aside.
@@ -234,6 +250,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
    */
   const checkBrief = async (sign = false): Promise<Advice | null> => {
     const draft = draftOf(build);
+    if (taskProblem) {
+      const step = stepOf(taskProblem);
+      confirm(step);
+      goTo(step, taskProblem);
+      return null;
+    }
     if (!draft || Object.keys(problems.brief).length || (adviceOf(build) && !sign)) return adviceOf(build);
     const key = JSON.stringify(draft);
     setChecking(key);
@@ -257,7 +279,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     confirm(key);
     const first = Object.keys(problems[key])[0];
     if (first) return focusField(first);
-    if (key === "brief") void checkBrief();
+    if (key === "brief" && !taskProblem) void checkBrief();
     goTo(nextStep(key, build, problems));
   };
 
@@ -383,11 +405,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
 
   const summary: Record<StepKey, string> = {
-    engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? `${PRODUCT_WORD[build.product]}${build.agent ? `, agent ${build.agent}` : ""}` : "Not chosen yet",
+    engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? `${oneOff(build) ? "A one-off task" : PRODUCT_NAME[build.product]}${build.agent ? `, agent ${build.agent}` : ""}` : "Not chosen yet",
     brief: checking === draftKey ? `${briefSummary(build)} · checking with the desk` : advice?.decision === "declined" ? "Declined by the desk" : advice?.complete ? `${briefSummary(build)} · accepted by the desk` : briefSummary(build),
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
-    wallet: build.product === "seat" && Object.keys(seatCapsOf(build)).length ? "Caps of your own on the seat's usage" : walletSummary(capsOf(config)),
+    wallet: oneOff(build) ? taskBudget(build) : build.product === "seat" && Object.keys(seatCapsOf(build)).length ? "Caps of your own on the seat's usage" : walletSummary(capsOf(config)),
     review: !hire ? "Not quoted yet" : seatActive ? `Seat ${build.seat?.agentId ?? ""} is active` : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
 
@@ -484,8 +506,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={session ? () => void checkBrief(true) : null} locked={locked} />} />)}
             {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
-            {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
-            {step("wallet", <WalletStep build={build} update={update} locked={locked} err={err} />)}
+            {step("terms", <TermsStep pool={pool} build={build} update={update} locked={locked} err={err} now={now} />)}
+            {step("wallet", <TermsPanel what="Loading spending limits">{({ WalletStep }) => <WalletStep build={build} update={update} locked={locked} err={err} />}</TermsPanel>)}
             {step(
               "review",
               build.seat ? (
@@ -505,7 +527,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
                     }
                     setHire(h);
                     setPhase(p);
-                  }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : build.product === "job" && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
+                  }} onDone={onHired} beforePay={stage} reach={build.product === "seat" ? <><ReachSheet reach={reach} chosen={build.skills.length + build.uploads.length} conflicts={conflicts} id="review-reach" onRetry={reread} />{build.uploads.length > 0 && <WhatBecomesPublic />}</> : skilled && build.skills.length > 0 ? <ReachSheet reach={reach} chosen={build.skills.length} conflicts={conflicts} id="review-reach" onRetry={reread} job /> : null} />
               ),
             )}
           </ol>
@@ -524,14 +546,14 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 function briefSummary(b: Build) {
   const room = roomy(b) ? ` · workroom${b.inputs.length ? `, ${plural(b.inputs.length, "file")}` : ""}${b.product === "job" && b.job.checks.length ? `, ${plural(b.job.checks.length, "check")}` : ""}` : "";
   if (b.product === "job" && b.job.title.trim()) return `“${excerpt(b.job.title)}”${room}`;
-  if (b.product === "run" && hostOf(b.run.docsUrl)) return (b.brief.trim() ? `${hostOf(b.run.docsUrl)} · “${excerpt(b.brief, 40)}”` : hostOf(b.run.docsUrl)) + room;
+  if (b.product === "run" && !oneOff(b) && hostOf(b.run.docsUrl)) return (b.brief.trim() ? `${hostOf(b.run.docsUrl)} · “${excerpt(b.brief, 40)}”` : hostOf(b.run.docsUrl)) + room;
   return b.brief.trim() ? `“${excerpt(b.brief)}”${room}` : "Not written yet";
 }
 
 function skillsSummary(b: Build) {
-  if (b.product === "run") return "Not chosen for a run";
-  if (b.product === null) return "Chosen for a job or a seat";
-  if (b.product === "job") return b.skills.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog` : "None chosen";
+  if (b.product === "run" && !oneOff(b)) return "Not chosen for a run";
+  if (b.product === null) return "Choose an engagement first";
+  if (b.product !== "seat") return b.skills.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog` : "None chosen";
   const own = b.uploads.length ? `, ${b.uploads.length} of your own` : "";
   return b.skills.length || b.uploads.length ? `${b.skills.length} of ${SKILL_LIMIT} from the catalog${own}` : "None chosen";
 }
@@ -546,10 +568,17 @@ function termsSummary(b: Build, now: number) {
   }
   if (b.product === "run") {
     const n = b.run.payees.split(/[\s,]+/).filter(Boolean).length;
-    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" && !roomy(b) ? "public" : "not published"}`;
+    const specialist = b.run.specialist;
+    return `${specialist ? `Specialist ${specialist.agent || "not chosen"} · ` : ""}${b.run.minutes !== undefined ? `Up to ${b.run.minutes || "?"} minutes · ` : ""}${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" && !roomy(b) ? "public" : "not published"}`;
   }
   if (b.product === "seat") return b.renew ? "The next month" : "One month · report not published";
   return "Set by the engagement";
+}
+
+export function taskBudget(build: Build) {
+  const cap = unitsOf(build.run.apiBudget?.trim() || "0");
+  if (cap === null) return "Check the API limit under Terms";
+  return cap ? `Up to ${usdg(cap)} for API calls` : "Free API calls only";
 }
 
 function walletSummary(caps: Cap[]) {
@@ -557,7 +586,7 @@ function walletSummary(caps: Cap[]) {
   return `Up to ${perChain(caps, (c) => c.perPayment, "a payment")}`;
 }
 
-type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
+export type StepProps = { build: Build; update: (patch: Partial<Build>) => void; locked: boolean; err: (field: string) => string | null | undefined };
 
 /** The agent could not take the job by its deadline: the earliest one it could take, and a way to ask for it. */
 function Later({ deadline, onUse, onRetry }: { deadline: number; onUse: () => void; onRetry: () => void }) {
@@ -704,7 +733,7 @@ function EntryNotice({ build }: { build: Build }) {
   }
   if (config.paused === true && !build.renew) return <PausedNotice />;
   if (gated) return <InviteNotice />;
-  const closed = build.product ? openFor(config, build.product) : null;
+  const closed = oneOff(build) && !config.runMeter?.tasks ? "This desk does not take one-off tasks." : build.product ? openFor(config, build.product) : null;
   if (!closed) return null;
   return (
     <Notice title="Not open on this desk" role="status">
@@ -715,11 +744,16 @@ function EntryNotice({ build }: { build: Build }) {
 
 function EngagementStep({ build, update, locked, err }: StepProps) {
   const { config } = useApp();
-  const options: { product: Product; body: string; price: string; paid: string }[] = [
+  const meter = config.runMeter;
+  const options: { product: Product; mode?: "task"; body: string; price: string; paid: string }[] = [
     { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: jobPrice(config), paid: "On acceptance" },
-    { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: usdg(config.prices.run), paid: "Up front, held until delivery" },
+    { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: config.runMeter ? `${usdg(config.prices.run)} fixed or ${usdg(config.runMeter.perMinute)}/min${meter?.pilot ? " (pilot only)" : ""}` : usdg(config.prices.run), paid: "Up front, held until delivery" },
     { product: "seat", body: "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can export.", price: `${usdg(config.prices.seat)} a month`, paid: "Up front, for the month" },
   ];
+  if (meter?.tasks === true) options.splice(1, 0, {
+    product: "run", mode: "task", body: offersSpecialists(meter) ? "Set a time limit and optionally approve a second agent for a specific brief and fee." : "Give the agent one brief, optional files and catalog skills. Get a report and a receipt for the time used.",
+    price: `${usdg(meter.perMinute)} per started minute`, paid: meter.pilot ? "Pilot wallet only" : "Prepay a limit, get unused minutes back",
+  });
   const error = err("product");
   return (
     <fieldset disabled={locked || Boolean(build.renew)} aria-describedby={error ? "c-product-error" : undefined}>
@@ -728,10 +762,17 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
       <div class="choices">
         {options.map((o, i) => {
           const closed = openFor(config, o.product);
+          const selected = build.product === o.product && (o.product !== "run" || build.run.mode === o.mode);
+          const choose = () => {
+            const run = o.product === "run" && build.run.mode !== o.mode
+              ? { ...build.run, mode: o.mode, minutes: o.mode ? String(meter!.minMinutes) : undefined, apiBudget: undefined, specialist: undefined, visibility: "parties" as const }
+              : build.run;
+            update({ product: o.product, run, agent: null });
+          };
           return (
-            <label key={o.product} class="choice">
-              <input type="radio" name="c-product" id={i === 0 ? "c-product" : undefined} checked={build.product === o.product} disabled={Boolean(closed) && build.product !== o.product} onChange={() => update({ product: o.product, agent: null })} />
-              <strong>{PRODUCT_WORD[o.product]}</strong>
+            <label key={o.mode ?? o.product} class="choice">
+              <input type="radio" name="c-product" id={i === 0 ? "c-product" : undefined} checked={selected} disabled={Boolean(closed) && !selected} onChange={choose} />
+              <strong>{o.mode ? "A one-off task" : PRODUCT_NAME[o.product]}</strong>
               <span class="muted">{o.body}</span>
               <span class="muted mono">
                 {o.price} · {o.paid}
@@ -746,193 +787,16 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
           {error}
         </p>
       )}
-      {build.product && !build.renew && <AgentChoice product={build.product} chosen={build.agent} onChoose={(agent) => update({ agent })} locked={locked} />}
-    </fieldset>
-  );
-}
-
-/** The record a client weighs an agent by, in one line. */
-export const recordLine = (r: RosterEntry["record"], takes: RosterEntry["takes"]) =>
-  takes.includes("seat") ? `${plural(r.seatMonths, "seat month")} on its record` : `${plural(r.jobsAccepted, "job")} accepted, ${plural(r.runsDelivered, "run")} delivered`;
-
-/** The desk's free agents for the product, to choose one by name, skills and record, or to leave the choice to the desk. */
-function AgentChoice({ product, chosen, onChoose, locked }: { product: Product; chosen: string | null; onChoose: (agent: string | null) => void; locked: boolean }) {
-  const { anon } = useApp();
-  const [agents, setAgents] = useState<RosterEntry[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    anon.roster().then(
-      (r) => live && setAgents(r.agents),
-      () => live && setFailed(true),
-    );
-    return () => {
-      live = false;
-    };
-  }, [anon]);
-  const free = (agents ?? []).filter((a) => a.free && a.takes.includes(product));
-  const gone = chosen !== null && agents !== null && !free.some((a) => a.agentId === chosen);
-  return (
-    <fieldset disabled={locked} class="stack-sm">
-      <legend>The agent</legend>
-      <div class="choices">
-        <label class="choice">
-          <input type="radio" name="c-agent" checked={chosen === null || gone} onChange={() => onChoose(null)} />
-          <strong>Any free agent</strong>
-          <span class="muted">The desk quotes one that is free when you ask.</span>
-        </label>
-        {free.map((a) => (
-          <label key={a.agentId} class="choice">
-            <input type="radio" name="c-agent" checked={chosen === a.agentId} onChange={() => onChoose(a.agentId)} />
-            <strong>{a.name}</strong>
-            <span class="muted">{a.skills.length ? `Loads ${a.skills.map((k) => k.name).join(", ")}` : "Loads no skills yet"}</span>
-            <span class="muted mono">{recordLine(a.record, a.takes)}</span>
-          </label>
-        ))}
-      </div>
-      {agents === null && !failed && <p class="field-hint">Reading the desk's agents.</p>}
-      {failed && <p class="field-hint">The desk's agents could not be read just now, so the desk picks one.</p>}
-      {agents !== null && free.length === 0 && <p class="field-hint">No agent is free for this now. The quote says when to ask again.</p>}
-      {gone && <p class="field-hint">Agent {chosen} is not free for this now, so the desk picks one.</p>}
-      <p class="field-hint">
-        Each agent's record is public: <a href={href.agents()}>the agents on the record</a>.
-      </p>
+      {build.product && !build.renew && (
+        <TermsPanel what="Loading agent selection">{({ AgentChoice }) => (
+          <AgentChoice product={build.product!} specialist={oneOff(build) ? build.run.specialist?.agent : undefined} chosen={build.agent} onChoose={(agent) => update({ agent })} locked={locked} />
+        )}</TermsPanel>
+      )}
     </fieldset>
   );
 }
 
 const count = (value: string, max: number) => ({ n: value.trim().length, max });
-
-const usdgPlain = (units: string) => formatUnits(BigInt(units), 6);
-
-/** A long list of parts folds to one line, so a hundred of them do not stand between the price and the rest of the step. */
-function FoldedParts({ n, children }: { n: number; children: ComponentChildren }) {
-  if (n <= 10) return <>{children}</>;
-  return (
-    <details class="fold">
-      <summary>Titles and briefs of the {n} parts</summary>
-      {children}
-    </details>
-  );
-}
-
-/**
- * How the hire is split. One part is an ordinary hire; more parts stay one job with one reviewer and one bond, and the
- * agent delivers one report with a section for each. The line under it says how many agents can take it now.
- */
-function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; most: number; atOnce: number | null; partMin: string }) {
-  const { anon, config } = useApp();
-  const [capacity, setCapacity] = useState<Capacity | null>(null);
-  const amount = job.amount.trim();
-  const total = unitsOf(amount);
-  const inRange = total !== null && total >= BigInt(jobMinimum(config)) && total <= BigInt(config.prices.jobMax);
-  const retryAt = useRef(0);
-  useEffect(() => {
-    setCapacity(null);
-    if (!inRange) return;
-    let live = true;
-    let pending = false;
-    let timer: ReturnType<typeof setTimeout>;
-    function schedule(delay: number) {
-      clearTimeout(timer);
-      if (live && !pending && !document.hidden) timer = setTimeout(read, Math.max(delay, retryAt.current - Date.now()));
-    }
-    async function read() {
-      pending = true;
-      try {
-        const result = await anon.capacity(amount);
-        if (live && !document.hidden) setCapacity(result);
-      } catch (error) {
-        if (error instanceof DeskRefusal && error.retryAfter) retryAt.current = Date.now() + error.retryAfter * 1000;
-        if (live) setCapacity(null);
-      } finally {
-        pending = false;
-        schedule(15_000);
-      }
-    }
-    const onVisible = () => {
-      if (document.hidden) setCapacity(null);
-      schedule(0);
-    };
-    schedule(400);
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [anon, amount, inRange]);
-  const n = job.parts.length;
-  const sizes = (atOnce === null ? [1, 2, 3, 5, 10] : [1, 2, 5, 10, 25, 50, 100]).filter((k) => k <= most);
-  return (
-    <fieldset class="stack-sm">
-      <legend>Parts</legend>
-      <p class="field-hint">
-        Split the work into up to {most} parts of at least {usdg(partMin)} each. You sign and fund once. {atOnce === null ? "One agent works every part." : `Each part is worked by a subagent of its own, up to ${atOnce} at the same time across the desk. One agent certifies them and answers for the whole hire.`}
-      </p>
-      <div class="presets" role="group" aria-label="Number of parts">
-        {sizes.map((k) => (
-          <Button key={k} size="sm" aria-pressed={n === k} onClick={() => set(withParts(job, k))}>
-            {k === 1 ? "One part" : `${k} parts`}
-          </Button>
-        ))}
-        {n < most && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
-      </div>
-      {n > 1 && (
-        <>
-          <div class="choices" data-cols="2" role="radiogroup" aria-label="How the price is split">
-            <label class="choice">
-              <input type="radio" name="c-split" checked={job.split === "equal"} onChange={() => set(spread({ ...job, split: "equal" }))} />
-              <strong>Equal shares</strong>
-              <span class="muted">Each part gets the same share of the price.</span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="c-split" checked={job.split === "custom"} onChange={() => set({ ...job, split: "custom" })} />
-              <strong>Your own shares</strong>
-              <span class="muted">You set each part's share. They add up to the price.</span>
-            </label>
-          </div>
-          {err("parts") && <p class="field-error" role="alert">{err("parts")}</p>}
-          <FoldedParts n={n}>
-          <ol class="stack-sm">
-            {job.parts.map((part, i) => {
-              const put = (patch: Partial<PartForm>) => set({ ...job, parts: job.parts.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
-              return (
-                <li key={i} class="stack-sm">
-                  <Field id={`c-part${i}`} label={`Part ${i + 1}`} hint={job.split === "equal" ? "An equal share of the price." : "This part's share of the price."} error={err(`part${i}`)}>
-                    <div class="input-suffix">
-                      <input type="text" inputMode="decimal" class="mono" {...described(`c-part${i}`, { hint: true, error: err(`part${i}`) })} value={part.amount} readOnly={job.split === "equal"} onInput={(e) => put({ amount: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
-                      <span>USDG</span>
-                    </div>
-                  </Field>
-                  <Field id={`c-part${i}-title`} label="Title" hint="Optional. The hire's title without one." error={err(`part${i}Title`)}>
-                    <input type="text" {...described(`c-part${i}-title`, { hint: true, error: err(`part${i}Title`) })} value={part.title} maxLength={LIMITS.title[1]} onInput={(e) => put({ title: e.currentTarget.value })} autoComplete="off" />
-                  </Field>
-                  <Field id={`c-part${i}-brief`} label="Brief" hint="Optional. What this part delivers. The agent works from the hire's brief without one." error={err(`part${i}Brief`)}>
-                    <textarea rows={3} {...described(`c-part${i}-brief`, { hint: true, error: err(`part${i}Brief`) })} value={part.brief} maxLength={LIMITS.brief[1]} onInput={(e) => put({ brief: e.currentTarget.value })} />
-                  </Field>
-                  {n > 1 && (
-                    <Button size="sm" onClick={() => set(spread({ ...job, parts: job.parts.filter((_, k) => k !== i) }))}>
-                      Remove part {i + 1}
-                    </Button>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-          </FoldedParts>
-        </>
-      )}
-      {inRange && capacity && capacity.amount === String(total) && (
-        <p class="field-hint" aria-live="polite">
-          {capacity.agents === 0
-            ? `No agent can take a hire of ${usdg(capacity.amount)} right now. Availability updates automatically. Nothing is queued.`
-            : `${plural(capacity.agents, "agent")} of this desk's ${capacity.of} can take a hire of ${usdg(capacity.amount)} now.`}
-        </p>
-      )}
-    </fieldset>
-  );
-}
 
 /** The desk's answer on the brief, under the field. A decline is the field's own error, so it is not repeated here. */
 function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, locked }: { advice: Advice | null; earlier: boolean; checking: boolean; problem: Problem | null; onCheck: () => void; onSign: (() => void) | null; locked: boolean }) {
@@ -1003,8 +867,9 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, lock
 
 function BriefStep({ build, update, locked, err, answer }: StepProps & { answer: ComponentChildren }) {
   const p = build.product;
+  const docs = p === "run" && !oneOff(build);
   const briefHint =
-    p === "run" ? (
+    docs ? (
       "Say what to try and what counts as done: sign up, make a first paid call, and note each place a stranger would get stuck. The brief stays with you and the desk unless you make the run public."
     ) : p === "seat" ? (
       "What the seat is for this month. Messages carry the work itself, so say who it works for and what it must never do in each message that needs it. The brief stays with you and the desk unless you make the seat public."
@@ -1023,13 +888,13 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
           <input type="text" {...described("c-title", { hint: true, error: err("title") })} value={build.job.title} maxLength={LIMITS.title[1] + 20} onInput={(e) => update({ job: { ...build.job, title: e.currentTarget.value } })} placeholder="Market scan of x402 sellers" autoComplete="off" />
         </Field>
       )}
-      {p === "run" && (
+      {docs && (
         <Field id="c-docsUrl" label="Docs address" hint="The public page the agent starts from, such as your quickstart. The agent is told to work from your docs alone." error={err("docsUrl")}>
           <input type="url" {...described("c-docsUrl", { hint: true, error: err("docsUrl") })} value={build.run.docsUrl} onInput={(e) => update({ run: { ...build.run, docsUrl: e.currentTarget.value.trim() } })} placeholder="https://docs.example.com/quickstart" autoComplete="url" spellcheck={false} />
         </Field>
       )}
-      <Field id="c-brief" label={p === "run" ? "What a new customer should do" : "Brief"} hint={briefHint} error={err("brief")} count={count(build.brief, LIMITS.brief[1])}>
-        <textarea {...described("c-brief", { hint: true, error: err("brief") })} value={build.brief} rows={p === "job" ? 7 : 6} onInput={(e) => update({ brief: e.currentTarget.value })} placeholder={p === "run" ? "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." : p === "seat" ? "Each week, find new x402 sellers on Base and keep notes on what each one charges." : "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source."} />
+      <Field id="c-brief" label={docs ? "What a new customer should do" : "Brief"} hint={briefHint} error={err("brief")} count={count(build.brief, LIMITS.brief[1])}>
+        <textarea {...described("c-brief", { hint: true, error: err("brief") })} value={build.brief} rows={p === "job" ? 7 : 6} onInput={(e) => update({ brief: e.currentTarget.value })} placeholder={docs ? "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." : p === "seat" ? "Each week, find new x402 sellers on Base and keep notes on what each one charges." : "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source."} />
       </Field>
       {p !== null && answer}
       <WorkroomFields build={build} update={update} err={err} />
@@ -1038,7 +903,7 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
 }
 
 function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, filters, onFilters, sheet, onSheet, uploads, onReread }: StepProps & { catalog: Catalog; reach: Reach; conflicts: Conflict[]; filters: Filters; onFilters: (f: Filters) => void; sheet: string | null; onSheet: (id: string | null) => void; uploads: ComponentChildren; onReread: () => void }) {
-  if (!takesSkills(build.product)) {
+  if (!takesSkills(build)) {
     return (
       <div class="stack-sm">
         <p>A run works from the docs you name. It loads the built-in skills and reads any skill listed in the catalog when the brief needs it, so it takes no skills of your choosing.</p>
@@ -1046,7 +911,7 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
       </div>
     );
   }
-  const job = build.product === "job";
+  const catalogOnly = build.product !== "seat";
   const toggle = (id: string) => {
     if (build.skills.includes(id)) {
       const { [id]: _, ...versions } = build.versions;
@@ -1061,7 +926,7 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
     <div class="stack">
       <p>
         A skill teaches the agent one product: how to use it, which hosts it may call and what it may spend there. Each line shows what it reaches, spends, pays and needs.
-        {job ? " The job loads exactly the skills you pick, at the version shown, and no others. Skills that need a secret, such as an API key, come with a monthly seat." : ""}
+        {catalogOnly ? " Only the catalog skills you pick load, at the versions shown. Skills that need a secret, such as an API key, require a monthly seat." : ""}
       </p>
       {moved.length > 0 && <Updated ids={moved} build={build} listings={catalog.listings ?? []} locked={locked} onRead={onSheet} onKeep={(ids) => update({ versions: chosenAt(build.versions, ids, catalog.listings) })} />}
       {error && (
@@ -1086,8 +951,8 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
           />
         )}
       </div>
-      {!job && uploads}
-      <ReachSheet reach={reach} chosen={build.skills.length + (job ? 0 : build.uploads.length)} conflicts={conflicts} id="skills-reach" onRetry={onReread} job={job} />
+      {!catalogOnly && uploads}
+      <ReachSheet reach={reach} chosen={build.skills.length + (catalogOnly ? 0 : build.uploads.length)} conflicts={conflicts} id="skills-reach" onRetry={onReread} job={catalogOnly} />
     </div>
   );
 }
@@ -1118,208 +983,16 @@ function Updated({ ids, build, listings, locked, onRead, onKeep }: { ids: string
   );
 }
 
-function TermsStep(props: StepProps & { now: number }) {
+function TermsStep(props: StepProps & { now: number; pool: RosterEntry[] | null }) {
   const { config } = useApp();
   const gated = useInviteGate(Boolean(props.build.renew));
   const paused = config.paused === true && !props.build.renew;
-  if (!paused && !gated) return <TermsFields {...props} />;
+  const fields = <TermsPanel what="Loading terms">{({ TermsFields }) => <TermsFields {...props} />}</TermsPanel>;
+  if (!paused && !gated) return fields;
   return (
     <div class="stack">
       {paused ? <PausedNotice /> : <InviteNotice />}
-      <TermsFields {...props} />
-    </div>
-  );
-}
-
-function TermsFields({ build, update, locked, err, now }: StepProps & { now: number }) {
-  const { config } = useApp();
-  if (build.product === null) return <p class="muted">The terms follow from the engagement. Choose one under Engagement first.</p>;
-  if (build.product === "seat") {
-    return (
-      <div class="stack-sm">
-        {build.renew ? (
-          <p>This renews seat {build.renew}. The renewal quote bills next month's fee and the usage since your last bill, which the seat's usage statement itemises. The new month starts when the current one ends.</p>
-        ) : (
-          <p>The seat runs for a month from the moment it opens. Nothing renews by itself: it continues only if you pay a renewal quote.</p>
-        )}
-        <p class="muted">The seat's results are for you alone: you read them with your wallet.</p>
-      </div>
-    );
-  }
-  const room = roomy(build);
-  if (build.product === "run") {
-    const run = build.run;
-    const set = (patch: Partial<Build["run"]>) => update({ run: { ...run, ...patch } });
-    return (
-      <fieldset disabled={locked} class="stack">
-        <legend class="visually-hidden">Terms</legend>
-        <p class="muted">Payments the agent makes to your own product are labelled Commissioned on its public record, so they never count as demand. Payments to your product's site count as yours already; add any other address you are paid at.</p>
-        <Field id="c-payees" label="Payment addresses" optional hint="One address per line, at most 20." error={err("payees")}>
-          <textarea class="mono" {...described("c-payees", { hint: true, error: err("payees") })} value={run.payees} rows={3} onInput={(e) => set({ payees: e.currentTarget.value })} placeholder="0x…" spellcheck={false} />
-        </Field>
-        <fieldset>
-          <legend>Who can read the brief and the report</legend>
-          <div class="choices" data-cols="2">
-            <label class="choice">
-              <input type="radio" name="c-run-visibility" checked={room || run.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
-              <strong>Only you</strong>
-              <span class="muted">You read the docs address, the brief and the report with your wallet, and the desk holds them; the public record shows only amounts, dates and hashes.</span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="c-run-visibility" checked={!room && run.visibility === "public"} disabled={room} onChange={() => set({ visibility: "public" })} />
-              <strong>Anyone with its link</strong>
-              <span class="muted">Anyone with the link reads the docs address, the brief and the report, which opens with who commissioned it.</span>
-            </label>
-          </div>
-          {room && <p class="field-hint">With a workroom, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
-        </fieldset>
-      </fieldset>
-    );
-  }
-  const job = build.job;
-  const set = (patch: Partial<Build["job"]>) => update({ job: spread({ ...job, ...patch }) });
-  // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
-  const amountError = err("amount") ?? councilShort(job, config);
-  const min = jobMinimum(config);
-  const fixed = min === config.prices.jobMax;
-  const range = jobPrice(config);
-  const priceNote = fixed ? `The fixed price is ${range}.` : config.hire ? `Choose a total price from ${range} for the whole hire, including all parts.` : `Choose a price from ${range}.`;
-  return (
-    <fieldset disabled={locked} class="stack">
-      <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`${priceNote} You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. ${bondLine(job.amount, config)}`} error={amountError}>
-        <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(min)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder={usdgPlain(min)} autoComplete="off" />
-          <span>USDG</span>
-        </div>
-      </Field>
-      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} most={partsAllowed(job, config)} atOnce={together(job, config) ? config.hire.subagents!.atOnce : null} partMin={config.prices.jobMin} />}
-      <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
-        <div class="presets" role="group" aria-label="Quick picks">
-          {[1, 3, 7].map((days) => (
-            <Button key={days} size="sm" onClick={() => set({ deadline: presetDeadline(now, days) })}>
-              In {days === 7 ? "a week" : days === 1 ? "a day" : `${days} days`}
-            </Button>
-          ))}
-        </div>
-        <input type="datetime-local" {...described("c-deadline", { hint: true, error: err("deadline") })} value={toLocalInput(job.deadline)} onInput={(e) => set({ deadline: fromLocalInput(e.currentTarget.value) })} />
-        {job.deadline && (
-          <p class="field-hint">
-            That is {dateTime(job.deadline)}, {relative(job.deadline, now)}.
-            {config.minWorkSeconds ? ` Fund it by ${dateTime(job.deadline - config.minWorkSeconds)}: the agent takes the job only if your payment lands by then, and posts its bond when it starts. The quote gives the exact time.` : ""}
-          </p>
-        )}
-      </Field>
-      <fieldset>
-        <legend>Who reviews the work</legend>
-        <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
-        {/* A desk offers Shipped's council only where the council reads step one with its members' keys. */}
-        {config.council ? (
-          <div class="choices" data-cols="2">
-            <label class="choice">
-              <input type="radio" name="c-reviewer" checked={job.reviewer === "wallet"} onChange={() => set({ reviewer: "wallet" })} />
-              <strong>A second wallet of yours</strong>
-              <span class="muted">You judge the work: that wallet reads step one and accepts or rejects it, and the report is released to you on an acceptance. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
-              <strong>Shipped's council</strong>
-              <span class="muted">Shipped runs the council. Each of its three members judges with a model from OpenAI, Anthropic or xAI, so step one can go to up to all three of those companies. Step one carries the report's headings and first stuck points, in the agent's words; your brief and the full report never go. A ruling needs two of the three. Each vote's opinion is public and gives its verdict and checks, never step one's words. The fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price, and the report is released to you on an acceptance.</span>
-            </label>
-          </div>
-        ) : (
-          <p>A second wallet of yours judges the work: it reads step one and accepts or rejects it, and the report is released to you on an acceptance. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</p>
-        )}
-      </fieldset>
-      {(job.reviewer === "wallet" || !config.council) && (
-        <>
-          <Field id="c-reviewerWallet" label="Reviewer wallet" hint={`An address of yours other than the one that pays. A rejection refunds the paying wallet, so Shipped's registry does not let it judge its own job, and neither does this form. Only one wallet? Add a second account in your wallet app, paste its address here and send it a little ETH on Robinhood Chain for the ruling${config.council ? ", or choose Shipped's council" : ""}.`} error={err("reviewerWallet")}>
-            <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
-          </Field>
-        </>
-      )}
-      <fieldset>
-        <legend>Who can read the title, brief and report</legend>
-        <div class="choices" data-cols="2">
-          <label class="choice">
-            <input type="radio" name="c-job-visibility" checked={room || job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
-            <strong>{job.reviewer === "council" ? "You and the council" : "You and your reviewer"}</strong>
-            <span class="muted">{job.reviewer === "council" ? "You read them with your wallet, the council's members read step one with their keys, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes." : "Each of you reads them with your wallet, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes."}</span>
-          </label>
-          <label class="choice">
-            <input type="radio" name="c-job-visibility" checked={!room && job.visibility === "public"} disabled={room} onChange={() => set({ visibility: "public" })} />
-            <strong>Anyone with its link</strong>
-            <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
-          </label>
-        </div>
-        {room && <p class="field-hint">With a workroom, the title, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
-      </fieldset>
-    </fieldset>
-  );
-}
-
-function WalletStep({ build, update, locked, err }: StepProps) {
-  const { config } = useApp();
-  const caps = capsOf(config);
-  const markup = config.seats.markupBps;
-  return (
-    <div class="stack">
-      <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire{build.product === "seat" ? "." : "; there is nothing to set here."}</p>
-      {caps.length === 0 ? (
-        <p class="muted">Purchases are off. The agent can use free services only.</p>
-      ) : (
-        <dl class="terms" aria-label="The most the agent may spend">
-          {caps.map((c) => (
-            <Fragment key={`${c.chainId}-${c.symbol}`}>
-              <dt>
-                {chainName(c.chainId)}, {c.symbol}
-              </dt>
-              <dd class="mono">
-                {capAmount(c, c.perPayment)} a payment · {capAmount(c, c.perTask)} a task · {capAmount(c, c.perDay)} a day
-              </dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
-      {build.product === "seat" && <SeatCaps build={build} update={update} locked={locked} err={err} markup={markup} />}
-      <div class="stack-sm">
-        <h3>How each payment is labelled</h3>
-        <ul class="legend">
-          <li>{LEGEND.earned}</li>
-          <li>{LEGEND.commissioned}</li>
-        </ul>
-        {build.product === "run" && <p class="muted">Payments to your product's site, and to the payment addresses under Terms, are labelled Commissioned.</p>}
-      </div>
-    </div>
-  );
-}
-
-/** A seat's month: the desk's caps, and fields for lower ones of the client's own, which go into the terms it signs. */
-function SeatCaps({ build, update, locked, err, markup }: StepProps & { markup: number }) {
-  const { config } = useApp();
-  const set = (patch: Partial<Build["caps"]>) => update({ caps: { ...build.caps, ...patch } });
-  const field = (kind: "model" | "spend" | "allSeats", id: string, label: string, hint: string, error: string | null | undefined) => (
-    <Field id={id} label={label} optional hint={hint} error={error}>
-      <div class="input-suffix">
-        <input type="text" inputMode="decimal" class="mono" {...described(id, { hint: true, error })} value={build.caps[kind]} onInput={(e) => set({ [kind]: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
-        <span>USDG</span>
-      </div>
-    </Field>
-  );
-  return (
-    <div class="stack-sm">
-      <h3>The seat's month</h3>
-      <p>
-        The seat's model use and spending are billed with your next renewal{markup > 0 ? `, at cost plus a handling fee of ${markup / 100}%` : ", at cost"}. Caps bound that bill. The desk's are {usdg(config.seats.modelCap)} of model use and {usdg(config.seats.spendCap)} of spending a month; set lower ones here, and they go into the terms you sign.
-      </p>
-      {config.seats.modelReserve && <p>Each model request needs at least {usdg(config.seats.modelReserve)} left under both the model cap and any shared cap. The desk holds room for the request and bills only measured use. With less left, work stops.</p>}
-      <fieldset disabled={locked} class="stack-sm">
-        <legend class="visually-hidden">Caps of your own</legend>
-        {field("model", "c-cap-model", "Model use a month", `Empty: the desk's ${usdg(config.seats.modelCap)}.`, err("capModel"))}
-        {field("spend", "c-cap-spend", "Spending a month", `What the agent pays from its wallet for your work. Empty: the desk's ${usdg(config.seats.spendCap)}.`, err("capSpend"))}
-        {field("allSeats", "c-cap-all", "Across all your seats", "Model use and spending of every seat this wallet holds on the desk, each over its current month. It is your wallet's, so it replaces the one you set before. Empty: the one you set last, if any, holds.", err("capAllSeats"))}
-      </fieldset>
-      <p class="muted">At a cap the seat takes no new messages until you top it up or its next month starts. Nothing is taken from your wallet without your signature on a quote or a top-up.</p>
+      {fields}
     </div>
   );
 }
@@ -1502,13 +1175,14 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
         : build.product === "job"
           ? "Locked in the Shipped job until the work is accepted"
           : build.product === "run"
-            ? "Held in the till until the report is delivered"
+            ? build.run.specialist ? "Time, API allowance and specialist fee. Unused funds are returned" : build.run.minutes !== undefined ? "Prepaid limit. Unused minutes come back on delivery" : "Held in the till until the report is delivered"
             : build.renew && due.from !== "quote"
               ? "The month's fee, plus usage since your last bill"
               : "The month's fee, released from the till as the month passes";
   const laterLine =
     build.product === null
       ? { amount: "Not set", note: "Set by the engagement" }
+      : oneOff(build) ? { amount: taskBudget(build), note: build.run.specialist ? "Reserved within the prepaid total" : "Included in the minute price" }
       : later.month
         ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: later.month.allSeats === null ? "This month, billed with a renewal quote" : `This month, billed with a renewal quote; up to ${usdg(later.month.allSeats)} across your seats` }
         : later.caps.length

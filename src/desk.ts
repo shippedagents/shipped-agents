@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BaseError, ContractFunctionRevertedError, domainSeparator, erc20Abi, formatUnits, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, domainSeparator, erc20Abi, formatUnits, getAddress, hexToBytes, isAddressEqual, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { balancesOf } from "./balances.ts";
@@ -8,7 +8,12 @@ import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
-import { envelopeOf } from "./envelope.ts";
+import { offlineChecks } from "./client/report.ts";
+import { decodeAttestation, parseQuote as parseTdx, reportDataOf } from "./evidence.ts";
+import { checkRun } from "./runreport.ts";
+import { envelopeOf, type Deliverable } from "./envelope.ts";
+import { verifiesSpecialist } from "./specialist-proof.ts";
+import { matchesRunBill, runSeconds } from "./meter.ts";
 import { DeskError } from "./errors.ts";
 import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -21,7 +26,7 @@ import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
 import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
-import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, publicTermsOf, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -310,7 +315,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // An agent whose message for this client goes out through a skill the request does not load is passed over.
     let unsendable: string | null = null;
     const available = (row: AgentRow) => {
-      if (!freeFor(row, request.product, pool.ready)) return false;
+      if (!freeFor(row, request.product, pool.ready) || till?.specialistBusy(row.agent_id)) return false;
+      if (request.product === "run" && request.specialist?.agent === row.agent_id) return false;
       const missing = signingSkillMissing(row, request, pins);
       if (missing) {
         unsendable = missing;
@@ -393,6 +399,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return parsed.data;
   }
 
+  function checkPilot(wallet: string) {
+    if (config.runPilot && !isAddressEqual(config.runPilot, getAddress(wallet))) {
+      throw new DeskError(403, "not_invited", "Only the pilot wallet can request and pay for metered work. Fixed-price runs are still available.");
+    }
+  }
+
   /** What refuses a quote before anything is looked up for it, the client's key included. */
   function refuseQuote(request: QuoteRequest, caller: string, { admitted = false }: { admitted?: boolean }) {
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
@@ -402,6 +414,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
     // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
     if (!renewing) invited(request.client);
+    if (request.product === "run" && request.minutes !== undefined) checkPilot(request.client);
     if (!admitted) admitQuote(request.client, caller);
   }
 
@@ -475,23 +488,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   function quoteChecked(request: QuoteRequest, caller: string, { holder = false, readsTeams = true, at = now() }: QuoteOptions, own: { model: ClientModel; key: string | null } | null): Quote {
     store.quotes.expire();
     const pins: CatalogPin[] = [];
-    if (request.product !== "run" && request.skills.length > 0) {
+    if (request.skills?.length) {
       const { found, missing } = catalog?.resolve(request.skills) ?? { found: [], missing: [...request.skills] };
       if (missing.length) throw new DeskError(400, "unknown_skills", `Nothing is listed in the catalog as ${missing.join(", ")}. Pick skills from ${config.publicUrl}/v1/catalog${request.product === "seat" ? ", or upload your own once the seat is yours" : ""}.`);
-      if (request.product === "job") {
+      if (request.product !== "seat") {
         const keyed = found.filter((l) => catalog!.secretsOf(l.id, l.version).length > 0).map((l) => l.id);
         if (keyed.length) throw new DeskError(400, "skill_needs_secrets", `${keyed.join(", ")} ${keyed.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${keyed.length === 1 ? "it" : "them"}, or pick other skills for the job.`);
       }
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
     try {
+      const specialistWallet = request.product === "run" && request.specialist ? specialistFor(request.specialist.agent).account.address : undefined;
       const agent = agentFor(request, caller, pins);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent, pins), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
+      const q = buildQuote(request, { config, specialistWallet, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent, pins), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
       const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
@@ -620,6 +634,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (termsOfRow(row).review?.reviewer === "council" && !config.councilReadsStepOne) throw new DeskError(400, "council_unavailable", COUNCIL_UNAVAILABLE);
     refuseWallet(client, "client", route);
     if (!renewal(row)) invited(client);
+    if (row.product === "run" && publicTermsOf(row).meter) checkPilot(client);
     admit(client);
     // A job under the hire minimum is taken only when its signed terms carry the invitation, the invited route is still
     // on and its client is still on the list.
@@ -644,9 +659,18 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
   }
 
+  function specialistFor(id: string): Agent {
+    const agent = pool.get(id);
+    const busy = store.db.prepare(`select 1 from tasks where agent_id = ? and state in (${LIVE.map(() => "?").join(",")}) limit 1`).get(id, ...LIVE);
+    if (!agent || agent.row.agent_id !== id || !freeFor(agent.row, "run", pool.ready) || busy || till.specialistBusy(id) || !isAddressEqual(agent.row.wallet as Address, agent.account.address)) {
+      throw new DeskError(409, "agent_unavailable", "This specialist is unavailable. Choose a free pool agent.");
+    }
+    return agent;
+  }
+
   function usable(agentId: string): Agent {
     const agent = pool.get(agentId);
-    if (!agent || agent.row.status === "retired" || !pool.ready(agent.row)) throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
+    if (!agent || agent.row.status === "retired" || !pool.ready(agent.row) || till.specialistBusy(agentId)) throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
     return agent;
   }
 
@@ -763,7 +787,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const deadline = terms.deadline;
       // A hire worked by subagents takes as many rounds of runs as its parts need of the desk's turns.
       const rounds = terms.subagents ? Math.ceil(terms.parts!.length / (JSON.parse(store.quotes.get(t.quote_id)!.sized!) as Sized).atOnce) : 1;
-      const end = Math.min(started + run.maxSeconds * rounds, deadline ? deadline - run.margin : Infinity);
+      const end = Math.min(started + runSeconds(terms, run.maxSeconds) * rounds, deadline ? deadline - run.margin : Infinity);
       total += Math.max(0, end - at);
     }
     return total;
@@ -897,7 +921,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   // The least a job on this desk pays: an agent that cannot take it is not ready for a job, as /v1/capacity counts it.
   const leastJob = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
   function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
-    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob, leastBond(leastJob)) === undefined);
+    return pool.ready(row) && !till.specialistBusy(row.agent_id) && (product !== "job" || jobBlocked(row, leastJob, leastBond(leastJob)) === undefined);
   }
 
   /** An invited wallet's private job of one part, which SA_INVITED_SINGLE_JOBS lets it hire below the hire minimum. */
@@ -1056,20 +1080,34 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
     // A paid hire is gated by its payer as well as its client, before the payment settles.
     if (!renewal(row)) invited(parsed.data.authorization.from);
+    if (row.product === "run" && publicTermsOf(row).meter) checkPilot(parsed.data.authorization.from);
     const block = await reads.getBlockNumber();
     const id = randomUUID();
     const renewing = renewal(row);
     const seat = row.product === "seat" && !renewing;
     store.tx(() => {
       if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
-      usable(row.agent_id);
+      const agent = usable(row.agent_id);
+      const terms = row.product === "run" ? publicTermsOf(row) : null;
+      const direct = terms?.meter?.payout === "agent";
+      const specialist = terms?.meter?.specialist;
+      if (specialist && (!direct || terms.mode !== "task" || specialist.agentId === row.agent_id || specialistFor(specialist.agentId).account.address !== specialist.wallet)) {
+        throw new DeskError(409, "agent_unavailable", "The specialist no longer matches the signed task. Nothing was charged.");
+      }
+      if (direct) {
+        const signed = terms.product === "run" && terms.quoteId === quoteId && row.terms_hash === messageFromJson(row.message).termsHash && keccak256(stringToBytes(row.terms)) === row.terms_hash;
+        const named = terms.agentId === row.agent_id && terms.agentWallet === agent.account.address && isAddressEqual(terms.agentWallet, agent.row.wallet as Address);
+        if (!signed || !named || terms.price.amount !== parsed.data.authorization.value) {
+          throw new DeskError(409, "bad_payment", "The worker or payment no longer matches the signed run. Nothing was charged. Ask for a new quote.");
+        }
+      }
       if (seat && !store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
       const stale = renewing ? renewalFits(row) : null;
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
       takeUp(row.client);
       store.tasks.add({ id, product: row.product, quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: paymentIdOf(parsed.data.authorization), signature, parent: null, brief: null, state: "paying" });
       try {
-        till.hold({ taskId: id, quoteId, payload: parsed.data, block });
+        till.hold({ taskId: id, quoteId, payload: parsed.data, block, ...(direct ? { agentWallet: terms.agentWallet, specialist } : {}) });
       } catch (error) {
         if (/UNIQUE/.test((error as Error).message)) throw new DeskError(409, "payment_used", "That payment authorization was already used. Nothing more was charged. Pay again from your wallet.");
         throw error;
@@ -1788,6 +1826,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         else takeBundle(parts);
       },
     });
+    // A partial release leaves the rest held. Recover that refund, and a crash between a run ending
+    // and its payment decision. The till itself retries every movement already decided.
+    const held = store.db.prepare(`select t.id from till_payments p join tasks t on t.id = p.task_id
+      where p.state = 'held' and p.want is null and t.product = 'run' and t.state in ('delivered', 'failed')`).all();
+    for (const row of held) {
+      const task = store.tasks.get(String(row.id))!;
+      if (task.state === "failed") await failed(task, task.error ?? "The run failed.");
+      else await hooks.delivered(task);
+    }
     await atMost(OPENING_WAIT, [...openDue(), ...store.tasks.unended().map((task) => background(endEngagement(task)))]);
     await outcomes();
     await endRetired();
@@ -1896,6 +1943,61 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     drive(decided.id);
   }
 
+  async function payRun(task: TaskRow) {
+    const quote = store.quotes.get(task.quote_id)!;
+    const terms = publicTermsOf(quote);
+    const payment = till.forTask(task.id).at(-1);
+    if (!payment) return null;
+    if (!terms.meter && !payment.agent_wallet) return till.decide(task.id, "release", "The run was delivered.");
+    const recipient = terms.meter?.payout === "agent" ? terms.agentWallet : undefined;
+    let charge: bigint;
+    let hired = false;
+    try {
+      const delivery = JSON.parse(task.deliverable ?? "null") as Deliverable | null;
+      if (!delivery?.meter || !matchesRunBill(terms, delivery.meter)) throw new Error("Invalid bill.");
+      if (recipient || payment.agent_wallet) {
+        if (!task.report) throw new Error("Missing agent report.");
+        const { report, checks, notChecked } = offlineChecks(task.report, task.envelope ?? envelopeOf(task.report), {
+          task: { id: task.id, product: task.product, client: getAddress(task.client), agentId: task.agent_id, engagementId: task.engagement_id, jobId: task.job_id },
+          termsHash: quote.terms_hash,
+        }, checkRun);
+        if (!report || notChecked.length || checks.some((check) => !check.ok)) throw new Error("Invalid agent report.");
+        if (!config.dev) {
+          const proof = report.attestation;
+          if (proof.type !== "tdx" || !proof.quote || !proof.attestation) throw new Error("Missing TDX evidence.");
+          const decoded = decodeAttestation(hexToBytes(proof.attestation));
+          const expected = Buffer.from(reportDataOf(proof.reportData, "deliverable"));
+          if (!Buffer.from(decoded.quote).equals(hexToBytes(proof.quote)) || !expected.equals(decoded.reportData) ||
+              !expected.equals(parseTdx(proof.quote).reportData)) throw new Error("Invalid TDX evidence.");
+        }
+        const held = payment.agent_wallet === recipient && payment.id === task.payment_key && payment.amount === terms.price.amount;
+        const quoted = quote.terms_hash === keccak256(stringToBytes(quote.terms)) && delivery.termsHash === quote.terms_hash;
+        const named = delivery.agentWallet === recipient && delivery.agentId === task.agent_id && delivery.taskId === task.id && delivery.product === "run";
+        const matches = canonical(report.deliverable) === task.deliverable && report.deliverableHash === hashJson(delivery);
+        if (!held || !quoted || !named || !matches) throw new Error("Invalid agent payout.");
+      }
+      const second = terms.meter?.specialist;
+      if ((payment.specialist_id ?? undefined) !== second?.agentId || (payment.specialist_wallet ?? undefined) !== second?.wallet ||
+          (second && (delivery.paymentId !== payment.id || payment.specialist_fee !== second.fee)) || !(await verifiesSpecialist(terms, delivery, config.chainId))) throw new Error("Invalid specialist payout.");
+      if (second && delivery.meter.apiSpend !== "0") {
+        const settled = books(task.agent_id).payments((entry) => entry.scope === `task:${task.id}` && entry.kind === "payment").filter((p) => p.status === "settled");
+        for (const purchase of delivery.payments) {
+          if (purchase.status !== "settled" || purchase.amount === "0") continue;
+          const index = settled.findIndex((entry) => entry.agentId === task.agent_id && !entry.via && entry.skill && terms.skills.includes(entry.skill) &&
+            entry.tx === purchase.tx && entry.chainId === purchase.chainId && entry.asset === purchase.asset && entry.amount === purchase.amount && entry.to === purchase.to);
+          if (index < 0) throw new Error("Unverified API reimbursement.");
+          settled.splice(index, 1);
+        }
+      }
+      hired = !!delivery.specialist;
+      charge = BigInt(delivery.meter.charge);
+    } catch {
+      log.error("till: run bill does not match the quote", { task: task.id });
+      return till.toward(task.id, 0n, true, "The desk could not verify the run's charge.");
+    }
+    return till.toward(task.id, charge, true, "The run was delivered. Unused funds go back to the payer.", recipient, hired ? terms.meter?.specialist : undefined);
+  }
+
   /** The worker's side of the contract in hooks.ts. None of these throw into the worker. */
   const hooks: Required<TaskHooks> = {
     evidenceFor(task, report) {
@@ -1915,7 +2017,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     async delivered(task) {
       if (task.product !== "run" || task.parent) return;
       try {
-        const decided = till.decide(task.id, "release", "The run was delivered.");
+        const decided = await payRun(task);
         if (decided) drive(decided.id);
       } catch (error) {
         log.error("till: release not decided", { task: task.id, error });

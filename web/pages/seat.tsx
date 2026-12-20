@@ -8,7 +8,11 @@ import { bytes, date, dateTime, percent, plural, relative, span, usdg } from "..
 import { href, SEAT_TABS, type SeatTab } from "../routes.ts";
 import { Button, described, Disclosure, download, Field, Loading, Markdown, Notice, ProblemNotice, Skeleton, Stamp, useNow } from "../ui.tsx";
 import { Payments } from "./report.tsx";
-import { ContactsTab, SchedulesTab, SecretsTab, SkillsTab } from "./seat-tools.tsx";
+import { deferred, type ModuleFile } from "./later.tsx";
+import * as host from "./seat-host.ts";
+
+declare const SEAT_TOOLS: ModuleFile;
+const SeatTools = deferred<typeof import("./seat-tools.tsx")>(SEAT_TOOLS, host);
 
 export interface Cap {
   used: string;
@@ -182,10 +186,14 @@ export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
               {TAB_NAMES[tab]}
             </h2>
             {tab === "messages" && <MessagesTab />}
-            {tab === "skills" && <SkillsTab />}
-            {tab === "secrets" && <SecretsTab />}
-            {tab === "contacts" && <ContactsTab />}
-            {tab === "schedules" && <SchedulesTab />}
+            {(tab === "skills" || tab === "secrets" || tab === "contacts" || tab === "schedules") && (
+              <SeatTools what={`Loading ${TAB_NAMES[tab].toLowerCase()}`}>
+                {({ SkillsTab, SecretsTab, ContactsTab, SchedulesTab }) => {
+                  const Panel = { skills: SkillsTab, secrets: SecretsTab, contacts: ContactsTab, schedules: SchedulesTab }[tab];
+                  return <Panel key={agentId} />;
+                }}
+              </SeatTools>
+            )}
             {tab === "billing" && <BillingTab />}
             {tab === "notes" && <NotesTab />}
             {tab === "settings" && <DeleteTab />}

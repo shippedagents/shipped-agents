@@ -349,6 +349,8 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     const state: CapState = { model: { ...model, percent: percent(model.used, model.cap) }, spend: { ...spend, percent: percent(spend.used, spend.cap) }, allSeats: all ? across(holding.client, at, mode) : null, reached: null, refusal: null, warnings: [] };
     for (const kind of ["model", "spend"] as const) {
       const c = state[kind];
+      // A desk can offer model work with no spending allowance. The run still gets zero room for purchases.
+      if (kind === "spend" && c.cap === 0n && c.used === 0n) continue;
       const what = kind === "model" ? "model usage" : "spending";
       if (c.used >= c.cap) {
         state.reached ??= kind;

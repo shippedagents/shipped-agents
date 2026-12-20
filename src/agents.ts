@@ -101,6 +101,8 @@ export function byLoad(store: Store, rows: AgentRow[], now = Math.floor(Date.now
     .map(({ row }) => row);
 }
 
+type PendingWallet = Omit<PendingRow, "created_at">;
+
 interface PoolDeps {
   config: Config;
   chains: Chains;
@@ -137,7 +139,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const reserved = (row: AgentRow) => dedicated !== undefined && (BigInt(row.agent_id).toString() === dedicated.agentId || boardWallet(row.wallet));
   const boardAgent = (row: AgentRow) => row.kind === "pool" && row.agent_id === dedicated?.agentId && boardWallet(row.wallet);
 
-  function accountFor(row: AgentRow | PendingRow) {
+  function accountFor(row: AgentRow | PendingWallet) {
     const account = keys.load(row.key_name);
     if (dedicated && account.address.toLowerCase() !== row.wallet.toLowerCase()) throw new Error("The agent key does not match the recorded wallet.");
     return account;
@@ -187,19 +189,19 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
    * A new agent's wallet needs gas before it can register itself, and only the treasury sends it. So a wallet is made
    * first and waits as pending; once it holds gas it registers, names the desk as provider and gets its evidence.
    */
-  function pendingWallet(kind: AgentKind) {
+  function pendingWallet(kind: AgentKind): PendingWallet {
     const keyName = `agent-${Date.now().toString(36)}-${freshNonce().toString(36).slice(0, 6)}`;
     const account = keys.create(keyName);
     if (boardWallet(account.address)) throw new Error("The board wallet cannot register a second agent.");
     store.pending.add(keyName, account.address, kind);
-    return store.pending.list().find((p) => p.key_name === keyName)!;
+    return { key_name: keyName, wallet: account.address, kind, block: null };
   }
 
   /**
    * The identity a pending wallet already registered, when the receipt was lost or the desk stopped before recording
    * it. A pending wallet sends nothing but its registration, so a wallet that has sent anything has registered.
    */
-  async function registeredBy(pending: PendingRow): Promise<bigint | null> {
+  async function registeredBy(pending: PendingWallet): Promise<bigint | null> {
     const wallet = pending.wallet as Address;
     if ((await chains.reads.getTransactionCount({ address: wallet, blockTag: "pending" })) === 0) return null;
     if (pending.block === null) throw new Error(`Wallet ${wallet} has sent a transaction, and no registration from it was recorded.`);
@@ -212,7 +214,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     throw new Error(`Wallet ${wallet} sent its registration, and the identity it registers is not on chain yet.`);
   }
 
-  async function provision(pending: PendingRow): Promise<Agent> {
+  async function provision(pending: PendingWallet): Promise<Agent> {
     let agentId = await registeredBy(pending);
     if (agentId === null) {
       store.pending.registering(pending.key_name, Number(await chains.reads.getBlockNumber()));
@@ -263,7 +265,15 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   const attested = (row: AgentRow) => row.evidence !== null && recorded.get(row.agent_id) === row.evidence && !failing.has(row.agent_id) && !staleEvidence(row.evidence, enclave.composeHash) && !rotating(row.agent_id);
 
-  const ready = (row: AgentRow) => !reserved(row) && attested(row);
+  // The pool can open before the till, and a dedicated board can run without one.
+  let reservations: ReturnType<typeof store.db.prepare> | undefined;
+  const specialistBusy = (agentId: string) => {
+    if (!reservations && store.db.prepare("select 1 from pragma_table_info('till_payments') where name = 'specialist_id'").get()) {
+      reservations = store.db.prepare("select 1 from till_payments where specialist_id = ? and state in ('pending','held')");
+    }
+    return !!reservations?.get(agentId);
+  };
+  const ready = (row: AgentRow) => !reserved(row) && attested(row) && (row.kind !== "pool" || !specialistBusy(row.agent_id));
   const boardReady = (row: AgentRow) => boardAgent(row) && row.status === "idle" && attested(row)
     && !store.agents.list().some((other) => other.agent_id !== row.agent_id && reserved(other));
 
@@ -283,6 +293,11 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     store.tx(() => {
       const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
       if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
+      // A delivered run can still have an authorization paying its current wallet.
+      const payouts = store.db.prepare("select 1 from pragma_table_info('till_payments') where name = 'agent_wallet'").get();
+      if (specialistBusy(agentId) || (payouts && store.db.prepare("select 1 from till_payments p join tasks t on t.id = p.task_id where t.agent_id = ? and p.agent_wallet is not null and p.state in ('pending', 'held') limit 1").get(agentId))) {
+        throw Object.assign(new Error(`Agent ${agentId} has a run payment still in the till. Rotate it once the payment settles.`), { code: "busy" });
+      }
       if (refundsOpen(store.db, agentId)) throw Object.assign(new Error(`Agent ${agentId}'s wallet has a refund for a hire's failed parts out: it is paid or cancelled first. Rotate it once that is done.`), { code: "busy" });
       store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
       store.quotes.expireFor(agentId);
@@ -356,18 +371,18 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
           log.error("pool: agent not attested", { agent: row.agent_id, error });
         }
       });
-      const wanted: AgentKind[] = [];
       const pooled = store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r)).length;
-      for (let i = pooled; i < config.poolAgents; i++) wanted.push("pool");
-      const seats = Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom());
-      for (let i = 0; i < seats; i++) wanted.push("seat");
-      const taken = new Set<string>();
-      const list = wanted.map((kind) => {
-        const pending = store.pending.list().find((p) => p.kind === kind && !boardWallet(p.wallet) && !taken.has(p.key_name)) ?? pendingWallet(kind);
-        taken.add(pending.key_name);
-        return pending;
-      });
-      if (!list.length) return;
+      const wanted = {
+        pool: config.poolAgents - pooled,
+        seat: Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom()),
+      };
+      if (wanted.pool <= 0 && wanted.seat <= 0) return;
+      const pending = store.pending.list().filter((p) => !boardWallet(p.wallet));
+      const list: PendingWallet[] = [];
+      for (const kind of ["pool", "seat"] as const) {
+        const waiting = pending.filter((p) => p.kind === kind);
+        for (let i = 0; i < wanted[kind]; i++) list.push(waiting[i] ?? pendingWallet(kind));
+      }
       const [held, fee] = await Promise.all([balancesOf(chains.reads, list.map((p) => p.wallet as Address)), gasFee(chains.reads).catch(() => 0n)]);
       const needed = (kind: AgentKind) => (kind === "seat" && fee > 0n ? REGISTRATION_GAS * fee : MIN_GAS);
       await each(list.filter((p) => held.get(p.wallet as Address)!.eth >= needed(p.kind)), AT_ONCE, async (pending) => {

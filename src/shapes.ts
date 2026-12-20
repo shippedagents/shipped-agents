@@ -53,10 +53,13 @@ export const paymentSchema = z.strictObject({
   amount: units,
   payer: nullable(text).describe("The wallet that signed the payment. A refund goes back to it."),
   state: z.enum(["pending", "held", "releasing", "released", "refunding", "refunded", "split", "void"]).describe("split: all of it moved, part to revenue and the rest back to the payer, as when a seat ends early."),
-  released: units.describe("What has moved to revenue so far."),
+  released: units.describe("What has reached the desk or the designated agent wallet so far."),
+  agentWallet: text.optional().describe("For direct payouts, the agent wallet in the signed terms."),
+  specialist: z.strictObject({ agentId: text, wallet: text, fee: units, paid: units, tx: nullable(text) }).optional().describe("The reserved fee and confirmed transfer to the second agent. Included in released."),
+  agentTx: nullable(text).optional().describe("The initial transfer to the agent wallet, once confirmed. The desk controls the wallet."),
   refunded: units.describe("What has gone back to the payer so far."),
   settledTx: nullable(text),
-  movedTx: nullable(text).describe("The transaction that moved the payment out of the till, to revenue or back to the payer."),
+  movedTx: nullable(text).describe("The latest transfer out of the till, including a refund."),
 });
 
 export const fundSchema = z.strictObject({
@@ -280,6 +283,14 @@ export const configSchema = z.strictObject({
   revenueWallet: nullable(text),
   treasury: nullable(text),
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
+  runMeter: z.strictObject({
+    pilot: z.literal(true).optional().describe("Only the designated pilot wallet can commission and pay for metered work."),
+    perMinute: units, minMinutes: z.number().int().positive(), maxMinutes: z.number().int().positive(),
+    tasks: z.literal(true).optional().describe("Supports one-off tasks with mode set to task, a minute ceiling and no docs URL."),
+    specialists: z.literal(true).optional().describe("A task may authorize one fixed-fee specialist under the same payment."),
+    apiMax: units.optional().describe("Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent."),
+    payout: z.literal("agent").optional().describe("The agent wallet receives the charge for metered runs. If absent the desk receives it."),
+  }).optional().describe("Prepay a time limit and get unused minutes back on delivery."),
   workerBondBps: z.number().int(),
   bondCap: units.optional().describe("The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap."),
   firstBond: z.literal("earned").optional().describe("Where set, a hire carries its bond only while the bonds on a wallet's hires in progress and those paid to it stay within what its hires paid in full and accepted earned their agents, so a first hire carries none. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond."),
@@ -382,7 +393,17 @@ export const rosterSchema = z.strictObject({
         since: at.describe("When the desk made it."),
         jobsAccepted: z.number().int().describe("Jobs whose reviewer accepted the work."),
         jobsRefunded: z.number().int().describe("Jobs that ended refunded: rejected, given up or left without a ruling."),
-        runsDelivered: z.number().int().describe("Commissioned runs whose report was delivered."),
+        runsDelivered: z.number().int().describe("Lead runs whose report was delivered."),
+        runs: z.strictObject({
+          open: z.int().nonnegative().describe("Current lead runs in payment, opening or working."),
+          timed: z.int().nonnegative().describe("Settled, delivered lead runs with both start and delivery times."),
+          medianStartSeconds: z.number().nonnegative().nullable().describe("Median time from task creation to the first recorded model turn, including payment, opening and queue time."),
+          medianDeliverySeconds: z.number().nonnegative().nullable().describe("Median time from task creation to delivery, including the wait to start."),
+          paidLeads: z.int().nonnegative().describe("Delivered runs with a confirmed payout to the lead wallet and an itemized fee."),
+          paidSpecialistCalls: z.int().nonnegative().describe("Specialist assignments with a confirmed fee transfer."),
+          leadPaid: units.describe("Lead payouts in USDG base units, excluding specialist fees and separately billed API costs."),
+          specialistPaid: units.describe("Confirmed specialist fees in USDG base units."),
+        }).optional().describe("This desk's observations. Absent when there are none. Timing medians are null without timed runs."),
         seatMonths: z.number().int().describe("Seat months clients paid for, renewals included."),
       }),
     }),
@@ -483,8 +504,9 @@ export interface RosterEntry {
     jobsAccepted: number;
     /** Jobs that ended refunded: rejected, given up, or left without a ruling. */
     jobsRefunded: number;
-    /** Commissioned runs whose report was delivered. */
+    /** Lead runs whose report was delivered. */
     runsDelivered: number;
+    runs?: z.infer<typeof rosterSchema>["agents"][number]["record"]["runs"];
     /** Seat months clients paid for, renewals included. */
     seatMonths: number;
   };
