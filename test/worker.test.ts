@@ -2766,11 +2766,11 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   } });
   const { driver, runs } = keeping(() => "The model thinks every test passed.");
   const { worker } = workerIn(w, driver, { vault, net });
-  proof = await grokProof(w, send, worker);
+  proof = await grokProof(w, send, worker, "privateguest.example.com");
   assert.notEqual(await grokProof(w, send, worker, "other.example.com"), proof);
-  assert.equal(await grokProof(w, send, worker), proof);
+  assert.equal(await grokProof(w, send, worker, "privateguest.example.com"), proof);
   assert.equal(calls.length, 0);
-  const text = "/grok bot game play.example.com";
+  const text = "/grok bot game privateguest.example.com";
   const id = send(text);
   await worker.tick();
   const task = w.store.tasks.get(id)!;
@@ -2779,7 +2779,7 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   assert.match(task.deliverable!, /accepted the webhook/);
   assert.match(task.deliverable!, /may still skip/);
   assert.deepEqual(calls.map((r) => [r.method, r.url, r.headers.get("authorization")]), [
-    ["GET", "https://play.example.com/.well-known/shipped-agents.txt", null],
+    ["GET", "https://privateguest.example.com/.well-known/shipped-agents.txt", null],
     ["POST", url, `Bearer ${key}`],
   ]);
   const body = await calls[1]!.json() as { text: string };
@@ -2803,8 +2803,7 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   send("Continue with the usual work.");
   await worker.tick();
   assert.equal(runs.length, 1);
-  assert.ok(!runs[0]!.prompt.includes("accepted the webhook"));
-  assert.ok(!runs[0]!.prompt.includes("play.example.com"));
+  assert.doesNotMatch(runs[0]!.prompt, /accepted the webhook|privateguest/i);
   assert.equal(runs[0]!.tools.some((t) => t.name === "grok_qa"), false);
   assert.equal(calls.length, 2);
 });
@@ -2823,16 +2822,16 @@ test("Grok refuses invalid sites, missing credentials, bad proof and uncertain r
   } });
   const { driver, runs } = keeping();
   const { worker } = workerIn(w, driver, { vault, net });
-  const text = "/grok bot visit play.example.com";
+  const text = "/grok bot visit privateguest.example.com";
   const refuses = async (command: string, reason: RegExp) => {
     const id = send(command);
     await worker.tick();
     const task = w.store.tasks.get(id)!;
     assert.equal(task.state, "failed");
     assert.match(task.error!, reason);
-    assert.ok(!task.error!.includes("play.example.com"));
+    assert.doesNotMatch(task.error!, /privateguest/i);
   };
-  const line = await grokProof(w, send, worker);
+  const line = await grokProof(w, send, worker, "privateguest.example.com");
   await refuses(text, /BOT_URL/);
   vault.put("7", "shipped-grok", "BOT_KEY", key);
   vault.put("7", "shipped-grok", "BOT_URL", "https://api2.cursor.sh.evil.com/automations/webhook/qa");
