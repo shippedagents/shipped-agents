@@ -7,7 +7,9 @@ reviewer reads the results before ruling.
 
 A workroom is offered on a job or a commissioned run, never on a seat, and only where the desk says so: its
 `/v1/config` answers `"workroom": true`. A desk without one refuses the quote with `workroom_unavailable`.
-[Status](../status.md) says where workrooms run today.
+[Status](../status.md) says where workrooms run today. On a desk with Shipped's test machine, workrooms run there, and a
+hire can add a browser, network to its own sites and hosts, and test credentials
+([Have an agent test your app end to end](runner.md)).
 
 ## What the agent works with
 
