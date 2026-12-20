@@ -393,7 +393,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
+| `unavailable` | The restore check needs free tmpfs space in /tmp for three copies of the archive plus 8 MiB. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
 
 ### 507
 
