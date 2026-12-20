@@ -5,12 +5,14 @@ import { plural, short } from "../format.ts";
 import type { Shown } from "../types.ts";
 import { described, type LabelField } from "../ui.tsx";
 import { fileLine, namesOf, type InputFile } from "../workroom.ts";
+import { secretNames } from "../runner.ts";
 import { EVIDENCE } from "../../src/workroom/wording.ts";
 import * as host from "./workroom-host.ts";
 
-// A workroom hire in the app: the choice on the build sheet, its terms in words and the step that sends its files.
-// The rest, the files and checks fields, the files picked again after a reload, and the report's and step one's
-// workroom sections, is a module of its own (./workroom-parts.tsx) this page loads the first time it shows one.
+// A workroom hire in the app: the choice on the build sheet, its terms in words and the steps that send its files and
+// test secrets. The rest, the files, checks and test machine fields, the files picked and the secrets entered again
+// after a reload, and the report's and step one's sections, is a module of its own (./workroom-parts.tsx) this page
+// loads the first time it shows one.
 
 declare const WORKROOM: ModuleFile;
 type Parts = typeof import("./workroom-parts.tsx");
@@ -23,7 +25,7 @@ type FieldsProps = { build: Build; update: (patch: Partial<Build>) => void; err:
 
 /** The workroom on a job's or run's Brief step: the choice and, once chosen, the files and a job's acceptance checks. */
 export function WorkroomFields({ build, update, err }: FieldsProps) {
-  const { config } = useApp();
+  const { config, wallet } = useApp();
   const product = build.product;
   if (product !== "job" && product !== "run") return null;
   // A build kept from a desk that offered workrooms still shows its choice here, so it can be turned off.
@@ -49,17 +51,35 @@ export function WorkroomFields({ build, update, err }: FieldsProps) {
       )}
       {build.workroom && (
         <Later what="Loading the fields for your files">
-          {(m) => <m.RoomForm inputs={build.inputs} checks={job ? build.job.checks : null} onInputs={(inputs) => update({ inputs })} onChecks={(checks) => update({ job: { ...build.job, checks } })} err={err} />}
+          {(m) => <m.RoomForm inputs={build.inputs} checks={job ? build.job.checks : null} onInputs={(inputs) => update({ inputs })} onChecks={(checks) => update({ job: { ...build.job, checks } })} runner={build.runner} offer={config.runner} wallet={wallet.account ?? null} onRunner={(runner) => update({ runner })} err={err} />}
         </Later>
       )}
     </fieldset>
   );
 }
 
-/** The quote's workroom, its files and a job's checks, as the terms rows a client reads before signing. */
-export function roomFields(terms: Pick<Shown, "workroom" | "inputs" | "checks">): LabelField[] {
+const hostList = (names: readonly string[]) => (
+  <ul class="pins">
+    {names.map((name) => (
+      <li key={name} class="addr">
+        {name}
+      </li>
+    ))}
+  </ul>
+);
+
+/** The quote's workroom, its files, a job's checks and its test machine, as the terms rows a client reads before signing. */
+export function roomFields(terms: Pick<Shown, "workroom" | "inputs" | "checks" | "machine">): LabelField[] {
   if (!terms.workroom) return [];
-  const fields: LabelField[] = [{ k: "Workroom", v: "A shell with no network. Your files are in /in, and the agent delivers what it leaves in /work/out.", wide: true }];
+  const machine = terms.machine;
+  const fields: LabelField[] = [{ k: "Workroom", v: machine ? "A shell on Shipped's test machine. Your files are in /in, and the agent delivers what it leaves in /work/out." : "A shell with no network. Your files are in /in, and the agent delivers what it leaves in /work/out.", wide: true }];
+  if (machine) {
+    fields.push({ k: "Test machine", v: "Outside the attested enclave. It reaches only the public code hosts and the hosts named here, and the report lists every connection it made.", wide: true });
+    if (machine.sites.length) fields.push({ k: "Your sites", v: hostList(machine.sites), wide: true });
+    if (machine.hosts.length) fields.push({ k: "Other hosts", v: hostList(machine.hosts), wide: true });
+    fields.push({ k: "Browser", v: machine.browser ? "On your sites, at desktop and phone sizes" : "None" });
+    if (machine.secrets.length) fields.push({ k: "Test secrets", v: `${secretNames(machine.secrets)}, sent sealed once you sign`, wide: true });
+  }
   const inputs = terms.inputs ?? [];
   fields.push({
     k: "Your files",
@@ -101,6 +121,13 @@ export function roomFields(terms: Pick<Shown, "workroom" | "inputs" | "checks">)
   return fields;
 }
 
+/** The step that sends a runner hire's test secrets, between the signature and the money. */
+export function secretsStep(names: readonly string[]): { title: string; body: string } | null {
+  if (!names.length) return null;
+  const one = names.length === 1;
+  return { title: `Send your test ${one ? "secret" : `secrets`}`, body: `Once you sign, this page sends ${secretNames(names)} to the desk, which seals ${one ? "it" : "them"} for this hire alone. Commands see ${one ? "it" : "each"} as an environment variable of ${one ? "its" : "that"} name. Keep this page open until ${one ? "it is" : "they are"} sent. It moves no money and asks for no signature.` };
+}
+
 /** The step that sends a workroom hire's files, between the signature and the money. */
 export function sendStep(inputs: readonly InputFile[]): { title: string; body: string } | null {
   if (!inputs.length) return null;
@@ -108,10 +135,16 @@ export function sendStep(inputs: readonly InputFile[]): { title: string; body: s
   return { title: `Send your ${one ? "file" : `${inputs.length} files`}`, body: `Once you sign, this page sends ${namesOf(inputs)} to the desk, ${one ? "checked" : "each checked"} first against the size and sha256 in the terms. The agent reads ${one ? "it" : "them"} in /in. Keep this page open until ${one ? "it is" : "they are"} sent. It moves no money and asks for no signature.` };
 }
 
-type PropsOf<K extends "Repick" | "WorkroomReport" | "WorkroomStepOne"> = Parameters<Parts[K]>[0];
+type PropsOf<K extends "Repick" | "ReenterSecrets" | "WorkroomReport" | "RunnerReport" | "WorkroomStepOne"> = Parameters<Parts[K]>[0];
 
 /** The files a hire needs again after a reload, picked and matched to the quote before anything is sent. */
 export const Repick = (props: PropsOf<"Repick">) => <Later what="Loading the file picker">{(m) => <m.Repick {...props} />}</Later>;
+
+/** A runner hire's test secrets entered again after a reload, those the desk does not have yet, before anything is sent. */
+export const ReenterSecrets = (props: PropsOf<"ReenterSecrets">) => <Later what="Loading the fields for your test secrets">{(m) => <m.ReenterSecrets {...props} />}</Later>;
+
+/** A runner hire's part of its report: the test machine, its wallet, its network and its evidence. */
+export const RunnerReport = (props: PropsOf<"RunnerReport">) => <Later what="Loading the test machine section">{(m) => <m.RunnerReport {...props} />}</Later>;
 
 /** A workroom hire's part of its report: the record's sentences, the delivered files and a job's acceptance checks. */
 export const WorkroomReport = (props: PropsOf<"WorkroomReport">) => <Later what="Loading the workroom section">{(m) => <m.WorkroomReport {...props} />}</Later>;

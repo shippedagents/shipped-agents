@@ -2,24 +2,214 @@ import type { ComponentChildren } from "preact";
 import type { TaskView } from "../../src/client.ts";
 import type { WorkroomStep } from "../../src/delivery.ts";
 import type { WorkroomPart } from "../../src/envelope.ts";
-import type { CheckResult } from "../../src/lines.ts";
+import type { CheckResult, EvidenceFile } from "../../src/lines.ts";
 import type { Check } from "../../src/quote.ts";
+import type { RunnerPart } from "../../src/runner/part.ts";
+import type { RunnerForm, RunnerOffer } from "../runner.ts";
 import type { Shown } from "../types.ts";
 import type { CheckForm, InputFile } from "../workroom.ts";
-import { addInputs, Button, CHECK_SECONDS_MAX, CheckFailed, CHECKS_MAX, described, download, emptyCheck, EVIDENCE, Field, holds, INPUT_BYTES_MAX, INPUT_FILES_MAX, listOf, Loading, namesOf, Notice, plural, ProblemNotice, readFiles, repick, short, sizeText, useApp, useState } from "./workroom-host.ts";
+import { addInputs, Button, CHECK_SECONDS_MAX, CheckFailed, CHECKS_MAX, described, download, emptyCheck, EVIDENCE, Field, forgetSecrets, holds, holdSecret, hostsOf, INPUT_BYTES_MAX, INPUT_FILES_MAX, listOf, Loading, namesOf, Notice, plural, ProblemNotice, PROOF_PATH, readFiles, renameSecret, repick, SECRET_BYTES_MAX, secretValue, short, sizeText, TRUST, useApp, useState, withheldNote } from "./workroom-host.ts";
 
-// The parts of a workroom hire that only such a hire shows: the files and checks on the build sheet, the files picked
-// again after a reload, and what its report and step one say of the delivered files and a job's checks. The build
-// makes this a module of its own, which takes everything it uses from the app through ./workroom-host.ts, and the
-// app loads it the first time a page shows one of these parts (./workroom.tsx).
+// The parts of a workroom hire that only such a hire shows: the files, checks and test machine on the build sheet, the
+// files picked and the test secrets entered again after a reload, and what its report and step one say of the
+// delivered files, a job's checks and the test machine. The build makes this a module of its own, which takes
+// everything it uses from the app through ./workroom-host.ts, and the app loads it the first time a page shows one of
+// these parts (./workroom.tsx).
 
-/** The files and a job's acceptance checks, once the client has chosen a workroom. A run has no checks. */
-export function RoomForm({ inputs, checks, onInputs, onChecks, err }: { inputs: InputFile[]; checks: CheckForm[] | null; onInputs: (inputs: InputFile[]) => void; onChecks: (checks: CheckForm[]) => void; err: (field: string) => string | null | undefined }) {
+type RoomFormProps = {
+  inputs: InputFile[];
+  checks: CheckForm[] | null;
+  onInputs: (inputs: InputFile[]) => void;
+  onChecks: (checks: CheckForm[]) => void;
+  runner: RunnerForm;
+  offer: RunnerOffer | undefined;
+  wallet: string | null;
+  onRunner: (runner: RunnerForm) => void;
+  err: (field: string) => string | null | undefined;
+};
+
+/**
+ * The files, a job's acceptance checks and the test machine, once the client has chosen a workroom. A run has no
+ * checks. The test machine shows only while the desk says it is checked in, or when the build already asks for it.
+ */
+export function RoomForm({ inputs, checks, onInputs, onChecks, runner, offer, wallet, onRunner, err }: RoomFormProps) {
   return (
     <>
       <InputsField inputs={inputs} onChange={onInputs} error={err("inputs")} />
       {checks && <ChecksField checks={checks} onChange={onChecks} error={err("checks")} />}
+      {(offer?.live || runner.on) && <MachineField runner={runner} offer={offer} wallet={wallet} onChange={onRunner} err={err} />}
     </>
+  );
+}
+
+const utf8 = new TextEncoder();
+const FieldError = ({ id, error }: { id: string; error: string | null | undefined }) =>
+  error ? (
+    <p class="field-error" id={id} role="alert" tabIndex={-1}>
+      {error}
+    </p>
+  ) : null;
+
+/**
+ * The test machine: the sites the agent tests and the proof each must serve, the other hosts, the browser, and the
+ * test secrets by name and value. A part the desk does not offer shows only when the build already holds it, so it can
+ * be taken out. Values are typed into password fields and held in this page alone.
+ */
+function MachineField({ runner, offer, wallet, onChange, err }: { runner: RunnerForm; offer: RunnerOffer | undefined; wallet: string | null; onChange: (runner: RunnerForm) => void; err: (field: string) => string | null | undefined }) {
+  const [, setTyped] = useState(0);
+  const set = (patch: Partial<RunnerForm>) => onChange({ ...runner, ...patch });
+  const network = Boolean(offer?.network) || hostsOf(runner.sites).length > 0 || hostsOf(runner.hosts).length > 0;
+  const browser = Boolean(offer?.browser) || runner.browser;
+  const secrets = Boolean(offer?.secrets) || runner.secrets.length > 0;
+  const rename = (n: number, to: string) => {
+    renameSecret(runner.secrets[n]!, to);
+    set({ secrets: runner.secrets.map((name, i) => (i === n ? to : name)) });
+  };
+  const remove = (n: number) => {
+    forgetSecrets([runner.secrets[n]!]);
+    set({ secrets: runner.secrets.filter((_, i) => i !== n) });
+  };
+  const codeHosts = offer?.codeHosts ?? [];
+  return (
+    <section class="stack-sm" aria-labelledby="c-runner-title">
+      <h3 id="c-runner-title">
+        Test machine <span class="field-optional">Optional</span>
+      </h3>
+      <label class="check-row">
+        <input type="checkbox" {...described("c-runner", { hint: true, error: err("runner") })} checked={runner.on} onChange={(e) => set({ on: e.currentTarget.checked })} />
+        <span>Run the workroom on Shipped's test machine</span>
+      </label>
+      <div class="field-hint" id="c-runner-hint">
+        <p>The shell runs on a separate machine with network, where commands can also run in the background, such as a local anvil. That machine is outside the attested enclave, and the report says so.</p>
+        {codeHosts.length > 0 && <p>It always reaches the public code hosts: {listOf([...codeHosts])}.</p>}
+      </div>
+      <FieldError id="c-runner-error" error={err("runner")} />
+      {runner.on && (
+        <div class="stack">
+          {network && (
+            <>
+              <Field
+                id="c-runnerSites"
+                label="Your sites"
+                optional
+                hint={
+                  <>
+                    <p>Hosts the agent opens as pages and tests, one a line, up to {offer?.sitesMax ?? 5}, such as app.example.com.</p>
+                    {offer?.proof !== false && (
+                      <p>
+                        Each site must serve <span class="addr">https://&lt;site&gt;{PROOF_PATH}</span> with {wallet ? <span class="addr">{wallet}</span> : "your wallet's address"} on a line of its own. The desk reads it before it quotes, and the test machine reads it again when the work starts.
+                      </p>
+                    )}
+                  </>
+                }
+                error={err("runnerSites")}
+              >
+                <textarea class="mono" {...described("c-runnerSites", { hint: true, error: err("runnerSites") })} rows={2} style={{ minHeight: "64px" }} value={runner.sites} onInput={(e) => set({ sites: e.currentTarget.value })} placeholder="app.example.com" spellcheck={false} autoComplete="off" />
+              </Field>
+              <Field id="c-runnerHosts" label="Other hosts" optional hint={`Hosts the pages or commands need, such as an API or an RPC endpoint, one a line, up to ${offer?.hostsMax ?? 20}. They are never opened as pages.`} error={err("runnerHosts")}>
+                <textarea class="mono" {...described("c-runnerHosts", { hint: true, error: err("runnerHosts") })} rows={2} style={{ minHeight: "64px" }} value={runner.hosts} onInput={(e) => set({ hosts: e.currentTarget.value })} placeholder="api.example.com" spellcheck={false} autoComplete="off" />
+              </Field>
+            </>
+          )}
+          {browser && (
+            <div class="stack-sm">
+              <label class="check-row">
+                <input type="checkbox" {...described("c-runnerBrowser", { hint: true, error: err("runnerBrowser") })} checked={runner.browser} onChange={(e) => set({ browser: e.currentTarget.checked })} />
+                <span>Give the agent a browser on your sites</span>
+              </label>
+              <p class="field-hint" id="c-runnerBrowser-hint">
+                Chromium at desktop and phone sizes. Every step saves a screenshot for your report, and each session a video. Sign-ins use a test wallet made for the run, which signs sign-in messages and refuses every transaction.
+              </p>
+              <FieldError id="c-runnerBrowser-error" error={err("runnerBrowser")} />
+            </div>
+          )}
+          {secrets && (
+            <div class="stack-sm">
+              <h4 id="c-runnerSecrets-title">Test secrets</h4>
+              <div class="field-hint" id="c-runnerSecrets-hint">
+                <p>Credentials for the test alone, such as a testnet key or a staging account's password, up to {offer?.secretsMax ?? 10}. Commands see each as an environment variable of its name, and the agent is given the name only.</p>
+                <p>Values are never stored in your browser. They go to the desk, sealed, right after you sign. The record replaces a value wherever a command prints it as is, in hex or in base64. A command can still transform it, so give only credentials worth nothing outside the test.</p>
+              </div>
+              {runner.secrets.map((name, n) => {
+                const value = secretValue(name);
+                return (
+                  <div key={n} class="stack-sm">
+                    <div class="row">
+                      <Field id={`c-secret-${n}-name`} label={`Secret ${n + 1}: name`}>
+                        <input type="text" class="mono" id={`c-secret-${n}-name`} value={name} onInput={(e) => rename(n, e.currentTarget.value.toUpperCase())} placeholder="DEPLOYER_KEY" spellcheck={false} autoComplete="off" />
+                      </Field>
+                      <Field id={`c-secret-${n}-value`} label={`Secret ${n + 1}: value`}>
+                        <input
+                          type="password"
+                          class="mono"
+                          id={`c-secret-${n}-value`}
+                          value={value}
+                          disabled={!name}
+                          onInput={(e) => {
+                            holdSecret(name, e.currentTarget.value);
+                            setTyped((t) => t + 1);
+                          }}
+                          autoComplete="off"
+                          spellcheck={false}
+                        />
+                      </Field>
+                      <Button size="sm" kind="quiet" onClick={() => remove(n)}>
+                        Remove secret {n + 1}
+                      </Button>
+                    </div>
+                    {name && !value && <p class="field-hint">Enter its value before you sign.</p>}
+                    {utf8.encode(value).byteLength > SECRET_BYTES_MAX && <p class="field-hint">The value is over the {SECRET_BYTES_MAX.toLocaleString("en-GB")} bytes a test secret may be.</p>}
+                  </div>
+                );
+              })}
+              {runner.secrets.length < (offer?.secretsMax ?? 10) && (
+                <div>
+                  <Button size="sm" onClick={() => set({ secrets: [...runner.secrets, ""] })}>
+                    {runner.secrets.length ? "Add another test secret" : "Add a test secret"}
+                  </Button>
+                </div>
+              )}
+              <FieldError id="c-runnerSecrets" error={err("runnerSecrets")} />
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A runner hire's test secrets after a reload, which this page no longer holds and the desk does not have yet: entered
+ * again, and kept only once the client continues, so the fields stay put while they type. `atDesk` names those the
+ * desk has already.
+ */
+export function ReenterSecrets({ missing, atDesk, onEntered }: { missing: readonly string[]; atDesk: readonly string[]; onEntered: () => void }) {
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const one = missing.length === 1;
+  const ready = missing.every((name) => typed[name]);
+  const keep = () => {
+    for (const name of missing) holdSecret(name, typed[name] ?? "");
+    setTyped({});
+    onEntered();
+  };
+  return (
+    <Notice tone="gold" role="status" title={one ? `Enter ${missing[0]} again` : `Enter your ${missing.length} test secrets again`}>
+      <p>
+        {atDesk.length > 0 && `The desk already has ${listOf([...atDesk])}. `}This page keeps the values of your test secrets only while it is open, so after a reload it needs {one ? "this one" : "these"} again. Nothing is sent until you continue.
+      </p>
+      <div class="stack-sm">
+        {missing.map((name) => (
+          <Field key={name} id={`c-reenter-${name}`} label={name}>
+            <input type="password" class="mono" id={`c-reenter-${name}`} value={typed[name] ?? ""} onInput={(e) => setTyped({ ...typed, [name]: e.currentTarget.value })} autoComplete="off" spellcheck={false} />
+          </Field>
+        ))}
+        <div>
+          <Button onClick={keep} disabled={!ready}>
+            {one ? "Use this value" : "Use these values"}
+          </Button>
+        </div>
+      </div>
+    </Notice>
   );
 }
 
@@ -340,6 +530,163 @@ export function WorkroomStepOne({ step, terms }: { step: WorkroomStep; terms: Pi
         </>
       )}
       <p class="muted">Each hash is salted with the report's own salt. Once the report is released, this page checks every one against it.</p>
+    </section>
+  );
+}
+
+/** Why the test machine refused a connection, in the client's words. */
+const REFUSED: Record<string, string> = {
+  not_listed: "not on this hire's list",
+  private_address: "a private address",
+  dns_failed: "the name did not resolve",
+  port: "a port other than 443 or 80",
+  rate: "over the connection rate",
+  bytes: "over the data allowance",
+  connect_failed: "the connection failed",
+  bad_request: "a request the machine does not take",
+  proof: "the site's proof file did not name your wallet",
+};
+const KIND: Record<EvidenceFile["kind"], string> = { screenshot: "Screenshot", video: "Video", log: "Log", manifest: "List of files" };
+const times = (n: number) => (n === 1 ? "once" : `${n.toLocaleString("en-GB")} times`);
+
+/** What the test machine reported of its network: each host it reached, each it refused and why, and the bytes in all. */
+function Network({ egress }: { egress: NonNullable<RunnerPart["egress"]> }) {
+  return (
+    <>
+      {egress.hosts.length ? (
+        <table class="payments">
+          <caption class="caps">Hosts it reached</caption>
+          <thead>
+            <tr>
+              <th scope="col">Host</th>
+              <th scope="col">Connections</th>
+              <th scope="col">Received</th>
+              <th scope="col">Sent</th>
+            </tr>
+          </thead>
+          <tbody>
+            {egress.hosts.map((h) => (
+              <tr key={`${h.host}:${h.port}`}>
+                <td data-label="Host" class="addr">
+                  {h.host}
+                  {h.port === 443 ? "" : `:${h.port}`}
+                </td>
+                <td data-label="Connections">{h.connections.toLocaleString("en-GB")}</td>
+                <td data-label="Received">{sizeText(h.bytesIn)}</td>
+                <td data-label="Sent">{sizeText(h.bytesOut)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p class="muted">It reached no host.</p>
+      )}
+      <p>
+        In all, {sizeText(egress.bytesIn)} received and {sizeText(egress.bytesOut)} sent.
+      </p>
+      {egress.refused.length > 0 && (
+        <>
+          <h4>Connections it refused</h4>
+          <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
+            {egress.refused.map((r) => (
+              <li key={`${r.host}:${r.port}:${r.reason}`}>
+                <span class="addr">
+                  {r.host}
+                  {r.port && r.port !== 443 ? `:${r.port}` : ""}
+                </span>
+                , {REFUSED[r.reason] ?? r.reason}, {times(r.count)}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
+ * A runner hire's part of its report: the sentence on what the report claims of the test machine, the test wallet, the
+ * network it reported, and the evidence by file, with the archive saved only once it matches the report.
+ */
+export function RunnerReport({ task, part }: { task: TaskView; part: RunnerPart }) {
+  const { anon, session, connect, config } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const evidence = part.evidence;
+  const dropped = [part.dropped.screenshots && plural(part.dropped.screenshots, "screenshot"), part.dropped.videos && plural(part.dropped.videos, "video")].filter(Boolean) as string[];
+  const save = async () => {
+    const client = task.visibility === "parties" ? (session?.client ?? null) : anon;
+    if (!client) return void connect();
+    setBusy(true);
+    setError(null);
+    try {
+      const { tar } = await client.evidence(task.id, { allowUnattested: config.runtime === "dev" });
+      download(`evidence-${task.id}.tar`, new Uint8Array(tar), "application/x-tar");
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="section stack" aria-labelledby="runner-head">
+      <h2 id="runner-head">The test machine</h2>
+      <p>{TRUST}</p>
+      <dl class="terms">
+        <dt>Test wallet</dt>
+        <dd>{part.wallet ? <span class="addr">{part.wallet}</span> : "None used"}</dd>
+        <dt>Browser steps</dt>
+        <dd>{part.steps.toLocaleString("en-GB")}</dd>
+      </dl>
+      <div class="stack-sm">
+        <h3>Network</h3>
+        {part.egress ? <Network egress={part.egress} /> : <p class="muted">The test machine reported no network record for this workroom.</p>}
+      </div>
+      <div class="stack-sm">
+        <h3>Evidence</h3>
+        {evidence ? (
+          <>
+            <p>
+              {plural(evidence.files.length, "file")} from the browser, {sizeText(evidence.size)} as one tar archive. Its sha256 is{" "}
+              <span class="addr" title={evidence.sha256}>
+                {short(evidence.sha256)}
+              </span>
+              .
+            </p>
+            <ul class="files" aria-label="Evidence files">
+              {evidence.files.map((f) => (
+                <li key={f.name}>
+                  <span class="path">{f.name}</span>
+                  <span class="meta-line">
+                    {KIND[f.kind]} · {sizeText(f.bytes)} · sha256{" "}
+                    <span class="addr" title={f.sha256}>
+                      {short(f.sha256)}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {error instanceof CheckFailed ? (
+              <Notice tone="ink" role="alert" title="The evidence was not saved">
+                <p>{error.message}</p>
+              </Notice>
+            ) : error !== null ? (
+              <ProblemNotice error={error} onRetry={save} />
+            ) : null}
+            <div class="btn-row">
+              <Button busy={busy} onClick={save}>
+                Download the evidence
+              </Button>
+            </div>
+            <p class="field-hint">This page checks the archive's size, its sha256 and each file's against the report before it saves evidence-{task.id}.tar.{task.visibility === "parties" ? " Your wallet signs a read request first, as it did for the report." : ""}</p>
+          </>
+        ) : (
+          !part.evidenceNote && <p class="muted">No evidence is attached.</p>
+        )}
+        {part.evidenceNote && <p>{part.evidenceNote}</p>}
+        {dropped.length > 0 && <p class="muted">The browser left out {listOf(dropped)} at its limits.</p>}
+        {part.withheld > 0 && <p>{withheldNote(part.withheld)}</p>}
+      </div>
     </section>
   );
 }

@@ -17,7 +17,7 @@ import { viewerOf } from "../task.ts";
 import { listOf, summarize } from "../verdict.ts";
 import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
 import { txLink, useTerms } from "./task.tsx";
-import { WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
+import { RunnerReport, WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
 
 type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
@@ -663,6 +663,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
                 <Payments payments={d.payments} />
               </section>
               {d.workroom && <WorkroomReport task={task} part={d.workroom} terms={terms} />}
+              {d.runner && <RunnerReport task={task} part={d.runner} />}
             </>
           ) : (
             <header class="deliverable-head">

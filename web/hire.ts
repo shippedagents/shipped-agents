@@ -290,6 +290,11 @@ export function fieldOf(product: Product, code: string | null, detail: string): 
   if (code === "declined") return "brief";
   if (code === "workroom_unavailable" || code === "workroom_private" || code === "workroom_needed") return "workroom";
   if (code === "checks_job_only") return "checks";
+  if (code === "runner_unavailable") return "runner";
+  if (code === "runner_browser_off") return "runnerBrowser";
+  if (code === "runner_secrets_off") return "runnerSecrets";
+  if (code === "runner_network_off" || code === "site_unproven") return "runnerSites";
+  if (code === "bad_runner") return /secret/i.test(detail) ? "runnerSecrets" : /browser/i.test(detail) ? "runnerBrowser" : /runner\.hosts|as a host/.test(detail) ? "runnerHosts" : "runnerSites";
   // A refused field reads "inputs.0.name: …": the list it is in names the field.
   const lead = detail.split(":")[0]?.trim().split(".")[0];
   return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks", "notifyEmail"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;

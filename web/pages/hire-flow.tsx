@@ -13,7 +13,8 @@ import { listOf } from "../verdict.ts";
 import { Addr, Button, Disclosure, Loading, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
 import { shown as withWords, type Shown } from "../types.ts";
 import { filesFor, namesOf, unheld, type InputFile } from "../workroom.ts";
-import { Repick, roomFields, sendStep } from "./workroom.tsx";
+import { forgetSecrets, secretNames, secretsFor, unheldSecrets } from "../runner.ts";
+import { ReenterSecrets, Repick, roomFields, secretsStep, sendStep } from "./workroom.tsx";
 
 // One hire from its quote to the task: the terms in words, what the wallet will be asked, the checks, the review of
 // what is signed and paid, signing, paying or funding, and resuming after a reload. The quote page and the console's
@@ -159,8 +160,7 @@ function skillsField(terms: Pick<Shown, "catalog" | "skills" | "product">): Labe
 /** What the wallet will be asked, in order, for each kind of hire. */
 export function signSteps(terms: Shown, till: string | null, chain: string): { title: string; body: string }[] {
   const engagement = { title: "Sign the engagement", body: `An EIP-712 signature over the agent, your wallet, the desk, the dates and the terms' hash. The desk records it on the Engagement Registry on ${chain}, where it names your wallet as the client. It moves no money.` };
-  const send = sendStep(terms.inputs ?? []);
-  const files = send ? [send] : [];
+  const files = [secretsStep(terms.machine?.secrets ?? []), sendStep(terms.inputs ?? [])].filter((step) => step !== null);
   if (terms.product === "job") {
     const later = terms.review?.bondAfterFunding === true;
     return [
@@ -207,6 +207,17 @@ export interface Flow {
   repicked: () => void;
   /** The files are on their way to the desk. */
   sending: boolean;
+  /**
+   * A runner hire's test secrets this page holds no value for and the desk does not have yet, as after a reload: entered
+   * again before it goes on. Before the engagement is signed, every secret the page lacks.
+   */
+  secretsMissing: string[];
+  /** The test secrets the desk said it holds already, which the page does not ask for again. */
+  secretsAtDesk: string[];
+  /** The page is asking the desk which test secrets it holds. */
+  askingSecrets: boolean;
+  /** The test secrets are on their way to the desk. */
+  sendingSecrets: boolean;
 }
 
 /**
@@ -223,6 +234,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const [step, setStep] = useState<Progress["step"] | null>(null);
   const [, setPicked] = useState(0);
   const [desk, setDesk] = useState<{ signature: string; held: string[] } | null>(null);
+  const [deskSecrets, setDeskSecrets] = useState<{ signature: string; held: string[] } | null>(null);
   const flow = useRef<AbortController | null>(null);
   const now = useNow();
 
@@ -267,13 +279,32 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const asking = ask !== null && desk?.signature !== ask;
   const atDesk = desk !== null && desk.signature === hire.signature ? inputs.filter((f) => desk.held.includes(f.name)) : [];
   const missing = asking ? [] : lacking.filter((f) => !atDesk.includes(f));
+  const named = terms.machine?.secrets ?? [];
+  // The same for a runner hire's test secrets, whose values the page holds only while it is open.
+  const unvalued = hire.taskId ? [] : unheldSecrets(named);
+  const askSecrets = hire.signature && unvalued.length > 0 ? hire.signature : null;
+  useEffect(() => {
+    if (!askSecrets || deskSecrets?.signature === askSecrets) return;
+    let live = true;
+    anon.heldSecrets(hire.quote.quoteId, askSecrets).then(
+      (list) => live && setDeskSecrets({ signature: askSecrets, held: list.filter((s) => s.received).map((s) => s.name) }),
+      // A desk that cannot say is sent every secret again; it keeps the last of each.
+      () => live && setDeskSecrets({ signature: askSecrets, held: [] }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [hire.quote.quoteId, askSecrets]);
+  const askingSecrets = askSecrets !== null && deskSecrets?.signature !== askSecrets;
+  const secretsAtDesk = deskSecrets !== null && deskSecrets.signature === hire.signature ? named.filter((name) => deskSecrets.held.includes(name)) : [];
+  const secretsMissing = askingSecrets ? [] : unvalued.filter((name) => !secretsAtDesk.includes(name));
 
   async function start() {
     if (!session) {
       await connect();
       return;
     }
-    if (missing.length || asking) return;
+    if (missing.length || asking || secretsMissing.length || askingSecrets) return;
     setError(null);
     setStep(null);
     setLog([]);
@@ -298,7 +329,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
       setLog((l) => [...l, p.detail]);
     };
     try {
-      const options = { resume: hire, onProgress, signal: controller.signal, ...(inputs.length ? { files: filesFor(inputs) } : {}) };
+      const options = { resume: hire, onProgress, signal: controller.signal, ...(inputs.length ? { files: filesFor(inputs) } : {}), ...(named.length ? { secrets: secretsFor(named) } : {}) };
       const request = hire.request;
       const result =
         request.product === "job"
@@ -306,6 +337,8 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
           : request.product === "run"
             ? await session.client.commissionRun(request, { ...options, maxPrice: formatUsdg(BigInt(terms.price.amount)) })
             : await session.client.takeSeat(request, { ...options, maxPrice: formatUsdg(BigInt(terms.price.amount)), ...(beforePay ? { beforePay } : {}) });
+      // The desk holds every test secret once the hire is recorded, so this page lets go of the values.
+      forgetSecrets(named);
       saved.keep(result.hire);
       setHire({ ...result.hire });
       saved.note({ kind: "task", id: result.task.id, product: terms.product, title: terms.title, at: Math.floor(Date.now() / 1000) });
@@ -349,6 +382,10 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
     asking,
     repicked: () => setPicked((n) => n + 1),
     sending: step === "uploading",
+    secretsMissing,
+    secretsAtDesk,
+    askingSecrets,
+    sendingSecrets: step === "secrets",
   };
 }
 
@@ -360,7 +397,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
-  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet, missing, atDesk, asking, repicked, sending } = flow;
+  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet, missing, atDesk, asking, repicked, sending, secretsMissing, secretsAtDesk, askingSecrets, sendingSecrets } = flow;
   const terms = withWords(hire.quote.terms, hire.quote.private);
   const steps = signSteps(terms, config.till ?? null, chainName(config.chainId));
   const changed = error instanceof Error && (error.message === "account_changed" || error.message === "chain_changed");
@@ -381,8 +418,8 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
         <ReviewStep hire={hire} step={pending.step} steps={steps} onAnswer={answer} headingLevel={headingLevel} />
       ) : phase === "checking" || phase === "signing" ? (
         <section class="stack" aria-live="polite">
-          <Notice tone="gold" title={phase === "checking" ? "Checking the quote" : sending ? "Sending your files" : "Waiting on your wallet and the desk"}>
-            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : sending ? "Keep this page open until every file is sent. If it closes, open the quote again: it asks only for the files the desk does not have yet." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
+          <Notice tone="gold" title={phase === "checking" ? "Checking the quote" : sending ? "Sending your files" : sendingSecrets ? "Sending your test secrets" : "Waiting on your wallet and the desk"}>
+            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : sending ? "Keep this page open until every file is sent. If it closes, open the quote again: it asks only for the files the desk does not have yet." : sendingSecrets ? "Keep this page open until every test secret is sent. If it closes, open the quote again: it asks only for the secrets the desk does not have yet." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
           </Notice>
           {log.length > 0 && (
             <ol class="progress-log">
@@ -429,6 +466,8 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           ) : null}
           {!expired && !spent && asking && <Loading what="Checking which of your files the desk has" />}
           {!expired && !spent && missing.length > 0 && <Repick listed={terms.inputs ?? []} missing={missing} atDesk={atDesk} onPicked={repicked} />}
+          {!expired && !spent && askingSecrets && <Loading what="Checking which of your test secrets the desk has" />}
+          {!expired && !spent && secretsMissing.length > 0 && <ReenterSecrets missing={secretsMissing} atDesk={secretsAtDesk} onEntered={repicked} />}
           {headingLevel === 2 ? <h2 class="visually-hidden">What happens next</h2> : <h3 class="visually-hidden">What happens next</h3>}
           <ol class="sign-steps">
             {steps.map((s, i) => (
@@ -441,7 +480,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           {!spent && (
             <>
               <div class="btn-row">
-                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain) || missing.length > 0 || asking}>
+                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain) || missing.length > 0 || asking || secretsMissing.length > 0 || askingSecrets}>
                   {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
                 </Button>
                 {!hire.signature && (
@@ -450,7 +489,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
                   </Button>
                 )}
               </div>
-              <p class="field-hint">{missing.length > 0 ? `Pick ${namesOf(missing)} again to continue. Nothing is ${hire.signature ? "" : "signed or "}sent until you do.` : resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
+              <p class="field-hint">{missing.length > 0 ? `Pick ${namesOf(missing)} again to continue. Nothing is ${hire.signature ? "" : "signed or "}sent until you do.` : secretsMissing.length > 0 ? `Enter ${secretNames(secretsMissing)} again to continue. Nothing is ${hire.signature ? "" : "signed or "}sent until you do.` : resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
             </>
           )}
         </section>

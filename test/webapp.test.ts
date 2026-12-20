@@ -65,10 +65,12 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
- * is idle, the workroom's parts do once a page shows one, the skill checker does once a page checks a skill, and the run
- * check does once a page reads a run's findings report (docs/web.md).
+ * is idle, the workroom's parts do once a page shows one (the test machine's fields, its secrets entered again and its
+ * report section among them), the skill checker does once a page checks a skill, and the run check does once a page
+ * reads a run's findings report (docs/web.md). The test machine's checks on the build, its terms rows and the step that
+ * sends its secrets stay in the first load, as the workroom's own do.
  */
-const FIRST_LOAD = { raw: 1_241_088, brotli: 301_056 };
+const FIRST_LOAD = { raw: 1_251_328, brotli: 304_128 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and leaves the figure and its footage for later", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -101,7 +103,7 @@ test("the workroom's parts are a module of their own that imports nothing, which
   assert.ok(room, "the workroom module is a file of its own");
   const text = readFileSync(join(first.out, room.path), "utf8");
   const app = readFileSync(join(first.out, first.entry.js), "utf8");
-  for (const words of ["Add an acceptance check", "Choose the files", "Download the files", "Commands the agent ran", "The workroom stopped while this check ran."]) {
+  for (const words of ["Add an acceptance check", "Choose the files", "Download the files", "Commands the agent ran", "The workroom stopped while this check ran.", "Run the workroom on Shipped's test machine", "Download the evidence", "Use these values", "Connections it refused"]) {
     assert.ok(text.includes(words), `${words} is in the workroom module`);
     assert.ok(!app.includes(words), `${words} is not in the first load`);
   }

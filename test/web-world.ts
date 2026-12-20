@@ -107,9 +107,10 @@ const reply = (content: string) => {
 /** With `devWallet`, the desk serves its pages as a scripted desk does: with the development wallet on that key. */
 const settling = { pending: false };
 
-export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet, env = {} }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex; env?: Record<string, string> }) {
+export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet, env = {}, runner }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex; env?: Record<string, string>; runner?: NonNullable<Parameters<typeof hireWorld>[0]>["runner"] }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
+    runner,
     // A test sets `settling.pending` to have the next payments land while their settlement reports no receipt yet.
     facilitator: (inner) => ({
       ...inner,

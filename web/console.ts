@@ -11,6 +11,7 @@ import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 import { FIGURE_VERSION, FIGURE_VERSIONS, isSeed } from "../src/figure/version.ts";
 import { checksOf, checksProblem, inputsProblem, restoreChecks, restoreInputs, type InputFile } from "./workroom.ts";
+import { emptyRunner, restoreRunner, runnerFormOf, runnerOf, runnerProblems, type RunnerForm } from "./runner.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -43,6 +44,8 @@ export interface Build {
    */
   workroom: boolean;
   inputs: InputFile[];
+  /** A workroom on Shipped's test machine: its sites, hosts, browser and the names of its test secrets, never their values. */
+  runner: RunnerForm;
   /** Skills of the client's own for a seat, checked in the page; they upload once the seat is active. */
   uploads: Staged[];
   /** The seat this build became, once signed, while its uploads go up. */
@@ -76,7 +79,7 @@ export interface DraftFigure {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, caps: { model: "", spend: "", allSeats: "" }, renew: null, agent: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, caps: { model: "", spend: "", allSeats: "" }, renew: null, agent: null, workroom: false, inputs: [], runner: emptyRunner(), check: null, quoteId: null, confirmed: [], figure: null };
 };
 
 export function withFixedPrice(build: Build, config: Pick<DeskConfig, "prices" | "hire">): Build {
@@ -242,6 +245,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
     agent: typeof r.agent === "string" && /^\d{1,20}$/.test(r.agent) ? r.agent : null,
     workroom: r.workroom === true,
     inputs: restoreInputs(r.inputs),
+    runner: restoreRunner(r.runner),
     check: restoreCheck(r.check),
     quoteId: typeof r.quoteId === "string" && UUID.test(r.quoteId) ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
@@ -253,7 +257,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom" | "seats">;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom" | "seats"> & Partial<Pick<DeskConfig, "runner">>;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
@@ -271,7 +275,7 @@ export interface Context {
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
 const FIELDS: Record<StepKey, string[]> = {
   engagement: ["product"],
-  brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks"],
+  brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks", "runner", "runnerSites", "runnerHosts", "runnerBrowser", "runnerSecrets"],
   skills: ["skills"],
   terms: ["amount", "deadline", "reviewerWallet", "payees", "parts"],
   wallet: ["capModel", "capSpend", "capAllSeats"],
@@ -346,10 +350,10 @@ export function seatCapsOf(build: Pick<Build, "caps">): { model?: string; spend?
   return Object.fromEntries((["model", "spend", "allSeats"] as const).flatMap((k) => (build.caps[k].trim() ? [[k, build.caps[k].trim()]] : [])));
 }
 
-/** What stops a workroom from going into the quote: a desk that offers none, the files, or a job's checks. */
-function roomProblems(build: Build, config: Pick<DeskConfig, "workroom">): Errors {
+/** What stops a workroom from going into the quote: a desk that offers none, the files, a job's checks, or its test machine. */
+function roomProblems(build: Build, config: Pick<DeskConfig, "workroom"> & Partial<Pick<DeskConfig, "runner">>): Errors {
   if (!roomy(build)) return {};
-  const errors: Errors = {};
+  const errors: Errors = { ...runnerProblems(build.runner, config.runner) };
   if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
   const files = inputsProblem(build.inputs);
   if (files) errors.inputs = files;
@@ -372,7 +376,7 @@ export const openBuild = (build: Pick<Build, "product" | "workroom" | "job" | "r
 function roomOf(build: Build): Partial<Extract<QuoteInput, { product: "job" }>> {
   if (!roomy(build)) return {};
   const checks = build.product === "job" ? build.job.checks : [];
-  return { visibility: "parties", workroom: true, ...(build.inputs.length ? { inputs: build.inputs.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}), ...(checks.length ? { checks: checksOf(checks) } : {}) };
+  return { visibility: "parties", workroom: true, ...(build.inputs.length ? { inputs: build.inputs.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}), ...(checks.length ? { checks: checksOf(checks) } : {}), ...(build.runner.on ? { runner: runnerOf(build.runner) } : {}) };
 }
 
 /** Why a job cannot take skills that ask for secrets, said at the Skills step and the same as the desk's refusal. */
@@ -533,7 +537,7 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   const seeded = request.figure ? { id: request.figure.seed, version: request.figure.version } : null;
   base = { ...base, figure: draftFigureOf(seeded) ?? base.figure, agent: typeof r.agent === "string" ? r.agent : null };
   const text = (v: unknown) => (typeof v === "string" ? v : "");
-  const room = { workroom: r.workroom === true, inputs: restoreInputs(r.inputs) };
+  const room = { workroom: r.workroom === true, inputs: restoreInputs(r.inputs), runner: runnerFormOf(r.runner) };
   if (request.product === "job") {
     const council = r.reviewer === "council";
     const checks = ((r.checks as { command: string; timeoutSeconds: number }[] | undefined) ?? []).map((c) => ({ command: c.command, seconds: String(c.timeoutSeconds) }));
@@ -696,7 +700,7 @@ export function withLink(build: Build, { product, skills, job, run, figure }: Li
 /** True once the client has put anything in the build, so a link may no longer change it without asking. */
 export function hasContent(b: Build): boolean {
   const empty = emptyBuild();
-  return b.product !== null || b.brief.trim() !== "" || b.skills.length > 0 || b.uploads.length > 0 || b.workroom || b.inputs.length > 0 || b.quoteId !== null || b.seat !== null || JSON.stringify(b.job) !== JSON.stringify(empty.job) || JSON.stringify(b.run) !== JSON.stringify(empty.run);
+  return b.product !== null || b.brief.trim() !== "" || b.skills.length > 0 || b.uploads.length > 0 || b.workroom || b.inputs.length > 0 || b.runner.on || b.quoteId !== null || b.seat !== null || JSON.stringify(b.job) !== JSON.stringify(empty.job) || JSON.stringify(b.run) !== JSON.stringify(empty.run);
 }
 
 export interface Change {
