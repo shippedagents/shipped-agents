@@ -39,3 +39,22 @@ test("a workroom hire is private: public visibility is refused, its envelope car
   assert.equal(own.status, 200);
   assert.match(await own.text(), /Counted 1,204 rows, of which 3 are malformed\./);
 });
+
+test("with workrooms off the test machine, a quote naming runner and the test-secret routes answer exactly as before the machine existed", async () => {
+  const buyer = await h.client();
+  const request = { product: "run", client: buyer.address, docsUrl: "https://docs.product.test/start", brief: "Count the rows in my files and list the malformed ones, with their line numbers.", workroom: true };
+  // What the desk answered before the test machine: runner is no field it knows.
+  for (const runner of [{}, { sites: ["app.example.com"], browser: true }]) {
+    const named = await h.post("/v1/quotes", { ...request, runner });
+    assert.equal(named.status, 400);
+    assert.deepEqual(await named.json(), { error: "bad_request", detail: 'request: Unrecognized key: "runner"' });
+  }
+  const quote = (await h.quote(request)) as unknown as { quoteId: string; terms: Record<string, unknown> };
+  assert.equal("runner" in quote.terms, false, "and a workroom needs none");
+  const id = quote.quoteId;
+  for (const [method, path] of [["PUT", `/v1/quotes/${id}/secrets/DEPLOYER_KEY`], ["GET", `/v1/quotes/${id}/secrets`]] as const) {
+    const answer = await h.request(path, { method, headers: { "x-engagement-signature": "0x1234" }, ...(method === "PUT" ? { body: "0xabc" } : {}) });
+    assert.equal(answer.status, 404);
+    assert.deepEqual(await answer.json(), { error: "not_found", detail: `Nothing is at ${method} ${path}. The API is described at ${h.config.publicUrl}/openapi.json.` });
+  }
+});

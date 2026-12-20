@@ -21,7 +21,7 @@ import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
 import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
-import { buildQuote, checkRunner, type ClientModel, type RunnerOffers, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, checkRunner, type ClientModel, type RunnerOffers, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, quoteRequestWithoutRunner, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -188,7 +188,7 @@ export interface DeskDeps {
 
 /** What the desk knows of its test machine when it quotes, accepts or takes payment for a runner hire. */
 export interface RunnerDesk {
-  offers: RunnerOffers & { proof: boolean; perClientDay: number; perDay: number };
+  offers: RunnerOffers & { perClientDay: number; perDay: number };
   /** Whether a runner checked in lately, with the image the desk takes. */
   live: () => boolean;
   /** Why the client may not have these sites tested, or null when each site's proof file names its wallet. */
@@ -382,7 +382,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
-    // On a desk whose workrooms run on the test machine, every workroom needs the machine checked in.
+    // On a desk whose workrooms run on the test machine, every workroom says so in its terms, and needs the machine checked in.
+    if (request.product !== "seat" && request.workroom === true && runner && !request.runner) throw new DeskError(400, "runner_needed", `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.`);
     if (request.product !== "seat" && request.workroom === true && runner && !runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE, RUNNER_RETRY);
     if (request.product !== "seat" && request.runner) await runnerReady(request.runner, request.workroom === true, request.client);
     const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
@@ -404,7 +405,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   function parseQuote(input: unknown): QuoteRequest {
-    const parsed = quoteRequest.safeParse(input);
+    const parsed = (runner ? quoteRequest : quoteRequestWithoutRunner).safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
       const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
@@ -425,7 +426,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       throw error;
     }
     runnerTakes(client, "Nothing was quoted.");
-    if (!runner!.offers.proof || !asked.sites.length) return;
+    if (!asked.sites.length) return;
     const why = await runner!.proof(asked.sites, client);
     if (why) throw new DeskError(400, "site_unproven", `${why} Nothing was quoted.`);
   }

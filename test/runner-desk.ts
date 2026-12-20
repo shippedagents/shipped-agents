@@ -10,7 +10,7 @@ import type { Stream } from "../src/workroom/protocol.ts";
  * wire.authenticate, every answer MAC'd with wire.mac, each workroom's stream two byte logs with offsets. Opens stay
  * offered until the runner reports the workroom opened or closed, as the desk's open waits. Faults are injected per
  * route: `drop` closes the connection before the request is handled, `stored` after, `cut` sends half the answer's
- * body, and `badmac` MACs the answer with the wrong secret.
+ * body, and `badmac` MACs the answer with the wrong secret. Each beat answer says it came `from` one address.
  */
 
 export type Route = "beat" | "work" | "opened" | "down" | "up" | "closed";
@@ -35,14 +35,16 @@ interface Armed {
   when: (request: { offset: number; size: number }) => boolean;
 }
 
-export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { pinned: string; secret: Buffer; image: string; holdMs?: number }) {
+export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000, from = "86.12.34.56" }: { pinned: string; secret: Buffer; image: string; holdMs?: number; from?: string | null }) {
   const keys = parseRunnerKeys(pinned);
   const seen = new NonceCache();
   const rooms = new Map<string, Room>();
   const beats: Beat[] = [];
   const opened = new Map<string, Opened>();
   const closed = new Map<string, Closed>();
-  const offers: Open[] = [];
+  /** Opens as the desk sends them; a test may offer one that is not an open's shape. */
+  const offers: (Open | ({ instance?: string } & Record<string, unknown>))[] = [];
+  const pending = () => offers.filter((o) => !opened.has(o.instance ?? "") && !closed.has(o.instance ?? ""));
   const destroys: string[] = [];
   const stale = new Set<string>();
   const armed: Armed[] = [];
@@ -115,13 +117,13 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
     if (route === "beat") {
       const beat = beatSchema.parse(JSON.parse(body.toString("utf8")));
       beats.push(beat);
-      return answer(200, { now: Math.floor(Date.now() / 1000), stale: beat.rooms.filter((i) => stale.has(i)), image });
+      return answer(200, { now: Math.floor(Date.now() / 1000), seen: from, stale: beat.rooms.filter((i) => stale.has(i)), image });
     }
     if (route === "work") {
-      const ready = () => destroys.length > 0 || offers.some((o) => !opened.has(o.instance) && !closed.has(o.instance));
+      const ready = () => destroys.length > 0 || pending().length > 0;
       await hold(res, Math.min(holdMs, Number(url.searchParams.get("wait")) * 1000), ready);
       if (req.socket.destroyed) return;
-      const opens = offers.filter((o) => !opened.has(o.instance) && !closed.has(o.instance)).slice(0, 4);
+      const opens = pending().slice(0, 4);
       const work = { opens, destroys: destroys.splice(0, 8) };
       return answer(200, work);
     }
@@ -196,7 +198,7 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000 }: { 
     fired,
     authFailures,
     stale,
-    offer: (open: Open) => void (offers.push(open), wake()),
+    offer: (open: Open | Record<string, unknown>) => void (offers.push(open), wake()),
     destroy: (instance: string) => void (destroys.push(instance), wake()),
     /** Faults the next `times` requests on `route` that `when` picks. */
     fault: (route: Route, fault: Fault, { times = 1, when = () => true }: { times?: number; when?: (request: { offset: number; size: number }) => boolean } = {}) => void armed.push({ route, fault, times, when }),

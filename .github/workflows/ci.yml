@@ -458,3 +458,33 @@ jobs:
           done
         env:
           SA_FORK_TEST: "1"
+
+  # The runner service on a Mac like the one it serves from: its tests, the sandbox ones under sandbox-exec among them,
+  # and its macOS scripts' dry runs and shellcheck. Then the move onto a hidden user of its own, done for real (sudo
+  # needs no password here): the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read
+  # this one's files, and the undo script puts everything back. Hosted Apple Silicon runners have no nested
+  # virtualization, so no VM boots.
+  runner-macos:
+    name: Runner on macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Install vfkit and shellcheck
+        run: brew install vfkit shellcheck
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Test the runner
+        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-*.test.ts
+      - name: Move the runner to its own user and back
+        run: node --disable-warning=ExperimentalWarning --test test/runner-daemon.ts
+        env:
+          RUNNER_DAEMON: "1"

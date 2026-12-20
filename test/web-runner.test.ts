@@ -30,7 +30,7 @@ type Page = import("playwright-core").Page;
 const client = privateKeyToAccount(generatePrivateKey()).address;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
 const NOW = 1_800_000_000;
-const OFFER = { live: true, browser: true, network: true, secrets: true, proof: true, steps: 300, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: ["github.com", "registry.npmjs.org"] };
+const OFFER = { live: true, browser: true, network: true, secrets: true, steps: 300, waitSeconds: 600, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: ["github.com", "registry.npmjs.org"] };
 const config = {
   engagementRegistry: "0x0000000000000000000000000000000000000e01",
   till: "0x0000000000000000000000000000000000000e02",

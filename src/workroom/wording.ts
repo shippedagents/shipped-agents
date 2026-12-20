@@ -53,8 +53,11 @@ export const CHECKS_RESERVE = 300;
  */
 export const checksSetup = (inputBytes: number, archiveBytes: number) => 60 + Math.ceil(inputBytes / (1024 * 1024)) + Math.ceil(archiveBytes / (1024 * 1024));
 
-/** All that a job's acceptance checks may take after its work, in seconds: their setup and every check's full time. None without checks. */
-export const checksSeconds = (checks: readonly { timeoutSeconds: number }[], inputBytes: number, archiveMax: number) => (checks.length ? checksSetup(inputBytes, archiveMax) + checks.reduce((sum, c) => sum + c.timeoutSeconds, 0) : 0);
+/**
+ * All that a job's acceptance checks may take after its work, in seconds: their setup, the wait for a machine to open
+ * their workroom on (`wait`, a runner hire's), and every check's full time. None without checks.
+ */
+export const checksSeconds = (checks: readonly { timeoutSeconds: number }[], inputBytes: number, archiveMax: number, wait = 0) => (checks.length ? checksSetup(inputBytes, archiveMax) + wait + checks.reduce((sum, c) => sum + c.timeoutSeconds, 0) : 0);
 
 /** The longest one input file's upload may take, in seconds: a minute, and a second a MiB. */
 export const uploadSeconds = (bytes: number) => 60 + Math.ceil(bytes / (1024 * 1024));

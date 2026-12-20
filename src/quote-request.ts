@@ -185,6 +185,13 @@ export const quoteRequest = z.discriminatedUnion("product", [
 export type QuoteRequest = z.infer<typeof quoteRequest>;
 
 const [job, run, seat] = quoteRequest.options;
+
+/**
+ * The quote request on a desk whose workrooms do not run on Shipped's test machine: the same fields less runner, so a
+ * request that names one is refused as an unknown field, word for word as before the test machine existed.
+ */
+export const quoteRequestWithoutRunner = z.discriminatedUnion("product", [job.omit({ runner: true }), run.omit({ runner: true }), seat], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
+
 const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
 
 /** A brief as the client has written it before asking for a quote: the same fields, and the same limits, as a quote. */

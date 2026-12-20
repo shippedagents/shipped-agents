@@ -5,7 +5,7 @@ import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { runnerPartOf } from "../runner/part.ts";
-import { TRUST } from "../runner/wording.ts";
+import { ENCLAVE_COVERS, MACHINE_UNCHECKED, TRUST } from "../runner/wording.ts";
 import { readRegistry } from "../registry.ts";
 import { spendLogs, spentIn, type RefundOrder } from "../refund.ts";
 import type { checkRun } from "../runreport.ts";
@@ -60,7 +60,7 @@ const same = (a: unknown, b: unknown) => typeof a === "string" && typeof b === "
  * enclave, so no attestation covers it and no check can confirm it. The attestation covers the record of that work as
  * the agent received it.
  */
-export const UNATTESTED = { name: "test_machine", detail: "The browser and shell work ran on Shipped's test machine, outside the attested enclave, so no attestation covers it. Its screenshots, recordings and command records are as that machine reported them." } as const;
+export const UNATTESTED = { name: "test_machine", detail: MACHINE_UNCHECKED } as const;
 
 /** What the attestation covers: the deliverable and the whole transcript, delivery line included. */
 export const attestedData = (deliverableHash: Hash, transcriptHead: Hash) => hashOf(canonical({ deliverableHash, transcriptHead }));
@@ -193,11 +193,13 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       !d.workroom && "a workroom section beside it",
       r.wallet !== mine.wallet && "the test wallet",
       r.steps !== mine.steps && "the browser steps",
+      r.waited !== mine.waited && "the time waited for the test machine",
       canonical(r.egress) !== canonical(mine.egress) && "the network the test machine reported",
       canonical(r.evidence) !== canonical(mine.evidence) && "the evidence files",
       (r.evidenceNote !== mine.evidenceNote || canonical(r.dropped) !== canonical(mine.dropped) || r.withheld !== mine.withheld) && "what was left out",
     ].filter(Boolean);
-    add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, network and evidence files are the ones the record gives.");
+    add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, time waited, network and evidence files are the ones the record gives.");
+    // That the section is the record's says nothing of whether the machine did what the record says.
     notChecked.push({ ...UNATTESTED });
   }
 
@@ -476,7 +478,9 @@ export async function enclaveChecks(report: Report, context: EnclaveContext): Pr
     return { checks, notChecked, warnings, excused: [] };
   }
   const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
-  checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
+  // On a runner report the attestation covers what the enclave did and signed, never the test machine's own work.
+  const covers = report.deliverable?.runner ? ENCLAVE_COVERS : "The TDX quote carries this report's data under the deliverable tag.";
+  checks.push({ name: "enclave", ok: carries, detail: carries ? covers : "The TDX quote carries other report data than this report's." });
 
   const measuredAs = (quote: Hex | null) => {
     if (!quote) return false;

@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { z } from "zod";
-import { AUTH_HEADER, authorize, beatAnswerSchema, CHUNK_MAX, checkMac, END_HEADER, MAC_HEADER, OFFSET_HEADER, workSchema, type Beat, type BeatAnswer, type Closed, type Opened, type Work } from "../src/runner/wire.ts";
+import { AUTH_HEADER, authorize, beatAnswerSchema, CHUNK_MAX, checkMac, END_HEADER, MAC_HEADER, OFFSET_HEADER, openSchema, workSchema, type Beat, type BeatAnswer, type Closed, type Opened, type Work } from "../src/runner/wire.ts";
 
 /**
  * The runner's side of the channel (src/runner/wire.ts). Every request is signed with the runner's key, and every
@@ -20,6 +20,20 @@ export class DeskError extends Error {
 
 /** The desk no longer knows the workroom: it answered 404 or 410 on one of the workroom's paths. */
 export class RoomGone extends Error {}
+
+/**
+ * A work answer as the runner reads it: the lists checked as a whole, each item on its own, so one open the runner
+ * cannot read is set aside and the rest still run.
+ */
+const workListsSchema = workSchema.extend({ opens: z.array(z.unknown()).max(4), destroys: z.array(z.unknown()).max(8) });
+const instanceSchema = workSchema.shape.destroys.element;
+
+/** An item of a work answer that is not the shape the runner takes, with its instance when that much is readable. */
+export interface BadItem {
+  what: "open" | "destroy";
+  instance: string | null;
+}
+export type WorkAnswer = Work & { bad: BadItem[] };
 
 /** The desk's answer to an up request; not among the shared shapes yet. */
 const receivedSchema = z.object({ received: z.number().int().nonnegative() });
@@ -109,12 +123,24 @@ export function deskClient({ url, key, id, secret, fetch: send = fetch }: DeskOp
       expect(answer, [200], "a beat");
       return parse(beatAnswerSchema, answer, "a beat");
     },
-    /** Opens and destroys, held by the desk up to `wait` seconds while there are none. */
-    async work(wait: number, signal?: AbortSignal): Promise<Work> {
+    /** Opens and destroys, held by the desk up to `wait` seconds while there are none, and any item set aside. */
+    async work(wait: number, signal?: AbortSignal): Promise<WorkAnswer> {
       const answer = await call("GET", `/v1/runner/work?wait=${wait}`, { ms: wait * 1000 + HELD_EXTRA_MS, signal });
-      if (answer.status === 204) return { opens: [], destroys: [] };
+      if (answer.status === 204) return { opens: [], destroys: [], bad: [] };
       expect(answer, [200], "a work request");
-      return parse(workSchema, answer, "a work request");
+      const lists = parse(workListsSchema, answer, "a work request");
+      const work: WorkAnswer = { opens: [], destroys: [], bad: [] };
+      for (const item of lists.opens) {
+        const open = openSchema.safeParse(item);
+        if (open.success) work.opens.push(open.data);
+        else work.bad.push({ what: "open", instance: instanceSchema.safeParse((item as { instance?: unknown } | null)?.instance).data ?? null });
+      }
+      for (const item of lists.destroys) {
+        const instance = instanceSchema.safeParse(item);
+        if (instance.success) work.destroys.push(instance.data);
+        else work.bad.push({ what: "destroy", instance: null });
+      }
+      return work;
     },
     async opened(instance: string, opened: Opened, signal?: AbortSignal) {
       const answer = await call("POST", `${room(instance)}/opened`, { ...json(opened), signal });

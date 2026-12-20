@@ -64,10 +64,10 @@ import { turns as openTurns } from "./subagents/turns.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
 import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool, type ShellContext } from "./workroom/tool.ts";
 import { browserTool } from "./runner/tool.ts";
-import { collectEvidence } from "./runner/evidence.ts";
+import { collectEvidence, EVIDENCE_RESERVE } from "./runner/evidence.ts";
 import { runnerPartOf } from "./runner/part.ts";
 import { runnerSettings } from "./runner/settings.ts";
-import { CONDUCT, EVIDENCE_LOST } from "./runner/wording.ts";
+import { CONDUCT, EVIDENCE_LOST, UNPROVEN, UNPROVEN_DELIVERY } from "./runner/wording.ts";
 import type { RunnerOpen } from "./workroom/launcher.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
 
@@ -397,6 +397,15 @@ export const stoppedDelivery = (): Delivery => ({
   body: `${KEY_STOPPED} This delivery is the runtime's, written when the agent stopped, and the record shows the work done until then.`,
   stuck: [KEY_STOPPED],
 });
+/**
+ * The delivery the runtime writes when a runner job's workroom would not open because a site's proof failed: the
+ * client's to fix, so its reviewer rules on it, as on a job that stopped for the client's key.
+ */
+export const unprovenDelivery = (): Delivery => ({
+  summary: UNPROVEN_DELIVERY,
+  body: `${UNPROVEN_DELIVERY} This delivery is the runtime's, written when the agent stopped, and the record shows why.`,
+  stuck: [UNPROVEN_DELIVERY],
+});
 /** The latest a hire's work can wait for a lost key: a job's fund-by time before its bond, and a stop's lead before it ends. */
 export const keyLatest = (terms: Pick<Terms, "product" | "deadline" | "review">, state: TaskRow["state"], margin: number) =>
   terms.product !== "job" ? Infinity : state === "awaiting_funds" ? (terms.review?.fundBy ?? terms.deadline! - margin) : terms.deadline! - margin - STOP_LEAD;
@@ -508,9 +517,20 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, evidenceReserve = EVIDENCE_RESERVE, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; evidenceReserve?: number; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
   const now = clock;
   if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
+  /** The test machine's settings, where workrooms run on it: a runner hire's browser steps, and its wait for a machine. */
+  const runnerSet = runnerSettings(config.env);
+  /** Each task's workroom requests, one after another: a workroom takes one at a time, and the desk's waits on the agent's. */
+  const roomTurns = new Map<string, Promise<unknown>>();
+  function roomTurn<T>(task: string, work: () => Promise<T>): Promise<T> {
+    const next = (roomTurns.get(task) ?? Promise.resolve()).then(work);
+    const settled = next.catch(() => {});
+    roomTurns.set(task, settled);
+    void settled.then(() => roomTurns.get(task) === settled && roomTurns.delete(task));
+    return next;
+  }
   /** Tasks on a client's own key whose report waits for a desk key to read it. */
   const unread = new Set<string>();
   /**
@@ -1104,7 +1124,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const startedAt = saved ? saved.startedAt + (saved.heldAt === undefined ? 0 : now() - saved.heldAt) : now();
     const deadline = terms.product === "seat" ? null : terms.deadline;
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
-    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
+    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax, terms.runner ? (runnerSet?.waitSeconds ?? 0) : 0) : 0;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
     // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
     // to deliver come that much earlier.
@@ -1262,17 +1282,24 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   async function closeWorkroom(task: TaskRow, why: "delivered" | "failed") {
     const instance = runs.workroom(task.id);
     if (!instance) return;
+    // After any collection still under way from the run, so the record is opened once that one has written to it.
+    if (roomyOf(task) && termsOf(task).runner?.browser) await roomTurn(task.id, () => gather(task, instance, transcriptOf(task)));
     const tx = transcriptOf(task);
     const recorded = tx.lines().some((l) => l.type === "workroom_closed" && l.instance === instance);
-    const machine = roomyOf(task) ? termsOf(task).runner : undefined;
-    if (machine?.browser && files && !tx.lines().some((l) => l.type === "evidence" && l.instance === instance)) {
-      const room = rooms?.live(task.id, instance);
-      tx.add(room ? await collectEvidence(room, files.evidence, task.id) : { type: "evidence", instance, size: 0, sha256: null, files: [], wallet: null, dropped: { screenshots: 0, videos: 0 }, why: EVIDENCE_LOST });
-    }
     const closed = (await rooms?.close(task.id, why)) ?? null;
     files?.secrets?.drop(baseOf(task).quote_id);
     if (recorded) return;
     tx.add({ type: "workroom_closed", ...(closed ?? { instance, why, destroyed: null, tries: 0 }) });
+  }
+
+  /**
+   * Records a runner workroom's evidence, once: from the live workroom, or why there is none when it is gone. Called in
+   * the task's turn, so the collection and the agent's own requests never meet in the workroom.
+   */
+  async function gather(task: TaskRow, instance: string, tx: Transcript) {
+    if (!files || tx.lines().some((l) => l.type === "evidence" && l.instance === instance)) return;
+    const room = rooms?.live(task.id, instance);
+    tx.add(room ? await collectEvidence(room, files.evidence, task.id) : { type: "evidence", instance, size: 0, sha256: null, files: [], wallet: null, dropped: { screenshots: 0, videos: 0 }, why: EVIDENCE_LOST });
   }
 
   /** What a runner launcher opens a task's workroom with: the hire's network, browser and secrets, read only then. */
@@ -1497,6 +1524,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const roomy = roomyOf(task, terms);
     if (roomy && !(shell.on && rooms && files)) return NEVER_STARTED;
     const until = Math.min(limits.cutoff, limits.startedAt + shell.maxSeconds);
+    // A runner workroom with a browser keeps its last minutes for its evidence: the agent's tools stop before it ends.
+    const browsing = roomy && terms.runner?.browser === true;
+    const toolsUntil = browsing ? until - evidenceReserve : until;
+    const turn = <T>(work: () => Promise<T>) => (browsing ? roomTurn(task.id, work) : work());
     const bound = roomy ? runs.workroom(task.id) : null;
     if (bound && !rooms!.live(task.id, bound) && now() < until) {
       if (!tx.lines().some((l) => l.type === "workroom_closed" && l.instance === bound)) tx.add({ type: "workroom_closed", ...((await rooms!.close(task.id, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 }) });
@@ -1659,7 +1690,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
         sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
         record: (step) => void tx.add(step),
-        until: () => until,
+        until: () => toolsUntil,
+        life: () => until,
         lose: (why) => {
           lostWhy ??= why;
           halt.abort();
@@ -1668,8 +1700,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         opening: () => openingOf(task, terms, "build"),
         ...(terms.runner ? { machine: terms.runner } : {}),
       };
-      if (!terms.runner?.browser) return [shellTool(room)];
-      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSettings(config.env)?.steps ?? 300 })];
+      if (!browsing) return [shellTool(room)];
+      const inOrder = (spec: ToolSpec): ToolSpec => ({ ...spec, run: (input, call) => turn(() => spec.run(input, call)) });
+      return [inOrder(shellTool(room)), inOrder(browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSet?.steps ?? 300 }))];
     }
     const tools = [
       ...buildTools({
@@ -1740,7 +1773,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         lostWhy ??= why;
         halt.abort();
       };
-      tools[at] = { ...deliver, run: async (input, call) => (slot.get() ? deliver.run(input, call) : (await pack(task, tx, lose), deliver.run(input, call))) };
+      tools[at] = { ...deliver, run: async (input, call) => (slot.get() ? deliver.run(input, call) : (await turn(() => pack(task, tx, lose)), deliver.run(input, call))) };
     }
     // Once a workroom hire's run has used its workroom, every tool that reaches outside the desk closes, a skill's
     // whatever its name. Other hires' tools are left as they are.
@@ -1790,6 +1823,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
     const own = clientModelOf(task) !== null;
     const runner = driverOf(task, secrets);
+    // When the tools stop, the evidence is collected while the workroom still lives, even if the run goes on past its end.
+    const wrapUp = browsing
+      ? setTimeout(() => {
+          const instance = runs.workroom(task.id);
+          if (instance) void roomTurn(task.id, () => gather(task, instance, tx)).catch((error: Error) => log(`task ${task.id}: evidence: ${error.message.slice(0, 200)}`, "warn"));
+        }, Math.max(0, toolsUntil - now()) * 1000)
+      : null;
+    wrapUp?.unref();
     let outcome: Awaited<ReturnType<Driver["run"]>>;
     try {
       outcome = await runner.run({
@@ -1829,7 +1870,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       clientKeys?.stopped(keyScope(task), why);
       if (task.product === "job" && !round && !slot.get()) slot.put(stoppedDelivery());
       return KEY_STOPPED;
+    } finally {
+      // Once the run is over, the workroom's end is the desk's: it collects the evidence as it closes the workroom.
+      if (wrapUp) clearTimeout(wrapUp);
     }
+    // A site the client no longer proves is the client's doing, so a job's first delivery says so for its reviewer to rule
+    // on. Giving the job up would credit the client Shipped's bond for it.
+    if (lostWhy === UNPROVEN && task.product === "job" && !round && !slot.get()) slot.put(unprovenDelivery());
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
     if (part) return outcome.refusal ? PART_WHY.declined : (PART_STOPS[outcome.stop] ?? PART_WHY.stopped);

@@ -1,9 +1,11 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
+import { EVIDENCE_RESERVE } from "../runner/evidence.ts";
 import type { Egress } from "../runner/wire.ts";
 import { roomFor } from "./pool.ts";
 import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
-import { connect, transferMs, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
+import { connect, transferMs, WorkroomLost, type Scrub, type Stream, type Workroom } from "./protocol.ts";
+import { patternsOf, Scrubber, scrubJson } from "../../workroom/scrub.ts";
 
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
 export interface Opened extends Stream {
@@ -15,6 +17,8 @@ export interface Opened extends Stream {
   protocol?: 1 | 2;
   /** The browser's test wallet, on a runner workroom with a browser. */
   wallet?: string | null;
+  /** On the runner: how long the workroom waited for the test machine to take and open it, in seconds. */
+  waited?: number;
   /** What the runner reported of the workroom's network once it ended; null before then, or when it never said. */
   egress?: () => Egress | null;
   /**
@@ -42,6 +46,13 @@ export interface OpenOptions {
   until?: number;
   runner?: RunnerOpen;
 }
+
+/**
+ * A workroom its launcher's machine would not open for a reason of the hire's own: on the runner, a site's proof file
+ * that no longer names the client, or could not be read, as the workroom opened. The desk is not at fault, so a job's
+ * agent does not give the job up over it.
+ */
+export class OpenRefused extends Error {}
 
 /** An alert a launcher raises for the operator. */
 export interface LauncherAlert {
@@ -81,11 +92,13 @@ export interface Launcher {
 
 /**
  * Routes a launcher serves on the desk's API, mounted before the API's body limit, and which requests the per-address
- * rate limit leaves to the routes' own signature check.
+ * rate limit leaves to the routes' own signature check. `seen` is the address the desk sees a request come from, by its
+ * own rules for any caller, or null when it cannot tell.
  */
 export interface LauncherRoutes {
-  mount: (app: Hono) => void;
-  exempt: (header: string | undefined) => boolean;
+  mount: (app: Hono, seen?: (c: Context) => string | null) => void;
+  /** Whether a request is signed by a machine the launcher pins, checked in full before the rate limit is skipped for it. */
+  exempt: (c: Context) => Promise<boolean>;
 }
 
 const MIB = 1024 * 1024;
@@ -141,6 +154,7 @@ export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: 
   const inside = relative(resolve(dataDir), resolve(settings.dir));
   if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) return "SA_SHELL_DIR is inside SA_DATA_DIR. Put it outside: the clients' files and the delivered files stay out of the desk's data and its backups.";
   if (settings.archiveQuota < roomFor(settings.archiveMax)) return "SA_SHELL_ARCHIVE_QUOTA is smaller than one delivery's files (SA_SHELL_ARCHIVE_MAX), so no workroom hire could start.";
+  if (!beside && settings.maxSeconds <= 2 * EVIDENCE_RESERVE) return `SA_SHELL_MAX_SECONDS is ${settings.maxSeconds}; with the runner it must be above ${2 * EVIDENCE_RESERVE}. A workroom with a browser keeps its last ${EVIDENCE_RESERVE} seconds to hand over its evidence, and its agent needs at least as long again to work.`;
   // The run's cutoff already comes early by the checks' setup and timeouts. The margin, beyond the report's reserve, is
   // for what still runs after the cutoff and before the checks: a model turn in flight, and the last pack of /work/out.
   // It asks for the setup's time again, which is more than the pack alone may take.
@@ -148,6 +162,16 @@ export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: 
   const pack = Math.ceil(transferMs(settings.archiveMax) / 1000);
   if (margin <= floor) return `SA_DEADLINE_MARGIN_SECONDS is ${margin}; with workrooms it must be above ${floor}: ${CHECKS_RESERVE} seconds for a job's report and evidence after its checks, and ${floor - CHECKS_RESERVE} for what still runs after the work's cutoff and before the checks, a model turn in flight and the packing of the delivered files, which may take ${pack}.`;
   return null;
+}
+
+/**
+ * The desk's own scrubbing of a runner hire's secrets from its workroom's output and browser results, in the forms the
+ * test machine looks for them: the guest scrubs first, and the desk does not take its word for it.
+ */
+function scrubbing(secrets: Record<string, string>): { scrub?: Scrub } {
+  const patterns = patternsOf(secrets);
+  if (!patterns.length) return {};
+  return { scrub: { stream: () => new Scrubber(patterns), json: (value) => scrubJson(value, patterns) } };
 }
 
 /** How a workroom's life ended, as its `workroom_closed` line records it. */
@@ -332,6 +356,7 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
           log(`workroom ${opened.instance} of task ${task} lost: ${lost.message}`, "warn");
           if (live.get(task) === entry) gone.set(task, retire(task, entry, "lost"));
         },
+        ...(runner ? scrubbing(runner.secrets) : {}),
       });
       const deadline = setTimeout(() => {
         if (live.get(task) === entry) gone.set(task, retire(task, entry, "deadline"));
@@ -365,9 +390,9 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     },
     size: () => live.size,
     /** Where the task's live workroom runs, as its launcher said: empty when it said nothing. */
-    about(task: string): { slot?: number; image?: string; wallet?: string } {
+    about(task: string): { slot?: number; image?: string; wallet?: string; waited?: number } {
       const opened = live.get(task)?.opened;
-      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}), ...(opened?.wallet ? { wallet: opened.wallet } : {}) };
+      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}), ...(opened?.wallet ? { wallet: opened.wallet } : {}), ...(opened?.waited !== undefined ? { waited: opened.waited } : {}) };
     },
     /**
      * The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it, and the

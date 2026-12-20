@@ -3,9 +3,10 @@ import { createHash } from "node:crypto";
 import { shown } from "../hostile.ts";
 import type { Step } from "../lines.ts";
 import { ToolError, type Call, type ToolSpec } from "../tools.ts";
-import type { Closed, RunnerOpen, ShellSettings, Workrooms } from "./launcher.ts";
+import { OpenRefused, type Closed, type RunnerOpen, type ShellSettings, type Workrooms } from "./launcher.ts";
 import type { RunnerHire } from "../quote.ts";
 import { CODE_HOSTS } from "../runner/wire.ts";
+import { UNPROVEN } from "../runner/wording.ts";
 import { KEPT, WorkroomLost, WorkroomRefused, type Captured, type Exited, type Workroom } from "./protocol.ts";
 import { LOST, NEVER_STARTED } from "./wording.ts";
 
@@ -57,8 +58,13 @@ export interface ShellContext {
   /** Commands this run has sent, its current call included, across restarts. */
   sent: () => number;
   record: (step: Step) => void;
-  /** When the workroom's life ends, in unix seconds: the run's cutoff, or sooner. */
+  /** When the workroom's tools stop, in unix seconds: the run's cutoff, or sooner. */
   until: () => number;
+  /**
+   * When the workroom itself ends, where it outlasts its tools: a runner workroom with a browser keeps time after the
+   * agent's last command to hand over its evidence. `until` otherwise.
+   */
+  life?: () => number;
   /** Ends the run: its workroom never started or was lost, and the task fails with `why`. */
   lose: (why: string) => void;
   /** The client's files, each by name, size and sha256, and what puts them and the checks into a new workroom. */
@@ -149,7 +155,7 @@ export function roomOf(ctx: ShellContext) {
     }
     const limits = LIMITS(ctx.settings);
     try {
-      const room = await rooms.open(task, { until: ctx.until(), bind: state.bind, limits, ...(ctx.opening ? { runner: ctx.opening() } : {}) });
+      const room = await rooms.open(task, { until: (ctx.life ?? ctx.until)(), bind: state.bind, limits, ...(ctx.opening ? { runner: ctx.opening() } : {}) });
       const listed = ctx.inputs?.listed ?? [];
       ctx.record({ type: "workroom", instance: room.instance, ...rooms.about(task), limits, ...(listed.length ? { inputs: listed } : {}) });
       // The client's files and a job's checks go in only now, once the run is sealed.
@@ -158,6 +164,10 @@ export function roomOf(ctx: ShellContext) {
     } catch (error) {
       const instance = state.bound();
       if (instance) ctx.record({ type: "workroom_closed", ...((await rooms.close(task, "lost")) ?? { instance, why: "lost", destroyed: null, tries: 0 }) });
+      if (error instanceof OpenRefused) {
+        ctx.lose(UNPROVEN);
+        throw new ToolError("workroom_refused", `${error.message.slice(0, 300)} The run ends here.`);
+      }
       ctx.lose(NEVER_STARTED);
       throw new ToolError("workroom_unavailable", `The workroom could not be started (${(error as Error).message.slice(0, 160)}). The run ends here.`);
     }

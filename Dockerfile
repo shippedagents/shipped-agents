@@ -22,6 +22,8 @@ COPY package.json package-lock.json ./
 # keeps the compiler and its native binary. No package the desk runs is optional.
 RUN for try in 1 2 3; do npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund && break; [ "$try" = 3 ] && exit 1; sleep 30; done && npm cache clean --force
 COPY src ./src
+# The desk scrubs a runner hire's secrets from its workroom's output with the very scrubber the workroom runs.
+COPY workroom/scrub.ts ./workroom/scrub.ts
 COPY skills ./skills
 COPY --from=web /web-dist ./web/dist
 RUN mkdir -p /data

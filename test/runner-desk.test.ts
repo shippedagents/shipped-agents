@@ -2,22 +2,25 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { runnerLauncher } from "../src/runner/desk.ts";
-import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, type Open } from "../src/runner/wire.ts";
-import { runnerSettings } from "../src/runner/settings.ts";
-import { shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
+import { EVIDENCE_RESERVE } from "../src/runner/evidence.ts";
+import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, workSchema, type Open } from "../src/runner/wire.ts";
+import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
+import { OpenRefused, shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
-import { fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
+import { browsed, fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
+import { createHash } from "node:crypto";
 
 const BOUNDED = { timeout: 30_000 };
 const CLIENT = "0x00000000000000000000000000000000000C1E07";
 
-function desk({ waitSeconds = 5, now, ...options }: { waitSeconds?: number; now?: () => number; openedMs?: number; destroyWaitMs?: number; graceSeconds?: number } = {}) {
+function desk({ waitSeconds = 5, now, ...options }: { waitSeconds?: number; now?: () => number; openedMs?: number; destroyWaitMs?: number; graceSeconds?: number; forgetSeconds?: number } = {}) {
   const keys = runnerKeys();
-  const launcher = runnerLauncher({ settings: { ...keys.settings, waitSeconds }, ...(now ? { now } : {}), ...options });
+  const logs: string[] = [];
+  const launcher = runnerLauncher({ settings: { ...keys.settings, waitSeconds }, log: (text, level = "info") => logs.push(`${level} ${text}`), ...(now ? { now } : {}), ...options });
   const app = new Hono();
   launcher.routes.mount(app);
   const runner = fakeRunner(app, keys, now ? { now } : {});
-  return { keys, launcher, app, runner };
+  return { keys, launcher, app, runner, logs };
 }
 
 /** Takes the one workroom queued for the runner and says it opened. */
@@ -55,8 +58,9 @@ test("only a pinned runner's signed request is answered, once, within the clock'
     // A signature over another path does not carry to this one.
     const auth = authorize({ key: d.keys.own.sign, id: d.keys.own.id, method: "GET", path: "/v1/runner/work?wait=1" });
     assert.equal((await d.app.request("http://desk.test/v1/runner/work?wait=0", { headers: { [AUTH_HEADER]: auth.header } })).status, 401);
-    assert.equal(d.launcher.routes.exempt(auth.header), true);
-    assert.equal(d.launcher.routes.exempt(authorize({ key: other.sign, id: other.id, method: "GET", path: "/" }).header), false);
+    // Each refusal is counted, and none is a line in the log: anyone can send them.
+    assert.equal(d.launcher.refusals(), 6);
+    assert.deepEqual(d.logs.filter((line) => /refused/.test(line)), []);
   } finally {
     d.launcher.stop();
   }
@@ -68,7 +72,7 @@ test("a runner is live while its beats are fresh and boot the pinned image, and 
   try {
     assert.deepEqual([d.launcher.live(), d.launcher.offline(), d.launcher.free()], [false, true, 0]);
     const answer = (await d.runner.beat({ slots: 2, free: 2 })).json();
-    assert.deepEqual(answer, { now: at, stale: [], image: IMAGE });
+    assert.deepEqual(answer, { now: at, seen: null, stale: [], image: IMAGE });
     assert.deepEqual([d.launcher.live(), d.launcher.offline(), d.launcher.free()], [true, false, 2]);
     await d.runner.beat({ slots: 2, free: 2, accepting: false, why: "the disk is nearly full" });
     assert.deepEqual([d.launcher.live(), d.launcher.free()], [true, 0], "live but taking no work");
@@ -120,7 +124,9 @@ test("a runner workroom opens at protocol 2, its secrets sealed to the runner, a
     const room = await opening;
     assert.equal(instance, open.instance);
     assert.deepEqual(guest.seen.hellos, [2], "the hello goes at 2");
-    assert.deepEqual(rooms.about("task-1"), { image: IMAGE, wallet: "0x00000000000000000000000000000000000000a1" });
+    const { waited, ...about } = rooms.about("task-1");
+    assert.deepEqual(about, { image: IMAGE, wallet: "0x00000000000000000000000000000000000000a1" });
+    assert.ok(waited !== undefined && waited >= 0 && waited <= 2, "how long it waited for the runner");
     const ran = await room.exec("forge test", 30_000);
     assert.equal(ran.stdout.head.toString(), "ran forge test\n");
     assert.deepEqual(await room.spawn("anvil --port 8545"), { n: 1, pid: 4001 });
@@ -141,6 +147,58 @@ test("a runner workroom opens at protocol 2, its secrets sealed to the runner, a
     assert.equal(closed?.destroyed, true);
     assert.deepEqual(closed?.egress?.refused, [{ host: "tracker.example.net", port: 443, reason: "not_listed", count: 2 }], "the runner's egress record stays with the workroom");
     assert.deepEqual(d.launcher.rooms(), []);
+  } finally {
+    d.launcher.stop();
+  }
+});
+
+test("an open the runner could not read is never offered, so the other workrooms still reach it", BOUNDED, async () => {
+  const d = desk();
+  try {
+    await d.runner.beat({ slots: 2, free: 2 });
+    const until = Math.floor(Date.now() / 1000) + 600;
+    // Each value under the per-secret limit, but escaped in JSON and sealed, far past what an open carries.
+    const secrets = Object.fromEntries(Array.from({ length: 10 }, (_, n) => [`KEY_${n}`, "\u0001".repeat(4_096)]));
+    await assert.rejects(d.launcher.open("task-1", undefined, { until, runner: { network: null, browser: false, secrets, client: CLIENT } }), /^Error: The workroom's open is not in the runner's format \(secrets: Too big: expected string to have <=65536 characters\), so it was not offered\.$/);
+    const fine = d.launcher.open("task-2", undefined, { until, runner: { network: null, browser: false, secrets: { KEY: "value" }, client: CLIENT } });
+    const work = workSchema.parse(await d.runner.work(5));
+    assert.deepEqual(work.opens.map((o) => d.runner.secretsOf(o)), [{ KEY: "value" }]);
+    assert.deepEqual(d.launcher.rooms().map((r) => r.task), ["task-2"]);
+    await d.runner.opened(work.opens[0]!.instance);
+    await fine;
+  } finally {
+    d.launcher.stop();
+  }
+});
+
+test("the desk scrubs a runner hire's secrets from what its workroom answers, whatever the guest let through", BOUNDED, async () => {
+  const d = desk();
+  try {
+    await d.runner.beat();
+    const rooms = workrooms(d.launcher, { retries: [] });
+    const key = `0x${"5e".repeat(32)}`;
+    const password = "correct horse battery staple";
+    const opening = rooms.open("task-1", { until: Math.floor(Date.now() / 1000) + 600, bind: () => {}, limits: { commands: 5 }, runner: { network: null, browser: true, secrets: { DEPLOYER_KEY: key, STAGING_PASSWORD: password }, client: CLIENT } });
+    const open = await take(d.runner);
+    // A guest that scrubs nothing: the key as it is and as base64 wrapped at 76 columns, the password on stderr, and both in a page.
+    const wrapped = Buffer.from(`key=${key}\n`).toString("base64").replace(/.{1,76}/g, "$&\n");
+    const guest = scriptedGuest(open.instance, {
+      run: () => ({ stdout: `deploying with ${key}\n${wrapped}done\n`, stderr: `login ${password} ok\n` }),
+      browse: (action, step) => browsed(step, action, { title: `Signed in with ${password}`, snapshot: `- text "${key.slice(2)}"` }),
+    });
+    relay(d.runner, open.instance, guest.guest);
+    const room = await opening;
+    const ran = await room.exec("deploy", 30_000);
+    const out = ran.stdout.head.toString();
+    // In base64 only the characters the key alone fixes go, line break and all, as the guest's own scrubber does.
+    assert.equal(out, "deploying with [secret:DEPLOYER_KEY]\na2V5PT[secret:DEPLOYER_KEY]Qo=\ndone\n");
+    assert.equal(ran.stderr.head.toString(), "login [secret:STAGING_PASSWORD] ok\n");
+    // The desk's count and hash are of what it keeps, so the record checks out against itself.
+    assert.deepEqual([ran.stdout.bytes, ran.stdout.sha256], [Buffer.byteLength(out), createHash("sha256").update(out).digest("hex")]);
+    const page = await room.browse({ action: "look", session: "home" }, 30_000);
+    assert.equal(page.title, "Signed in with [secret:STAGING_PASSWORD]");
+    assert.doesNotMatch(JSON.stringify(page), new RegExp(`${key.slice(2)}|${password}`));
+    await rooms.close("task-1", "delivered").catch(() => {});
   } finally {
     d.launcher.stop();
   }
@@ -191,6 +249,34 @@ test("a workroom the runner stops touching for the grace period is lost, and the
   }
 });
 
+test("a workroom the desk asked to destroy is forgotten once its runner stays away past the bound, and the offline alert clears", BOUNDED, async () => {
+  let at = Math.floor(Date.now() / 1000);
+  const d = desk({ now: () => at, destroyWaitMs: 50, forgetSeconds: 600 });
+  try {
+    await d.runner.beat();
+    const opening = d.launcher.open("task-1", undefined, { until: at + 7_200 });
+    const open = await take(d.runner);
+    const opened = await opening;
+    // The runner goes away for good; the desk asks for the workroom to go, and nobody confirms it.
+    at += LIVE_SECONDS;
+    await assert.rejects(opened.destroy(), /not confirmed/);
+    assert.deepEqual(d.launcher.alerts().map((a) => a.kind), ["runner_offline"]);
+    at += 599;
+    d.launcher.sweep();
+    assert.deepEqual(d.launcher.rooms().map((r) => r.state), ["destroying"], "kept within the bound");
+    at += 2;
+    d.launcher.sweep();
+    assert.deepEqual(d.launcher.rooms(), []);
+    assert.deepEqual(d.launcher.alerts(), [], "nothing waits on the runner any more");
+    await opened.destroy();
+    assert.match(d.logs.join("\n"), new RegExp(`runner workroom ${open.instance} of task task-1: forgotten after 601 s with its runner away`));
+    // Should it come back holding the workroom, it is told to destroy it.
+    assert.deepEqual((await d.runner.beat({ rooms: [open.instance] })).json().stale, [open.instance]);
+  } finally {
+    d.launcher.stop();
+  }
+});
+
 test("a destroy is done once the runner closes the workroom; until then it fails and the tries go on", BOUNDED, async () => {
   const d = desk({ destroyWaitMs: 100 });
   try {
@@ -231,7 +317,7 @@ test("a workroom taken and never opened, or opened on another image, fails its o
     const turned = d.launcher.open("task-3", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
     const third = (await d.runner.work(5)).opens[0]!;
     await d.runner.closed(third.instance, { why: "refused", detail: "app.example.com does not name this client in its proof file" });
-    await assert.rejects(turned, /refused: app\.example\.com does not name/);
+    await assert.rejects(turned, (e: Error) => e instanceof OpenRefused && /^The runner refused to open the workroom: app\.example\.com does not name/.test(e.message));
   } finally {
     d.launcher.stop();
   }
@@ -272,14 +358,16 @@ test("the runner's settings: off unless the shell runs on the runner, every key 
   assert.equal(runnerSettings({ ...base, SA_SHELL: "0" }), null);
   assert.equal(runnerSettings({ ...base, SA_SHELL_LAUNCHER: "docker" }), null);
   const on = runnerSettings(base)!;
-  assert.deepEqual({ ...on, keys: on.keys.map((k) => k.id), secret: on.secret.toString("hex") }, { keys: [keys.own.id], image: IMAGE, secret: keys.secret.toString("hex"), browser: false, network: false, secrets: false, proof: true, steps: 300, perClientDay: 3, perDay: 20, waitSeconds: 600 });
+  assert.deepEqual({ ...on, keys: on.keys.map((k) => k.id), secret: on.secret.toString("hex") }, { keys: [keys.own.id], image: IMAGE, secret: keys.secret.toString("hex"), browser: false, network: false, secrets: false, steps: 300, perClientDay: 3, perDay: 20, waitSeconds: 600 });
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_KEYS: "" }), /needs SA_RUNNER_KEYS/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_IMAGE: "sha256:abc" }), /needs SA_RUNNER_IMAGE/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "" }), /needs SA_RUNNER_SECRET, an encrypted variable/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "00" }), /32 bytes/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_STEPS: "0" }), /SA_RUNNER_STEPS is a whole number/);
-  assert.equal(runnerSettings({ ...base, SA_RUNNER_PROOF: "0", SA_RUNNER_BROWSER: "1" })!.proof, false);
+  // Each site's proof file is always read: there is no setting to turn it off.
+  assert.equal("proof" in runnerSettings({ ...base, SA_RUNNER_PROOF: "0" })!, false);
+  assert.equal(RUNNER_SETTINGS.includes("SA_RUNNER_PROOF"), false);
   assert.throws(() => shellSettings({ SA_SHELL_LAUNCHER: "podman" }), /docker or runner/);
 });
 
@@ -290,4 +378,6 @@ test("a workroom in a CVM, or outside development mode, is allowed only with the
   assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }), null);
   assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }, { cvm: false }), null);
   assert.match(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_DIR: "/data/files" })!, /SA_SHELL_DIR is inside SA_DATA_DIR/, "the other checks hold with the runner too");
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_MAX_SECONDS: String(2 * EVIDENCE_RESERVE) }), `SA_SHELL_MAX_SECONDS is ${2 * EVIDENCE_RESERVE}; with the runner it must be above ${2 * EVIDENCE_RESERVE}. A workroom with a browser keeps its last ${EVIDENCE_RESERVE} seconds to hand over its evidence, and its agent needs at least as long again to work.`);
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_MAX_SECONDS: String(2 * EVIDENCE_RESERVE + 1) }), null);
 });

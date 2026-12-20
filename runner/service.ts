@@ -1,6 +1,6 @@
 import type { KeyObject } from "node:crypto";
-import { existsSync } from "node:fs";
-import { BEAT_SECONDS, WAIT_MAX, type Open } from "../src/runner/wire.ts";
+import { existsSync, statSync, truncateSync } from "node:fs";
+import { BEAT_SECONDS, NO_EGRESS, WAIT_MAX, type Open } from "../src/runner/wire.ts";
 import { backoff, pause, type Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import type { Desk, DeskError } from "./desk.ts";
@@ -12,8 +12,6 @@ import { gib, type Awake, type Machine } from "./machine.ts";
 import { startRoom, type Room, type RoomTimes } from "./room.ts";
 import { writeState, type VmRecord } from "./state.ts";
 
-/** Swap in use at which the runner takes no more work. */
-export const SWAP_MAX = 8 * 2 ** 30;
 /** A beat's image while none is installed: the desk takes no runner that boots it. */
 const NO_IMAGE = "0".repeat(64);
 /** Workrooms remembered after their end, so an open the desk offers again is not started twice. */
@@ -24,6 +22,9 @@ const LEFT_PAUSE_MS = 5_000;
 const HELD_PAUSE_MS = 1_000;
 /** How long `stop --now` waits for live workrooms to report their end before the runner exits anyway. */
 const STOP_WAIT_MS = 20_000;
+/** A VM's console log is emptied past this size, so a guest that prints without end cannot fill the disk. */
+export const CONSOLE_BYTES_MAX = 16 << 20;
+const GIB = 2 ** 30;
 
 export interface ServiceDeps {
   home: Home;
@@ -44,8 +45,9 @@ export interface ServiceDeps {
   times?: Partial<RoomTimes>;
   egressLimits?: EgressLimits;
   beatMs?: number;
-  /** How often the STOP file is looked for. */
+  /** How often the STOP file, the free disk and the VMs' console logs are looked at. */
   tickMs?: number;
+  consoleMaxBytes?: number;
 }
 
 /**
@@ -68,6 +70,13 @@ export function runnerService(deps: ServiceDeps) {
   let exit!: (code: number) => void;
   const exited = new Promise<number>((resolve) => (exit = resolve));
   let tick: NodeJS.Timeout | undefined;
+  let beaten!: () => void;
+  /** Settles once the desk answers a beat, and with it says the address this Mac is seen from. */
+  const firstBeat = new Promise<void>((resolve) => (beaten = resolve));
+  let seenWarned = false;
+  let watching = false;
+  /** Workrooms already stopped for the disk, so each is logged once. */
+  const diskStopped = new Set<string>();
 
   const save = () => writeState(home.state, { runner: finished ? null : deps.self, vms });
   const track = {
@@ -96,8 +105,6 @@ export function runnerService(deps: ServiceDeps) {
     try {
       const free = await deps.machine.diskFree(home.root);
       if (free < config.diskFloorGiB * 2 ** 30) return `Only ${gib(free)} GiB of disk is free, under the ${config.diskFloorGiB} GiB floor.`;
-      const swap = await deps.machine.swapUsed();
-      if (swap >= SWAP_MAX) return `Swap in use is ${gib(swap)} GiB, at or over 8 GiB.`;
       const level = await deps.machine.pressure();
       if (level >= config.pressureLevel) return `The kernel reports memory pressure (level ${level}).`;
     } catch (error) {
@@ -110,6 +117,12 @@ export function runnerService(deps: ServiceDeps) {
     const why = await holdBack();
     const answer = await desk.beat({ version: deps.version, image: config.image ?? NO_IMAGE, slots: config.slots, free: Math.max(0, config.slots - rooms.size), accepting: why === null, why: why?.slice(0, 200) ?? null, rooms: [...rooms.keys()].slice(0, 8) }, signal);
     deskImage = answer.image;
+    deps.policy.own.seen(answer.seen);
+    if (!answer.seen && !seenWarned) {
+      seenWarned = true;
+      log("warn", "seen_missing", {});
+    }
+    beaten();
     for (const instance of answer.stale) rooms.get(instance)?.stop("destroyed", "The desk no longer knows this workroom.");
     if (Math.abs(answer.now * 1_000 - Date.now()) > 30_000) log("warn", "clock_skew", { desk: answer.now, here: Math.floor(Date.now() / 1_000) });
   }
@@ -146,6 +159,7 @@ export function runnerService(deps: ServiceDeps) {
     log("info", "room_taken", { instance: open.instance, kind: open.kind, browser: open.browser, network: open.network !== null });
     void room.done.then(() => {
       rooms.delete(open.instance);
+      diskStopped.delete(open.instance);
       ended.add(open.instance);
       if (ended.size > ENDED_KEPT) ended.delete(ended.values().next().value!);
       checkDrain();
@@ -153,7 +167,16 @@ export function runnerService(deps: ServiceDeps) {
     return "taken";
   }
 
+  /** Tells the desk at once that an open it sent cannot run here, so the workroom is not left waiting for it. */
+  function refuseOpen(instance: string) {
+    if (rooms.has(instance) || ended.has(instance)) return;
+    ended.add(instance);
+    void desk.closed(instance, { why: "failed", detail: "The desk's open for this workroom is not the shape this runner takes.", egress: NO_EGRESS }).catch((error: unknown) => log("warn", "closed_unreported", { instance, why: "failed", kind: (error as DeskError).kind ?? "error" }));
+  }
+
   async function workLoop() {
+    // No work before the desk has answered a beat: until then the runner does not know the address it is seen from.
+    await Promise.race([firstBeat, new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))]);
     for (let attempt = 0; !signal.aborted; ) {
       let work;
       try {
@@ -168,10 +191,48 @@ export function runnerService(deps: ServiceDeps) {
       }
       for (const instance of work.destroys) rooms.get(instance)?.stop("destroyed", "The desk asked for the workroom to be destroyed.");
       const outcomes = new Set<string>();
+      for (const item of work.bad) {
+        log("error", "work_item_refused", { what: item.what, instance: item.instance });
+        if (item.what === "open" && item.instance) refuseOpen(item.instance);
+        outcomes.add("left");
+      }
       for (const open of work.opens) outcomes.add(await take(open));
       // An open the desk still offers comes straight back: ask again after a while, not at once.
       if (outcomes.has("left") && !outcomes.has("taken")) await pause(LEFT_PAUSE_MS, signal);
       else if (outcomes.has("held") && !outcomes.has("taken")) await pause(HELD_PAUSE_MS, signal);
+    }
+  }
+
+  /** Empties a VM's console log past its limit; vfkit may keep writing at its old offset, so blocks are what count. */
+  function trimConsole(room: Room) {
+    const path = room.console();
+    const max = deps.consoleMaxBytes ?? CONSOLE_BYTES_MAX;
+    const s = path ? statSync(path, { throwIfNoEntry: false }) : undefined;
+    if (!path || !s || s.blocks * 512 <= max) return;
+    truncateSync(path, 0);
+    log("warn", "console_trimmed", { instance: room.instance, bytes: s.blocks * 512 });
+  }
+
+  /** Each tick: destroys every live VM when the disk is under the hard floor, and keeps console logs in bounds. */
+  async function watch() {
+    if (watching || finished) return;
+    watching = true;
+    try {
+      const free = await deps.machine.diskFree(home.root);
+      if (free < config.hardFloorGiB * GIB) {
+        const detail = `Only ${gib(free)} GiB of disk was free, under the ${config.hardFloorGiB} GiB the runner keeps, so the workroom was stopped.`;
+        for (const room of rooms.values()) {
+          if (diskStopped.has(room.instance)) continue;
+          diskStopped.add(room.instance);
+          log("error", "disk_floor", { instance: room.instance, free });
+          room.stop("failed", detail);
+        }
+      }
+      for (const room of rooms.values()) trimConsole(room);
+    } catch (error) {
+      log("warn", "watch_failed", { error: (error as Error).message.slice(0, 160) });
+    } finally {
+      watching = false;
     }
   }
 
@@ -201,7 +262,10 @@ export function runnerService(deps: ServiceDeps) {
       log("info", "runner_started", { version: deps.version, image: config.image, slots: config.slots });
       checkDrain();
       if (finished) return exited;
-      tick = setInterval(checkDrain, deps.tickMs ?? 1_000);
+      tick = setInterval(() => {
+        checkDrain();
+        void watch();
+      }, deps.tickMs ?? 1_000);
       void beatLoop();
       void workLoop();
       return exited;

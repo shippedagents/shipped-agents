@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { Readable, Writable } from "node:stream";
 import type { Context, Hono } from "hono";
-import type { Launcher, LauncherAlert, Opened, OpenOptions } from "../workroom/launcher.ts";
+import { OpenRefused, type Launcher, type LauncherAlert, type Opened, type OpenOptions } from "../workroom/launcher.ts";
 import type { RunnerSettings } from "./settings.ts";
-import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, LIVE_SECONDS, mac, MAC_HEADER, NonceCache, OFFSET_HEADER, openedSchema, ROOM_GRACE_SECONDS, RUNNER_PROTOCOL, sealSecrets, WAIT_MAX, type Beat, type Closed, type Egress, type Open, type RunnerKey } from "./wire.ts";
+import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, LIVE_SECONDS, mac, MAC_HEADER, NonceCache, OFFSET_HEADER, openedSchema, openSchema, ROOM_GRACE_SECONDS, RUNNER_PROTOCOL, sealSecrets, WAIT_MAX, type Beat, type Closed, type Egress, type Open, type RunnerKey } from "./wire.ts";
 
 /**
  * The desk's side of the runner: a workroom launcher whose workrooms run on the runner's machine, and the routes that
@@ -19,12 +19,23 @@ import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSche
 const OPENED_MS = 240_000;
 /** How long a destroy waits for the runner to say the workroom is gone before it counts as not done yet. */
 const DESTROY_WAIT_MS = 15_000;
+/**
+ * How long the desk keeps a workroom it asked to destroy while its runner is away, in seconds. Past that it forgets
+ * it: the runner destroys every workroom it holds that the desk does not know, as stale, when it next checks in, and
+ * kills each VM a minute after its end whatever happens.
+ */
+const FORGET_SECONDS = 600;
 /** How much of a workroom's down log the runner may leave unread before the protocol's writes wait. */
 const DOWN_HIGH = 8 << 20;
 /** How much of a workroom's up stream the protocol may leave unread before an up request waits to be answered. */
 const UP_HIGH = 8 << 20;
 /** The most a request's body may be: a chunk, or a small JSON document. */
 const BODY_MAX = CHUNK_MAX + 4096;
+/**
+ * The most of a body read to check a request's signature before the rate limit has let it in: every request the runner
+ * sends but a large stream chunk, which waits for the limit's word like any other caller's.
+ */
+const PRECHECK_BYTES = 64 << 10;
 const SWEEP_MS = 5_000;
 const INSTANCE = /^[0-9a-f]{32}$/;
 
@@ -38,6 +49,8 @@ interface Room {
   open: Open | null;
   /** When the runner last touched the workroom: took it, opened it, or moved its stream. */
   touched: number;
+  /** When the desk asked for it to be destroyed; null before. */
+  destroying: number | null;
   wallet: string | null;
   image: string | null;
   closed: Closed | null;
@@ -79,13 +92,18 @@ export interface RunnerDeskOptions {
   openedMs?: number;
   destroyWaitMs?: number;
   graceSeconds?: number;
+  forgetSeconds?: number;
   sweepMs?: number;
 }
 
-export function runnerLauncher({ settings, log = () => {}, now = () => Math.floor(Date.now() / 1000), openedMs = OPENED_MS, destroyWaitMs = DESTROY_WAIT_MS, graceSeconds = ROOM_GRACE_SECONDS, sweepMs = SWEEP_MS }: RunnerDeskOptions) {
+export function runnerLauncher({ settings, log = () => {}, now = () => Math.floor(Date.now() / 1000), openedMs = OPENED_MS, destroyWaitMs = DESTROY_WAIT_MS, graceSeconds = ROOM_GRACE_SECONDS, forgetSeconds = FORGET_SECONDS, sweepMs = SWEEP_MS }: RunnerDeskOptions) {
   const runners = new Map<string, RunnerState>(settings.keys.map((key) => [key.id, { key, beat: null, at: 0 }]));
   const rooms = new Map<string, Room>();
-  const seen = new NonceCache();
+  const nonces = new NonceCache();
+  /** Requests the rate limit's check read and authenticated, so their route takes them as they are and spends no nonce twice. */
+  const prechecked = new WeakMap<Context, { body: Uint8Array; auth: Authenticated | AuthError }>();
+  /** Requests refused for their signature, counted for the operator: anyone can send them, so none is a log line. */
+  let refusals = 0;
   /** Everyone waiting for something to change: a beat, work queued, bytes down, a room opened or closed. */
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -151,7 +169,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         wanted?.();
       },
     });
-    return { instance, task, runner: null, state: "waiting", open: null, touched: now(), wallet: null, image: null, closed: null, down, up };
+    return { instance, task, runner: null, state: "waiting", open: null, touched: now(), destroying: null, wallet: null, image: null, closed: null, down, up };
   }
 
   /** The first `max` bytes of `chunks`, joining only the chunks they span. */
@@ -210,11 +228,24 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     notify();
   }
 
-  /** Opened workrooms nobody touched for the grace period are lost. A taken one has its own bound, to open. */
+  /** Marks the workroom for its runner to destroy, from now. */
+  function toDestroy(room: Room) {
+    room.state = "destroying";
+    room.destroying ??= now();
+  }
+
+  /**
+   * Opened workrooms nobody touched for the grace period are lost. A taken one has its own bound, to open. One the desk
+   * asked to destroy, whose runner stayed away past `forgetSeconds`, is forgotten, so nothing waits on a machine gone.
+   */
   function sweep() {
     const at = now();
-    for (const room of rooms.values()) {
+    for (const room of [...rooms.values()]) {
       if (room.state === "opened" && at - room.touched > graceSeconds) end(room, `the runner has not touched it for ${at - room.touched} s`);
+      if (room.state === "destroying" && at - room.destroying! > forgetSeconds && !live(runners.get(room.runner!)!)) {
+        log(`runner workroom ${room.instance} of task ${room.task}: forgotten after ${at - room.destroying!} s with its runner away; the runner destroys it as stale when it checks in`, "warn");
+        close(room, null);
+      }
     }
     if (anyLive()) offlineSince = null;
     else offlineSince ??= at;
@@ -225,6 +256,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
   /** The runner's workroom for `task` once it says it opened, waiting for a runner first when none can take one. */
   async function open(task: string, signal?: AbortSignal, { kind = "build", until = now() + 7_200, runner }: OpenOptions = {}): Promise<Opened> {
     signal?.throwIfAborted();
+    const asked = now();
     const room = newRoom(task);
     rooms.set(room.instance, room);
     const giveUp = (why: string) => {
@@ -239,9 +271,8 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         if (signal?.aborted) throw giveUp("The open was given up.");
         const chosen = room.state === "waiting" ? pick() : runners.get(room.runner!)!;
         if (room.state === "waiting" && chosen) {
-          room.runner = chosen.key.id;
-          room.state = "queued";
-          room.open = {
+          // Held to the runner's own format before it is offered: one open the runner cannot read would fail its every poll.
+          const open = openSchema.safeParse({
             instance: room.instance,
             kind,
             until,
@@ -250,7 +281,11 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
             browser: kind === "build" && runner?.browser === true,
             secrets: kind === "build" && runner && Object.keys(runner.secrets).length ? sealSecrets(chosen.key.seal, room.instance, runner.secrets) : null,
             client: runner?.client ?? "0x0000000000000000000000000000000000000000",
-          };
+          });
+          if (!open.success) throw giveUp(`The workroom's open is not in the runner's format (${open.error.issues.map((i) => `${i.path.join(".") || "open"}: ${i.message}`).join("; ").slice(0, 300)}), so it was not offered.`);
+          room.runner = chosen.key.id;
+          room.state = "queued";
+          room.open = open.data;
           notify();
         }
         if (room.state === "queued" && !live(chosen!)) {
@@ -275,7 +310,10 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         }
         await change(takenBy - Date.now(), signal);
       }
-      if (room.state !== "opened") throw new Error(`The runner could not open the workroom (${room.closed?.why ?? "closed"}${room.closed?.detail ? `: ${room.closed.detail.slice(0, 160)}` : ""}).`);
+      if (room.state !== "opened") {
+        const detail = room.closed?.detail ? `: ${room.closed.detail.slice(0, 160).replace(/\.$/, "")}` : "";
+        throw room.closed?.why === "refused" ? new OpenRefused(`The runner refused to open the workroom${detail}.`) : new Error(`The runner could not open the workroom (${room.closed?.why ?? "closed"}${detail}).`);
+      }
     } catch (error) {
       if (room.state === "waiting" || room.state === "queued") giveUp("");
       throw error;
@@ -285,6 +323,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       protocol: RUNNER_PROTOCOL,
       ...(room.image ? { image: room.image } : {}),
       wallet: room.wallet,
+      waited: now() - asked,
       input: room.down.input,
       output: room.up.output,
       egress: () => room.closed?.egress ?? null,
@@ -301,7 +340,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       notify();
       return;
     }
-    room.state = "destroying";
+    toDestroy(room);
     end(room, "destroyed on the desk's word", "info");
     notify();
     const by = Date.now() + destroyWaitMs;
@@ -317,17 +356,17 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     return status === 204 ? c.body(null, 204, all) : c.body(bytes as Uint8Array<ArrayBuffer>, status as 200, all);
   }
 
-  /** The request's body, refused past `BODY_MAX` before more of it is read. */
-  async function bodyOf(c: Context): Promise<Uint8Array | null> {
+  /** The request's body, refused past `max` before more of it is read. */
+  async function bodyOf(c: Context, max = BODY_MAX): Promise<Uint8Array | null> {
     const declared = Number(c.req.header("content-length") ?? 0);
-    if (declared > BODY_MAX) return null;
+    if (declared > max) return null;
     const stream = c.req.raw.body;
     if (!stream) return new Uint8Array();
     const parts: Uint8Array[] = [];
     let size = 0;
     for await (const chunk of stream as AsyncIterable<Uint8Array>) {
       size += chunk.length;
-      if (size > BODY_MAX) return null;
+      if (size > max) return null;
       parts.push(chunk);
     }
     return Buffer.concat(parts);
@@ -339,23 +378,45 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     return url.slice(url.indexOf("/", url.indexOf("//") + 2));
   };
 
+  type Authenticated = ReturnType<typeof authenticate>;
   type Signed = { runner: RunnerState; nonce: string; body: Uint8Array };
 
-  /** Checks the runner's signature, answering for it when it fails; null then. */
-  async function signed(c: Context): Promise<Signed | Response> {
-    const header = c.req.header(AUTH_HEADER);
-    // A refusal is MAC'd to the nonce the request claims, so a runner whose clock is off learns why from the desk.
-    const claimed = /^v1 [0-9a-f]{16} \d{1,12} ([0-9a-f]{32}) /.exec(header ?? "")?.[1] ?? "0".repeat(32);
-    const body = await bodyOf(c);
-    if (!body) return answer(c, 413, claimed, { error: "too_large", detail: `A request to the desk's runner routes is at most ${BODY_MAX} bytes.` });
+  /** The request's signature checked over `body`, its nonce spent; the refusal when it does not hold. */
+  function check(c: Context, body: Uint8Array): Authenticated | AuthError {
     try {
-      const { runner, nonce } = authenticate(header, { keys: settings.keys, method: c.req.method, path: sentPath(c), body, end: c.req.header(END_HEADER) ?? null, now: now(), seen });
-      return { runner: runners.get(runner.id)!, nonce, body };
+      return authenticate(c.req.header(AUTH_HEADER), { keys: settings.keys, method: c.req.method, path: sentPath(c), body, end: c.req.header(END_HEADER) ?? null, now: now(), seen: nonces });
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
-      log(`runner request refused: ${error.message}`, "warn");
-      return answer(c, 401, claimed, { error: "unauthorized", detail: `The desk refused the request: ${error.message}.` });
+      refusals++;
+      return error;
     }
+  }
+
+  /** Checks the runner's signature, answering for it when it fails. */
+  async function signed(c: Context): Promise<Signed | Response> {
+    // A refusal is MAC'd to the nonce the request claims, so a runner whose clock is off learns why from the desk.
+    const claimed = /^v1 [0-9a-f]{16} \d{1,12} ([0-9a-f]{32}) /.exec(c.req.header(AUTH_HEADER) ?? "")?.[1] ?? "0".repeat(32);
+    const pre = prechecked.get(c);
+    const body = pre?.body ?? (await bodyOf(c));
+    if (!body) return answer(c, 413, claimed, { error: "too_large", detail: `A request to the desk's runner routes is at most ${BODY_MAX} bytes.` });
+    const auth = pre?.auth ?? check(c, body);
+    if (auth instanceof AuthError) return answer(c, 401, claimed, { error: "unauthorized", detail: `The desk refused the request: ${auth.message}.` });
+    return { runner: runners.get(auth.runner.id)!, nonce: auth.nonce, body };
+  }
+
+  /**
+   * Whether the request is a pinned runner's, by its signature checked in full: never by the key id alone, which anyone
+   * can write. Only a body small enough to read before the rate limit is checked here; the route takes what was read.
+   */
+  async function exempt(c: Context): Promise<boolean> {
+    if (!runners.has(/^v1 ([0-9a-f]{16}) /.exec(c.req.header(AUTH_HEADER) ?? "")?.[1] ?? "")) return false;
+    const declared = c.req.header("content-length");
+    if (c.req.raw.body && (declared === undefined || Number(declared) > PRECHECK_BYTES)) return false;
+    const body = await bodyOf(c, PRECHECK_BYTES);
+    if (!body) return false;
+    const auth = check(c, body);
+    prechecked.set(c, { body, auth });
+    return !(auth instanceof AuthError);
   }
 
   const json = (body: Uint8Array): unknown => {
@@ -378,7 +439,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     return room;
   }
 
-  function mount(app: Hono) {
+  function mount(app: Hono, seenOf: (c: Context) => string | null = () => null) {
     app.post("/v1/runner/beat", async (c) => {
       const s = await signed(c);
       if (s instanceof Response) return s;
@@ -400,7 +461,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       });
       sweep();
       notify();
-      return answer(c, 200, s.nonce, { now: now(), stale, image: settings.image });
+      return answer(c, 200, s.nonce, { now: now(), seen: seenOf(c), stale, image: settings.image });
     });
 
     app.get("/v1/runner/work", async (c) => {
@@ -438,7 +499,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       if (room.state !== "taken") return answer(c, 409, s.nonce, { error: "not_taken", detail: "This workroom was not handed to this runner to open." });
       if (parsed.data.image !== settings.image) {
         log(`runner workroom ${room.instance}: opened on image ${parsed.data.image}, not ${settings.image}`, "warn");
-        room.state = "destroying";
+        toDestroy(room);
         notify();
         return answer(c, 410, s.nonce, { error: "wrong_image", detail: `The desk takes workrooms on image ${settings.image} only. Destroy this one.` });
       }
@@ -538,11 +599,9 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       const last = Math.max(0, ...[...runners.values()].map((r) => r.at));
       return [{ kind: "runner_offline", key: "runner", detail: `No runner has checked in with image ${settings.image.slice(0, 12)} ${last ? `since ${new Date(last * 1000).toISOString()}` : "since the desk started"}, and ${waiting.length} runner ${waiting.length === 1 ? "workroom waits" : "workrooms wait"} on one. Each waits up to SA_RUNNER_WAIT_SECONDS for a check-in, then its work fails and is refunded. Run shipped-runner doctor on the runner's machine.`, since }];
     },
-    routes: {
-      mount,
-      /** Whether a request names a runner this desk pins, so the per-address rate limit leaves it to the signature check. */
-      exempt: (header: string | undefined) => runners.has(/^v1 ([0-9a-f]{16}) /.exec(header ?? "")?.[1] ?? ""),
-    },
+    routes: { mount, exempt },
+    /** Requests refused for their signature since the desk started. */
+    refusals: () => refusals,
     /** Workrooms the desk holds for the runners, by state, and the egress of each the runner closed. For the tests and the operator. */
     rooms: () => [...rooms.values()].map((room) => ({ instance: room.instance, task: room.task, runner: room.runner, state: room.state })),
     sweep,

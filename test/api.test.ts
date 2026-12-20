@@ -50,6 +50,9 @@ test("a desk that sends no email updates has none of them: no field in its confi
   for (const method of ["GET", "POST"]) assert.doesNotMatch(await (await d.request("/notices/stop/abcdefghijklmnopqrstuvwx", { method })).text(), /email updates/i, method);
 });
 
+/** The routes only a desk whose workrooms run on the test machine serves. */
+const RUNNER_ONLY = ["put /v1/quotes/{id}/secrets/{name}", "get /v1/quotes/{id}/secrets"];
+
 test("every route the app serves is in the OpenAPI document, and nothing else is", () => {
   const served = new Set(
     (d.app.routes as { method: string; path: string }[])
@@ -58,7 +61,9 @@ test("every route the app serves is in the OpenAPI document, and nothing else is
   );
   const documented = new Set(ROUTES.map((r) => `${r.method} ${openapiPath(r.path)}`));
   assert.deepEqual([...served].filter((r) => !documented.has(r)), [], "served but not documented");
-  assert.deepEqual([...documented].filter((r) => !served.has(r)), [], "documented but not served");
+  // A runner hire's test secrets go only to a desk whose workrooms run on the test machine; this one answers as before it.
+  assert.deepEqual([...documented].filter((r) => !served.has(r) && !RUNNER_ONLY.includes(r)), [], "documented but not served");
+  assert.deepEqual(RUNNER_ONLY.filter((r) => served.has(r)), [], "the test machine's routes only where it runs");
   const doc = openapi(d.config) as { openapi: string; paths: Record<string, Record<string, { requestBody?: { content: Record<string, { schema: { oneOf?: unknown[] } }> } }>> };
   assert.equal(doc.openapi, "3.1.0");
   assert.equal(doc.paths["/v1/quotes"]!.post!.requestBody!.content["application/json"]!.schema.oneOf!.length, 3, "the quote body is the schema the desk parses");

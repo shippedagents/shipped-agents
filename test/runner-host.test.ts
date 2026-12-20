@@ -9,14 +9,14 @@ import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { parseRunnerKeys } from "../src/runner/wire.ts";
 import { main, parseMaps } from "../runner/cli.ts";
-import { configSchema, deskRefusal, loadConfig, machineRefusal } from "../runner/config.ts";
+import { configSchema, deskRefusal, diskRefusal, loadConfig, machineRefusal } from "../runner/config.ts";
 import { homeOf, jobDir, socketsOf } from "../runner/home.ts";
 import { addImage, imageCheck, imageIdOf, removeImage, verifyImage } from "../runner/images.ts";
 import { loadKeys } from "../runner/keys.ts";
 import { CMDLINE, vfkitArgs, vfkitLauncher } from "../runner/launcher.ts";
 import { logger, memoryLog } from "../runner/log.ts";
 import { caffeinate, parseSwapUsed, processStart } from "../runner/machine.ts";
-import { installPlan, plistText, uninstallPlan } from "../runner/plist.ts";
+import { installPlan, plistArguments, plistText, uninstallPlan } from "../runner/plist.ts";
 import { clearLeftovers, readState } from "../runner/state.ts";
 
 const BOUNDED = { timeout: 30_000 };
@@ -37,10 +37,10 @@ const scratch = () => {
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const MAC = { cores: 12, memory: 24 * 2 ** 30 };
 
-test("the settings take an https desk origin, at most two slots, and no VM bigger than half the cores or a quarter of the memory", () => {
+test("the settings take an https desk origin, one slot, and no VM bigger than half the cores or a quarter of the memory", () => {
   const dir = scratch();
   const path = join(dir, "config.json");
-  assert.deepEqual(loadConfig(path, MAC), { desk: "https://desk.shippedagents.com", image: null, slots: 1, cpus: 2, memoryMiB: 3072, workDiskMiB: 6144, rootDiskMiB: 4096, diskFloorGiB: 20, pressureLevel: 2, vfkit: "/opt/homebrew/bin/vfkit" });
+  assert.deepEqual(loadConfig(path, MAC), { desk: "https://desk.shippedagents.com", image: null, slots: 1, cpus: 2, memoryMiB: 3072, workDiskMiB: 6144, rootDiskMiB: 4096, diskFloorGiB: 20, hardFloorGiB: 6, pressureLevel: 4, vfkit: "/opt/homebrew/bin/vfkit" });
   const refused = (value: unknown, pattern: RegExp, options = {}) => {
     writeFileSync(path, JSON.stringify(value));
     assert.throws(() => loadConfig(path, MAC, options), pattern);
@@ -49,7 +49,7 @@ test("the settings take an https desk origin, at most two slots, and no VM bigge
   refused({ desk: "https://desk.shippedagents.com/v1" }, /origin alone/);
   refused({ desk: "https://user:pw@desk.shippedagents.com" }, /origin alone/);
   refused({ desk: "http://10.0.0.2:8080" }, /https only/, { testDesk: true });
-  refused({ slots: 3 }, /slots/);
+  refused({ slots: 2 }, /slots/);
   refused({ cpus: 7 }, /cpus is 7; this Mac has 12 cores, and a VM may take at most 6/);
   refused({ memoryMiB: 8192 }, /at most a quarter of this Mac's memory, 6144 MiB/);
   refused({ vfkit: "vfkit" }, /absolute path/);
@@ -58,6 +58,22 @@ test("the settings take an https desk origin, at most two slots, and no VM bigge
   assert.throws(() => loadConfig(path, MAC), /not valid JSON/);
   assert.equal(deskRefusal("http://127.0.0.1:4100", true), null);
   assert.equal(machineRefusal(configSchema.parse({ cpus: 6, memoryMiB: 6144 }), MAC), null);
+});
+
+test("the take-work disk floor has to leave room for the VM's disks to fill and the hard floor after them", () => {
+  const dir = scratch();
+  const path = join(dir, "config.json");
+  const refused = (value: unknown, pattern: RegExp) => {
+    writeFileSync(path, JSON.stringify(value));
+    assert.throws(() => loadConfig(path, MAC), pattern);
+  };
+  refused({ diskFloorGiB: 15 }, /diskFloorGiB is 15; it has to be at least 16: 10 GiB for the VM's disks and the 6 GiB hard floor\./);
+  refused({ diskFloorGiB: 20, workDiskMiB: 12_288 }, /at least 22/);
+  refused({ hardFloorGiB: 5 }, /hardFloorGiB/);
+  refused({ diskFloorGiB: 20, hardFloorGiB: 11 }, /at least 21: 10 GiB for the VM's disks and the 11 GiB hard floor/);
+  writeFileSync(path, JSON.stringify({ diskFloorGiB: 16 }));
+  assert.equal(loadConfig(path, MAC).diskFloorGiB, 16);
+  assert.equal(diskRefusal(configSchema.parse({})), null);
 });
 
 test("keys are made once, readable by this user only, and the desk secret is printed only when asked for, to stdout", async () => {
@@ -85,12 +101,17 @@ test("keys are made once, readable by this user only, and the desk secret is pri
   assert.equal(shown.err.join("\n").includes(secret), false);
   chmodSync(join(keys, "sign.pem"), 0o644);
   assert.throws(() => loadKeys(keys), /sign\.pem can be read by other users\. Run chmod 600 on it\./);
+  chmodSync(join(keys, "sign.pem"), 0o600);
+  chmodSync(keys, 0o750);
+  assert.throws(() => loadKeys(keys), /keys can be opened by other users\. Run chmod 700 on it\./);
+  chmodSync(keys, 0o700);
+  assert.equal(loadKeys(keys).pinned, pinned);
 });
 
 /** A VM image as CI ships it: its four files and SHA256SUMS, the root file system compressed when asked. */
-function imageDir(dir: string, { zstd = false } = {}) {
+function imageDir(dir: string, { zstd = false, rootfs = randomBytes(1 << 20) } = {}) {
   mkdirSync(dir, { recursive: true });
-  const files: Record<string, Buffer> = { "rootfs.img": randomBytes(1 << 20), vmlinux: randomBytes(4096), "initrd.img": randomBytes(2048), "image.json": Buffer.from('{"debian":"bookworm"}') };
+  const files: Record<string, Buffer> = { "rootfs.img": rootfs, vmlinux: randomBytes(4096), "initrd.img": randomBytes(2048), "image.json": Buffer.from('{"debian":"bookworm"}') };
   for (const [name, bytes] of Object.entries(files)) if (!(zstd && name === "rootfs.img")) writeFileSync(join(dir, name), bytes);
   const sums = Object.entries(files).map(([name, bytes]) => `${sha(bytes)}  ${name}\n`);
   if (zstd) {
@@ -134,6 +155,41 @@ test("an image whose root file system ships as rootfs.img.zst is unpacked and ch
   const { added } = await addImage(join(dir, "ci"), join(dir, "images"));
   assert.equal(added, true);
   assert.ok(readFileSync(join(dir, "images", id, "rootfs.img")).equals(files["rootfs.img"]!));
+});
+
+test("unpacking stops and leaves nothing behind once a packed file runs past its size, and a plain file over it is refused", async () => {
+  const dir = scratch();
+  const images = join(dir, "images");
+  const src = join(dir, "ci");
+  imageDir(src, { zstd: true, rootfs: Buffer.alloc(4 << 20) });
+  assert.ok(statSync(join(src, "rootfs.img.zst")).size < 4096, "four MiB of zeros pack into a few hundred bytes");
+  const caps = { "rootfs.img": 256 << 10, vmlinux: 1 << 20, "initrd.img": 1 << 20, "image.json": 1 << 10 };
+  await assert.rejects(addImage(src, images, { caps }), /^Error: rootfs\.img\.zst unpacks to more than 256 KiB, the most an image's rootfs\.img may be\.$/);
+  assert.deepEqual(readdirSync(images), [], "the half-unpacked file went with its folder");
+  await assert.rejects(addImage(src, images, { caps: { ...caps, "rootfs.img": 4 << 20, vmlinux: 1024 } }), /^Error: vmlinux is larger than 1 KiB/);
+  assert.deepEqual(readdirSync(images), []);
+  assert.equal((await addImage(src, images, { caps: { ...caps, "rootfs.img": 4 << 20 } })).added, true, "a file at its cap is taken");
+});
+
+test("serve takes --map only with a scripted desk on this machine and SHIPPED_RUNNER_TEST_DESK=1", async () => {
+  const dir = scratch();
+  const root = join(dir, "h");
+  mkdirSync(root, { recursive: true });
+  const run = async (desk: string, extra: Record<string, string>) => {
+    writeFileSync(join(root, "config.json"), JSON.stringify({ desk, cpus: 1, memoryMiB: 1024 }));
+    const err: string[] = [];
+    const code = await main(["serve", "--map", "app.example.com=127.0.0.1:8443"], { out: () => {}, err: (line) => err.push(line) }, { SHIPPED_RUNNER_HOME: root, SHIPPED_RUNNER_LOGS: join(dir, "logs"), ...extra });
+    return { code, err: err.join("\n") };
+  };
+  const refusal = /^--map is for a rehearsal against a scripted desk on this machine: it needs SHIPPED_RUNNER_TEST_DESK=1 and a desk at http:\/\/127\.0\.0\.1\. A runner with any other desk refuses it\.$/;
+  for (const [desk, env] of [["https://desk.shippedagents.com", {}], ["https://desk.shippedagents.com", { SHIPPED_RUNNER_TEST_DESK: "1" }], ["https://127.0.0.1", { SHIPPED_RUNNER_TEST_DESK: "1" }]] as const) {
+    const { code, err } = await run(desk, env);
+    assert.equal(code, 1);
+    assert.match(err, refusal, `${desk} ${JSON.stringify(env)}`);
+  }
+  assert.match((await run("http://127.0.0.1:4100", {})).err, /https only/, "a plain http desk needs the test switch before anything else");
+  const passed = await run("http://127.0.0.1:4100", { SHIPPED_RUNNER_TEST_DESK: "1" });
+  assert.match(passed.err, /keys.sign\.pem is missing/, "the map is let through, and serve goes on to the keys");
 });
 
 test("the image check hashes once, then notices a file that changed", BOUNDED, async () => {
@@ -182,31 +238,82 @@ test("leftovers: only a process whose pid and start time both match is stopped, 
   assert.deepEqual(readState(join(dir, "missing.json")), { runner: null, vms: [] });
 });
 
-test("the launchd agent runs the installed bundle at login, again after a failure, never after a clean exit, and never with --map", () => {
-  const home = homeOf({ SHIPPED_RUNNER_HOME: "/Users/someone/.shipped-runner", SHIPPED_RUNNER_LOGS: "/Users/someone/Library/Logs/shipped-runner" });
-  const text = plistText({ node: "/opt/homebrew/bin/node", home });
+test("the launchd agent runs the installed bundle in its sandbox with a cleared environment, at login, again after a failure, never after a clean exit, and never with --map", () => {
+  const home = homeOf({ SHIPPED_RUNNER_HOME: "/Users/someone/.shipped-runner", SHIPPED_RUNNER_LOGS: "/Users/someone/Library/Logs/shipped-runner" }, "/Users/someone");
+  const launch = { node: "/opt/homebrew/bin/node", bundle: "/Users/someone/.shipped-runner/app/shipped-runner.mjs", profile: "/Users/someone/.shipped-runner/sandbox.sb", home, user: "/Users/someone" };
+  const text = plistText(launch);
+  const args = [
+    "/usr/bin/env",
+    "-i",
+    "HOME=/Users/someone",
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    "LANG=en_US.UTF-8",
+    "TMPDIR=/Users/someone/.shipped-runner/tmp",
+    "/usr/bin/sandbox-exec",
+    "-f",
+    "/Users/someone/.shipped-runner/sandbox.sb",
+    "/opt/homebrew/bin/node",
+    "/Users/someone/.shipped-runner/app/shipped-runner.mjs",
+    "serve",
+  ];
+  assert.deepEqual(plistArguments(text), args);
   for (const want of [
     "<key>Label</key><string>com.shippedagents.runner</string>",
-    "<array>\n    <string>/opt/homebrew/bin/node</string>\n    <string>/Users/someone/.shipped-runner/app/shipped-runner.mjs</string>\n    <string>serve</string>\n  </array>",
+    `<array>\n${args.map((arg) => `    <string>${arg}</string>\n`).join("")}  </array>`,
     "<key>RunAtLoad</key><true/>",
     "<key>KeepAlive</key>\n  <dict>\n    <key>SuccessfulExit</key><false/>\n  </dict>",
     "<key>ProcessType</key><string>Standard</string>",
     "<key>StandardErrorPath</key><string>/Users/someone/Library/Logs/shipped-runner/launchd.log</string>",
   ])
     assert.ok(text.includes(want), want);
-  assert.equal(text.includes("--map"), false);
-  assert.ok(text.includes("<key>SHIPPED_RUNNER_HOME</key><string>/Users/someone/.shipped-runner</string>"), "a home off the default is named");
-  assert.equal(plistText({ node: "/n", home: homeOf({}) }).includes("EnvironmentVariables"), false, "the default home needs no variable");
-  assert.ok(plistText({ node: "/a&b", home }).includes("<string>/a&amp;b</string>"));
+  for (const absent of ["--map", "EnvironmentVariables", "UserName", "SSH_AUTH_SOCK", "SHIPPED_RUNNER_TEST_DESK"]) assert.equal(text.includes(absent), false, absent);
+  const moved = homeOf({ SHIPPED_RUNNER_HOME: "/srv/runner" }, "/Users/someone");
+  assert.deepEqual(plistArguments(plistText({ ...launch, home: moved })).slice(5, 7), ["TMPDIR=/srv/runner/tmp", "SHIPPED_RUNNER_HOME=/srv/runner"], "a home off the default is named inside env -i");
+  assert.ok(plistText({ ...launch, node: "/a&b" }).includes("<string>/a&amp;b</string>"));
 
   const plist = "/Users/someone/Library/LaunchAgents/com.shippedagents.runner.plist";
-  assert.deepEqual(installPlan({ bundle: "/build/shipped-runner.mjs", node: "/opt/homebrew/bin/node", home, uid: 501, plist }), [
+  assert.deepEqual(installPlan({ bundle: "/build/shipped-runner.mjs", node: "/opt/homebrew/bin/node", home, uid: 501, user: "/Users/someone", profile: "(version 1)", plist }), [
+    { mkdir: "/Users/someone/.shipped-runner/jobs" },
+    { mkdir: "/Users/someone/.shipped-runner/images" },
+    { mkdir: "/Users/someone/.shipped-runner/tmp" },
+    { mkdir: "/Users/someone/Library/Logs/shipped-runner" },
     { copy: ["/build/shipped-runner.mjs", "/Users/someone/.shipped-runner/app/shipped-runner.mjs"] },
+    { write: ["/Users/someone/.shipped-runner/sandbox.sb", "(version 1)"], mode: 0o444 },
     { write: [plist, text] },
     { run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true },
     { run: ["/bin/launchctl", "bootstrap", "gui/501", plist] },
   ]);
-  assert.deepEqual(uninstallPlan({ home, uid: 501, plist }), [{ run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true }, { remove: plist }, { remove: "/Users/someone/.shipped-runner/app/shipped-runner.mjs" }]);
+  assert.deepEqual(uninstallPlan({ home, uid: 501, plist }), [
+    { run: ["/bin/launchctl", "bootout", "gui/501/com.shippedagents.runner"], mayFail: true },
+    { remove: plist },
+    { remove: "/Users/someone/.shipped-runner/app/shipped-runner.mjs" },
+    { remove: "/Users/someone/.shipped-runner/sandbox.sb" },
+  ]);
+});
+
+test("the LaunchDaemon runs as the runner's own user and group, from its root-owned files, with the same wrapping", () => {
+  const user = "/private/var/_shippedrunner";
+  const prefix = "/usr/local/libexec/shipped-runner";
+  const home = homeOf({}, user);
+  const text = plistText({ node: `${prefix}/node`, bundle: `${prefix}/shipped-runner.mjs`, profile: `${prefix}/sandbox.sb`, home, user, daemon: "_shippedrunner" });
+  assert.ok(text.includes("  <key>Label</key><string>com.shippedagents.runner</string>\n  <key>UserName</key><string>_shippedrunner</string>\n  <key>GroupName</key><string>_shippedrunner</string>\n"));
+  assert.deepEqual(plistArguments(text), [
+    "/usr/bin/env",
+    "-i",
+    `HOME=${user}`,
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+    "LANG=en_US.UTF-8",
+    `TMPDIR=${user}/.shipped-runner/tmp`,
+    "/usr/bin/sandbox-exec",
+    "-f",
+    `${prefix}/sandbox.sb`,
+    `${prefix}/node`,
+    `${prefix}/shipped-runner.mjs`,
+    "serve",
+  ]);
+  assert.ok(text.includes(`<key>WorkingDirectory</key><string>${user}/.shipped-runner</string>`));
+  assert.ok(text.includes(`<key>StandardOutPath</key><string>${user}/Library/Logs/shipped-runner/launchd.log</string>`));
+  assert.ok(plistArguments(plistText({ node: "/n", bundle: "/b", profile: "/p", home, user, daemon: "_shippedrunner", testDesk: true })).includes("SHIPPED_RUNNER_TEST_DESK=1"), "CI's scripted desk needs the switch inside env -i");
 });
 
 test("vfkit gets block devices, two vsock bridges, a console file and a random source, and no network device or shared folder", () => {

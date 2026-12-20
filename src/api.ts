@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -25,7 +26,7 @@ import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import type { LauncherRoutes } from "./workroom/launcher.ts";
 import type { RunnerOffers } from "./quote.ts";
 import { mountSecrets as mountTestSecrets } from "./runner/secrets.ts";
-import { AUTH_HEADER, CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
+import { CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -163,7 +164,7 @@ export interface ApiDeps {
   /** The routes the runner polls, on a desk whose workrooms run on the runner's machine. */
   runnerRoutes?: LauncherRoutes | null;
   /** What that desk offers of its test machine, and whether a runner checked in lately. */
-  runner?: (RunnerOffers & { proof: boolean; steps: number; live: () => boolean }) | null;
+  runner?: (RunnerOffers & { steps: number; live: () => boolean }) | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
@@ -303,8 +304,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
-    // A pinned runner polls often; its routes check its signature on every request instead.
-    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && runnerRoutes.exempt(c.req.header(AUTH_HEADER))) return next();
+    // A pinned runner polls often: a request its signature shows is the runner's skips the per-address limit.
+    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && (await runnerRoutes.exempt(c))) return next();
     const ip = callerOf(c);
     const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {
@@ -340,8 +341,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     app.put("/v1/quotes/:id/inputs/:name", none);
     app.get("/v1/quotes/:id/inputs", none);
   }
-  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too.
-  runnerRoutes?.mount(app);
+  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too. The runner learns the address
+  // the desk sees it at, by the rules every caller's is read by, so it can keep its workrooms off its own network.
+  runnerRoutes?.mount(app, (c) => {
+    const ip = requests.get(c)?.ip ?? "";
+    const family = isIP(ip);
+    // An address the desk cannot read, or one of its own proxies, says nothing of where the runner is.
+    if (!family || proxies?.check(ip, family === 6 ? "ipv6" : "ipv4")) return null;
+    return ip;
+  });
   app.post("/v1/ops/backup/verify", async (c) => {
     if (!ops.verifyBackup) throw new DeskError(503, "unavailable", "Restore checks are unavailable.");
     c.header("cache-control", "no-store");
@@ -353,8 +361,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
-  // A runner hire's test secrets are a few KiB each, under the limit every request has.
-  mountTestSecrets(app, files?.secrets ?? null, async (quote, signature) => {
+  // A runner hire's test secrets are a few KiB each, under the limit every request has. A desk without the test machine
+  // serves no such route, as before it.
+  if (files?.secrets) mountTestSecrets(app, files.secrets, async (quote, signature) => {
     const row = store.quotes.get(quote);
     if (!row) return false;
     const message = messageFromJson(row.message);
@@ -526,7 +535,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       seats: "/v1/seats",
       sessionHoursMax: SESSION_HOURS,
     };
-    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, proof: runner.proof, steps: runner.steps, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, steps: runner.steps, waitSeconds: runner.waitSeconds, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every

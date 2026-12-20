@@ -751,7 +751,7 @@
                       "type": "boolean"
                     },
                     "runner": {
-                      "description": "On a desk whose workrooms run on Shipped's test machine: what a hire may ask of it with runner. The machine is outside the attested enclave.",
+                      "description": "On a desk whose workrooms run on Shipped's test machine: what a hire may ask of it with runner. The machine is outside the attested enclave. Each site a hire names must serve /.well-known/shipped-agents.txt with the client's wallet on a line of its own, read when the hire is quoted and again when its workroom opens.",
                       "type": "object",
                       "properties": {
                         "live": {
@@ -770,15 +770,17 @@
                           "type": "boolean",
                           "description": "Whether a hire may name test secrets."
                         },
-                        "proof": {
-                          "type": "boolean",
-                          "description": "Whether each site must serve /.well-known/shipped-agents.txt naming the client's wallet before the desk quotes."
-                        },
                         "steps": {
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991,
                           "description": "The most browser steps one run may take."
+                        },
+                        "waitSeconds": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "The longest a workroom waits for the test machine to open it, in seconds. A runner job's fund-by time comes that much earlier, and a job's acceptance checks allow it again for their own workroom."
                         },
                         "sitesMax": {
                           "type": "integer",
@@ -808,8 +810,8 @@
                         "browser",
                         "network",
                         "secrets",
-                        "proof",
                         "steps",
+                        "waitSeconds",
                         "sitesMax",
                         "hostsMax",
                         "secretsMax",
@@ -3024,7 +3026,7 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request). With runner: a test machine the desk does not offer as asked (bad_runner, runner_browser_off, runner_network_off, runner_secrets_off, or runner_unavailable on a desk without one), or a site whose proof file does not name the client (site_unproven).",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request). With runner: a test machine the desk does not offer as asked (bad_runner, runner_browser_off, runner_network_off, runner_secrets_off), a host that is not one of the sites or a subdomain of one (host_outside_sites), or a site whose proof file does not name the client (site_unproven). On a desk whose workrooms run on the test machine, a workroom quote without runner (runner_needed). On a desk without one, a request naming runner is refused as an unknown field (bad_request).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27610,7 +27612,7 @@
             }
           },
           "404": {
-            "description": "On a desk without a test machine, no_runner. Otherwise, without the client's signature over the quote, the same not_found for every request; with it, the terms name no secret by that name (not_in_terms).",
+            "description": "Without the client's signature over the quote, the same not_found for every request; with it, the terms name no secret by that name (not_in_terms). A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27752,7 +27754,7 @@
             }
           },
           "404": {
-            "description": "On a desk without a test machine, no_runner. Otherwise, without the client's signature over the quote, the same not_found for every request.",
+            "description": "Without the client's signature over the quote, the same not_found for every request. A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.",
             "content": {
               "application/json": {
                 "schema": {

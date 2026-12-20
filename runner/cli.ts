@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { basename, join, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { hostRefusal } from "../src/runner/wire.ts";
 import { pause, wallClock } from "./clock.ts";
-import { loadConfig, saveConfig } from "./config.ts";
+import { loadConfig, loopbackDesk, saveConfig } from "./config.ts";
 import { deskClient } from "./desk.ts";
 import { systemPolicy } from "./egress.ts";
 import { BUNDLE_NAME, homeOf, LABEL, type Home } from "./home.ts";
@@ -13,9 +14,11 @@ import { addImage, imageCheck, verifyImage } from "./images.ts";
 import { loadKeys, makeKeys, KEY_FILES } from "./keys.ts";
 import { vfkitLauncher } from "./launcher.ts";
 import { logger, type Log } from "./log.ts";
+import { ownAddresses } from "./own.ts";
 import { caffeinate, gib, processStart, thisMac, vfkitVersion } from "./machine.ts";
-import { describe, installPlan, plistPath, plistText, runPlan, uninstallPlan } from "./plist.ts";
-import { runnerService, SWAP_MAX } from "./service.ts";
+import { DAEMON_PLIST, describe, installPlan, plistArguments, plistPath, plistText, runPlan, uninstallPlan } from "./plist.ts";
+import { realPath, realPaths, sandboxProfile } from "./sandbox.ts";
+import { runnerService } from "./service.ts";
 import { alive, clearLeftovers, readState, writeState } from "./state.ts";
 import { VERSION } from "./version.ts";
 
@@ -27,8 +30,9 @@ const USAGE = `shipped-runner runs Shipped Agents workrooms in VMs on this Mac.
   shipped-runner doctor [--desk]           check this install; --desk also sends the desk a beat
   shipped-runner status                    whether the runner serves, and its VMs
   shipped-runner stop [--now]              drain and stop; --now destroys live VMs first
-  shipped-runner plist                     print the launchd agent
-  shipped-runner install [--bundle <file>] install the bundle and the launchd agent
+  shipped-runner plist [--daemon <user>]   print the launchd agent, or the LaunchDaemon for the runner's own user
+  shipped-runner sandbox                   print the sandbox profile the runner serves under
+  shipped-runner install [--bundle <file>] install the bundle, its sandbox profile and the launchd agent
   shipped-runner uninstall                 remove the launchd agent and the bundle
 
 Home: ${homeOf({}).root} (SHIPPED_RUNNER_HOME). Log: ${join(homeOf({}).logs, "runner.log")}.`;
@@ -49,6 +53,9 @@ function defaultBundle(): string {
   return basename(self) === BUNDLE_NAME ? self : fileURLToPath(new URL(`../ops/out/runner/${BUNDLE_NAME}`, import.meta.url));
 }
 
+/** The sandbox profile for this home and the user running this, for the node at `node`, kept at `profile`. */
+const profileFor = (home: Home, node: string, profile: string) => sandboxProfile(realPaths({ user: homedir(), home, node: dirname(realPath(node)), profile }));
+
 /** `--map host=127.0.0.1:8443`, rehearsal only: a public-looking name pointed at a test server on this machine. */
 export function parseMaps(values: string[]): Map<string, { address: string; port: number }> {
   const map = new Map<string, { address: string; port: number }>();
@@ -64,11 +71,19 @@ export function parseMaps(values: string[]): Map<string, { address: string; port
   return map;
 }
 
+/** Why `--map` may not be used, or null: only against a scripted desk on this machine, in a rehearsal. */
+export function mapRefusal(desk: string, env: NodeJS.ProcessEnv): string | null {
+  if (env.SHIPPED_RUNNER_TEST_DESK === "1" && loopbackDesk(desk)) return null;
+  return "--map is for a rehearsal against a scripted desk on this machine: it needs SHIPPED_RUNNER_TEST_DESK=1 and a desk at http://127.0.0.1. A runner with any other desk refuses it.";
+}
+
 async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io): Promise<number> {
   const config = loadConfig(home.config, thisMac, { testDesk: env.SHIPPED_RUNNER_TEST_DESK === "1" });
+  const refused = maps.length ? mapRefusal(config.desk, env) : null;
+  if (refused) throw new Error(refused);
+  const map = parseMaps(maps);
   const log = logger(home.logs, { echo: Boolean(process.stderr.isTTY) });
   const keys = loadKeys(home.keys);
-  const map = parseMaps(maps);
   for (const [host, to] of map) {
     log("warn", "rehearsal_map", { host, address: to.address, port: to.port });
     io.err(`REHEARSAL ONLY: ${host} is sent to ${to.address}:${to.port}. A runner that takes real work never runs with --map.`);
@@ -88,7 +103,7 @@ async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io)
     seal: keys.seal,
     desk: deskClient({ url: config.desk, key: keys.sign, id: keys.id, secret: keys.secret }),
     launcher: vfkitLauncher({ vfkit: config.vfkit, image: imageDir, cpus: config.cpus, memoryMiB: config.memoryMiB, workDiskMiB: config.workDiskMiB, rootDiskMiB: config.rootDiskMiB, processStart }),
-    policy: systemPolicy(map),
+    policy: systemPolicy(ownAddresses(), map),
     machine: thisMac,
     awake: caffeinate(),
     clock: wallClock,
@@ -142,17 +157,26 @@ async function doctor(home: Home, withDesk: boolean, env: NodeJS.ProcessEnv, io:
     line(free >= config.diskFloorGiB * 2 ** 30 ? "ok" : "fail", `disk: ${gib(free)} GiB free; the runner takes work above ${config.diskFloorGiB} GiB`);
     const swap = await thisMac.swapUsed();
     const pressure = await thisMac.pressure();
-    line(swap < SWAP_MAX && pressure < config.pressureLevel ? "ok" : "fail", `memory: ${gib(thisMac.memory)} GiB, ${gib(swap)} GiB of swap in use, kernel pressure level ${pressure}`);
+    line(pressure < config.pressureLevel ? "ok" : "fail", `memory: ${gib(thisMac.memory)} GiB, ${gib(swap)} GiB of swap in use, kernel pressure level ${pressure}`);
   } catch (error) {
     line("fail", `The Mac's disk or memory could not be read: ${(error as Error).message}`);
   }
-  const plist = plistPath();
+  const daemon = existsSync(DAEMON_PLIST);
+  const plist = daemon ? DAEMON_PLIST : plistPath();
   if (!existsSync(plist)) line("note", `The launchd agent is not installed (${plist}). Install it with: shipped-runner install`);
   else {
     const text = readFileSync(plist, "utf8");
-    const node = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>/.exec(text)?.[1] ?? "";
-    const matches = text === plistText({ node, home }) && existsSync(node);
-    line(matches ? "ok" : "fail", matches ? `launchd agent ${plist} runs ${join(home.app, BUNDLE_NAME)} with ${node}` : `${plist} is not the agent for this install. Run: shipped-runner install`);
+    const args = plistArguments(text);
+    const at = args.indexOf("-f");
+    const [profile = "", node = "", bundle = ""] = at < 0 ? [] : args.slice(at + 1, at + 4);
+    const user = daemon ? /<key>UserName<\/key><string>([^<]+)<\/string>/.exec(text)?.[1] : undefined;
+    const launch = { node, bundle, profile, home, user: homedir(), testDesk: args.includes("SHIPPED_RUNNER_TEST_DESK=1"), ...(user ? { daemon: user } : {}) };
+    const matches = text === plistText(launch) && existsSync(node) && existsSync(bundle);
+    line(matches ? "ok" : "fail", matches ? `launchd ${daemon ? `daemon ${plist} runs as ${user}` : `agent ${plist} runs`} ${bundle} with ${node}, in its sandbox` : `${plist} is not the launchd job for this install. Run: shipped-runner install`);
+    if (matches) {
+      const current = existsSync(profile) && readFileSync(profile, "utf8") === profileFor(home, node, profile);
+      line(current ? "ok" : "fail", current ? `sandbox profile ${profile} matches this install` : `The sandbox profile ${profile} is not the one for this install. Install again to write it.`);
+    }
   }
   if (existsSync(home.stop)) line("note", `${home.stop} is in place: the runner takes no work and stays stopped.`);
   return failed ? 1 : 0;
@@ -175,7 +199,7 @@ async function status(home: Home, io: Io): Promise<number> {
 async function stop(home: Home, now: boolean, io: Io): Promise<number> {
   mkdirSync(home.root, { recursive: true, mode: 0o700 });
   writeFileSync(home.stop, "");
-  const kick = `rm ${home.stop} && launchctl kickstart gui/${process.getuid?.() ?? "$(id -u)"}/${LABEL}`;
+  const kick = existsSync(DAEMON_PLIST) ? `sudo rm ${home.stop} && sudo launchctl kickstart system/${LABEL}` : `rm ${home.stop} && launchctl kickstart gui/${process.getuid?.() ?? "$(id -u)"}/${LABEL}`;
   if (!now) {
     io.out(`STOP is in place. The runner takes no new workroom, lets the live ones end, then exits. To start it again: ${kick}`);
     return 0;
@@ -232,8 +256,24 @@ export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEn
     if (command === "status") return await status(home, io);
     if (command === "stop") return await stop(home, Boolean(parse(rest, { now: { type: "boolean" } }).values.now), io);
     if (command === "plist") {
-      parse(rest);
-      io.out(plistText({ node: process.execPath, home }).trimEnd());
+      const { values } = parse(rest, { daemon: { type: "string" }, node: { type: "string" }, bundle: { type: "string" }, profile: { type: "string" }, "test-desk": { type: "boolean" } });
+      const daemon = values.daemon as string | undefined;
+      if (daemon !== undefined && !/^_?[a-z][a-z0-9_-]{0,31}$/.test(daemon)) throw new Error("--daemon takes a macOS short user name, such as _shippedrunner.");
+      const launch = {
+        node: resolve((values.node as string | undefined) ?? process.execPath),
+        bundle: resolve((values.bundle as string | undefined) ?? join(home.app, BUNDLE_NAME)),
+        profile: resolve((values.profile as string | undefined) ?? home.profile),
+        home,
+        user: homedir(),
+        testDesk: Boolean(values["test-desk"]),
+        ...(daemon ? { daemon } : {}),
+      };
+      io.out(plistText(launch).trimEnd());
+      return 0;
+    }
+    if (command === "sandbox") {
+      const { values } = parse(rest, { node: { type: "string" }, profile: { type: "string" } });
+      io.out(profileFor(home, resolve((values.node as string | undefined) ?? process.execPath), resolve((values.profile as string | undefined) ?? home.profile)).trimEnd());
       return 0;
     }
     if (command === "install" || command === "uninstall") {
@@ -241,7 +281,7 @@ export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEn
       const uid = process.getuid!();
       const bundle = resolve((values.bundle as string | undefined) ?? defaultBundle());
       if (command === "install" && !existsSync(bundle)) throw new Error(`There is no bundle at ${bundle}. Build it with: npm run runner:bundle`);
-      const steps = command === "install" ? installPlan({ bundle, node: process.execPath, home, uid }) : uninstallPlan({ home, uid });
+      const steps = command === "install" ? installPlan({ bundle, node: process.execPath, home, uid, profile: profileFor(home, process.execPath, home.profile) }) : uninstallPlan({ home, uid });
       runPlan(steps);
       for (const step of steps) io.out(describe(step));
       return 0;

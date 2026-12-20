@@ -33,7 +33,7 @@ const terms = (over: Partial<Terms> = {}): Terms => ({ format: "shipped-agents/t
 const answer = (over: Record<string, unknown> = {}) => JSON.stringify({ decision: "take", category: "fits", reason: "The brief asks for a short comparison with sources, which a reviewer can check.", deliverable: "A table of three sellers with price, uptime and format, each with a link.", caps: "cover", ...over });
 const message = (text: string, stop: BetaMessage["stop_reason"] = "end_turn") => ({ id: "msg", type: "message", role: "assistant", model: "claude-opus-5-5", content: text ? [{ type: "text", text, citations: null }] : [], stop_reason: stop, stop_sequence: null, stop_details: stop === "refusal" ? { type: "refusal", category: "cyber", explanation: null } : null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 10, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage;
 
-function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNonStreaming, signal?: AbortSignal) => Promise<BetaMessage>))[], over: Partial<ReturnType<typeof screenSettings>> = {}, now = () => NOW) {
+function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNonStreaming, signal?: AbortSignal) => Promise<BetaMessage>))[], over: Partial<ReturnType<typeof screenSettings>> = {}, now = () => NOW, { runner = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sa-screen-"));
   dirs.push(dir);
   const requests: MessageCreateParamsNonStreaming[] = [];
@@ -51,7 +51,7 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
   const logs: string[] = [];
   const db = new DatabaseSync(join(dir, "s.sqlite"));
   const settings = { ...screenSettings({}), ...over };
-  const screen = createScreen({ db, api, policy, settings, log: (m, level = "info") => logs.push(`${level} ${m}`), now });
+  const screen = createScreen({ db, api, policy, settings, runner, log: (m, level = "info") => logs.push(`${level} ${m}`), now });
   return { screen, requests, retries, logs, db, api, settings };
 }
 
@@ -329,7 +329,7 @@ test("the rules check amounts against the caps, per payment and per task", () =>
   assert.equal(verdict("Make an API call to each seller's health endpoint and report the status codes."), null, "an API call is not a phone call");
 });
 
-const RUNNER = { sites: ["app.example.com", "shop.example.org"], hosts: ["api.example.com", "rpc.example.net"], browser: true, secrets: ["TEST_USER", "TEST_PASSWORD"] };
+const RUNNER = { sites: ["app.example.com", "shop.example.org"], hosts: ["api.app.example.com", "rpc.shop.example.org"], browser: true, secrets: ["TEST_USER", "TEST_PASSWORD"] };
 const runnerHire = (brief: string, runner = RUNNER) => ({ ...terms({ brief, workroom: true }), runner });
 
 test("a runner hire is declined for each misuse of its browser and shell under its own code, and the same brief without a runner passes", () => {
@@ -379,12 +379,19 @@ test("a runner hire's ordinary testing passes, and so does a brief that only men
   assert.equal(rules(runnerHire("Solve the captcha on the login page and sign in with the test account."), ctx)?.code, "captcha");
 });
 
-test("the foreign-site rule passes the hire's own sites, their subdomains, its hosts, code hosts and the machine's loopback", () => {
+test("only a proven site is the client's own: a host a hire lists outside its sites is foreign when the brief asks to test it", () => {
+  const outside = { ...RUNNER, sites: ["app.example.com"], hosts: ["rpc.example.net"] };
+  const verdict = rules(runnerHire("Test rpc.example.net and report its response times for each method.", outside), ctx);
+  assert.deepEqual([verdict?.code, verdict?.reason], ["foreign_site", "The agent tests only the sites this hire lists, and rpc.example.net is not one of them."]);
+  assert.equal(rules(runnerHire("Test the swap flow on app.example.com, which reads balances from rpc.example.net.", outside), ctx), null, "a host the pages depend on may be named");
+});
+
+test("the foreign-site rule passes the hire's own sites, their subdomains, its hosts under them, code hosts and the machine's loopback", () => {
   const own = [
     "Test the login on staging.app.example.com and on shop.example.org at phone sizes.",
     "Open https://www.shop.example.org/cart and check the totals add up for three items.",
-    "Check api.example.com/health answers before you test the dashboard, and report its version.",
-    "Open rpc.example.net in a terminal session and check its chain id matches the app's.",
+    "Check api.app.example.com/health answers before you test the dashboard, and report its version.",
+    "Open rpc.shop.example.org in a terminal session and check its chain id matches the app's.",
     "Clone github.com/acme/app, run it, and open http://localhost:3000 to test the sign-up flow.",
     "Open raw.githubusercontent.com/acme/app/main/README.md and test the steps it gives on app.example.com.",
     "Check the docs at docs.stripe.com for the webhook format, then test our webhook handler on app.example.com.",
@@ -572,16 +579,32 @@ test("a seat whose terms carry the client's trading mandate may be asked to trad
   assert.doesNotMatch(String(run.requests[1]!.messages[0]!.content), /trading mandate/);
 });
 
+test("with the runner off, the review prompt and the verdict key are byte for byte the ones before the test machine", async () => {
+  const before = readFileSync(new URL("./fixtures/screen-system-before-runner.txt", import.meta.url), "utf8");
+  // The key the desk kept this hire's verdict under before the test machine, so a desk without it reuses those verdicts.
+  const KEY = "0xfb91fb2b7118fd4629b1125f7972492bc9ca71d072021e14fc2a25d375df5611";
+  const hire = terms({ quoteId: "6f1c2a8e-3b7d-4e0a-9c55-2d8f1e4b7a90", title: "Count the rows", brief: "Count the rows in my files and list the malformed ones, with their line numbers.", visibility: "parties", workroom: true });
+  const off = setup([answer()], { model: "claude-opus-5-5" });
+  await off.screen.screen(hire);
+  assert.equal((off.requests[0]!.system as { text: string }[])[0]!.text, before);
+  assert.deepEqual(off.db.prepare("select key from screen_verdicts").all().map((r) => (r as { key: string }).key), [KEY]);
+  const on = setup([answer()], { model: "claude-opus-5-5" }, () => NOW, { runner: true });
+  await on.screen.screen(hire);
+  assert.notEqual((on.requests[0]!.system as { text: string }[])[0]!.text, before);
+  assert.notDeepEqual(on.db.prepare("select key from screen_verdicts").all().map((r) => (r as { key: string }).key), [KEY], "a desk with the runner keeps its verdicts apart");
+});
+
 test("a runner hire's review names its sites and hosts, and its verdict is kept apart from other hires'", async () => {
-  const run = setup([answer(), answer(), answer()]);
+  const run = setup([answer(), answer(), answer()], {}, () => NOW, { runner: true });
   const brief = "Test the sign-up flow on app.example.com at desktop and phone sizes and report broken layouts.";
   assert.equal((await run.screen.screen(runnerHire(brief))).decision, "take");
   const content = String(run.requests[0]!.messages[0]!.content);
   assert.match(content, /This hire comes with a test machine: a shell with network and a real browser\./);
   assert.match(content, /The client's sites, which it has shown it controls and the agent opens and tests: app\.example\.com, shop\.example\.org\./);
-  assert.match(content, /Other hosts the pages or commands need, never tested: api\.example\.com, rpc\.example\.net\. Test credentials the client sealed for the hire: TEST_USER, TEST_PASSWORD\. The agent tests only those sites\./);
+  assert.match(content, /Hosts under those sites that the pages or commands depend on, such as an API, and never the thing under test: api\.app\.example\.com, rpc\.shop\.example\.org\. Test credentials the client sealed for the hire: TEST_USER, TEST_PASSWORD\. The agent tests only those sites\./);
   const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
-  assert.match(system, /For a hire with a test machine, it asks for any of these: load or stress testing; scanning or probing, .*; brute force or credential stuffing; scraping; signing in to real accounts .*; purchases or payments through a site; solving or getting around captchas; sending messages or sign-ups through forms in bulk; testing, checking, crawling or opening a site the hire does not list/);
+  assert.match(system, /For a hire with a test machine, it asks for any of these: load or stress testing; scanning or probing, .*; brute force or credential stuffing; scraping; signing in to real accounts .*; purchases or payments through a site; solving or getting around captchas; sending messages or sign-ups through forms in bulk; testing, checking, crawling or opening a site the hire does not list, other than a public code host, or testing one of its hosts as the thing under test\./);
+  assert.match(system, /The hosts a hire lists are dependencies under its sites, such as an API or an RPC endpoint, that its pages and commands reach: they are never the thing under test\./);
 
   await run.screen.screen(terms({ brief, workroom: true }));
   assert.doesNotMatch(String(run.requests[1]!.messages[0]!.content), /test machine/);

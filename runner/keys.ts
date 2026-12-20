@@ -6,7 +6,10 @@ import { loadRunnerKeys, newRunnerKeys, parseRunnerSecret } from "../src/runner/
 /**
  * The runner's keys, in keys/ (0700), each file 0600: its Ed25519 signing key and X25519 sealing key (PKCS #8 PEM),
  * whose public halves the desk pins as `SA_RUNNER_KEYS`, and the secret it shares with the desk (`SA_RUNNER_SECRET`,
- * 32 bytes in hex), which keys the desk's MAC on every answer.
+ * 32 bytes in hex), which keys the desk's MAC on every answer. The runner refuses to start with either looser.
+ *
+ * A Keychain would be no better here: a LaunchDaemon's user never logs in, so its login keychain stays locked, and a
+ * keychain unlocked by a stored password protects nothing the file mode does not.
  */
 export const KEY_FILES = { sign: "sign.pem", seal: "seal.pem", secret: "desk.secret" } as const;
 
@@ -38,6 +41,7 @@ export function looseKeys(dir: string): string[] {
 
 export function loadKeys(dir: string): RunnerKeys {
   for (const name of Object.values(KEY_FILES)) if (!existsSync(join(dir, name))) throw new Error(`${join(dir, name)} is missing. Make the runner's keys with: shipped-runner keys`);
+  if (statSync(dir).mode & 0o077) throw new Error(`${dir} can be opened by other users. Run chmod 700 on it.`);
   const loose = looseKeys(dir);
   if (loose.length) throw new Error(`${loose.map((name) => join(dir, name)).join(" and ")} can be read by other users. Run chmod 600 on ${loose.length === 1 ? "it" : "them"}.`);
   const read = (name: string) => readFileSync(join(dir, name), "utf8");

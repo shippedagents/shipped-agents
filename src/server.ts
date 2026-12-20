@@ -343,18 +343,19 @@ export async function boot(config: Config, options: BootOptions) {
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause, invites, clientKeys };
   const running = workerSettings(env);
   const { margin, maxSeconds } = running;
+  const runnerSet = runnerSettings(env);
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, verifyForecast: (terms) => verifiedForecast(terms, config, pinned.view, Math.floor(Date.now() / 1000)), api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  // The review knows of the test machine only where workrooms run on it.
+  const screening = createScreen({ db: store.db, verifyForecast: (terms) => verifiedForecast(terms, config, pinned.view, Math.floor(Date.now() / 1000)), api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", runner: runnerSet !== null, log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
   // A runner hire's test secrets are sealed in the store until its workroom closes.
-  const runnerSet = runnerSettings(env);
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store, secrets: runnerSet ? testSecrets({ db: store.db, sealer: enclave.sealer, store }) : null }) : null;
   const runner: RunnerDesk | null =
     runnerSet && files?.secrets
       ? {
-          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, proof: runnerSet.proof, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
+          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, waitSeconds: runnerSet.waitSeconds, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
           live: () => !options.launcher?.offline?.(),
           proof: options.runnerProof ?? ((sites, client) => proofRefusal(sites, client, { env })),
           unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route),
