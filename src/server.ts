@@ -247,7 +247,10 @@ export async function boot(config: Config, options: BootOptions) {
   let spent = (_wallet: Address) => {};
   meterSends({ ...gas.meter, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
-  const books = openBooks(join(config.dataDir, "ledgers"));
+  const books = openBooks(join(config.dataDir, "ledgers"), {
+    bondReturned: gas.bondReturned,
+    onBondError: (agentId, seq) => log.warn("ledger: return unconfirmed, bond still counts", { agentId, seq }),
+  });
   const dedicated = dedicatedBoard(config.env ?? process.env);
   const pinned = openPinnedHoldings({ config, store, chains, log });
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated, pinned });

@@ -1,12 +1,13 @@
-import type { DatabaseSync } from "node:sqlite";
-import { formatUnits, getAddress, parseUnits, TransactionReceiptNotFoundError, type Address, type Hash, type TransactionReceipt } from "viem";
-import { on, USDG, type Chains, type Meter, type SignedSend } from "./chain.ts";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { formatUnits, getAddress, keccak256, parseUnits, stringToBytes, TransactionReceiptNotFoundError, type Address, type Hash, type TransactionReceipt } from "viem";
+import { caip10, DEEDS, on, USDG, type Chains, type Meter, type SignedSend } from "./chain.ts";
 import { assetOf, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { spendingNow, type GasPurpose } from "./gas.ts";
-import type { Books } from "./ledger.ts";
+import type { Authorized, Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
+import type { PublicTerms } from "./quote.ts";
 import type { Product, Store, TaskRow } from "./store.ts";
 import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN } from "./refund.ts";
 import { takenBy } from "./refunds.ts";
@@ -64,9 +65,38 @@ const now = () => Math.floor(Date.now() / 1000);
 
 export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?: Logger; clock?: () => number } = {}) {
   db.exec(GAS_SCHEMA);
-  if (!(db.prepare("pragma table_info(job_settlements)").all() as { name: string }[]).some((c) => c.name === "part_refund")) db.exec("alter table job_settlements add column part_refund text not null default '0'");
+  const columns = db.prepare("pragma table_info(job_settlements)").all();
+  if (!columns.some((c) => c.name === "part_refund")) db.exec("alter table job_settlements add column part_refund text not null default '0'");
+  if (!columns.some((c) => c.name === "wallet")) db.exec("alter table job_settlements add column wallet text");
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+
+  // The split can be booked before the sweep, and a paid task can still await the acceptance depth.
+  let returned: StatementSync | undefined;
+  function bondReturned(entry: Authorized): boolean {
+    if (!entry.scope.startsWith("task:") || !entry.bondWallet || !entry.client || entry.to !== DEEDS || entry.asset !== USDG) return false;
+    returned ??= db.prepare(`
+      select s.credit, s.part_refund, s.revenue, s.price, q.id, q.terms, q.terms_hash
+      from tasks t join job_settlements s on s.task_id = t.id and s.job_id = t.job_id
+      join agents a on a.agent_id = t.agent_id and lower(a.wallet) = lower(s.wallet)
+      join quotes q on q.id = t.quote_id and q.agent_id = t.agent_id and lower(q.client) = lower(t.client)
+      where t.id = ? and t.agent_id = ? and lower(t.client) = ? and lower(s.wallet) = ?
+        and q.status = 'accepted' and q.product = 'job' and t.signature is not null and t.product = 'job'
+        and t.state = 'paid' and t.outcome = 'accepted' and t.earned = 1 and t.released_at is not null
+        and t.funded_at is not null and t.bond_seq is null
+        and s.bond = ? and s.bond_back = s.bond and s.at >= ?
+        and not exists (select 1 from part_refunds r where r.task_id = t.id and r.state not in ('void', 'paid'))`);
+    const row = returned.get(entry.scope.slice(5), entry.agentId, entry.client.toLowerCase(), entry.bondWallet.toLowerCase(), entry.amount, entry.at);
+    if (!row || typeof row.terms !== "string" || keccak256(stringToBytes(row.terms)) !== row.terms_hash) return false;
+    const terms = JSON.parse(row.terms) as PublicTerms;
+    if (terms.product !== "job" || terms.quoteId !== row.id || terms.agentId !== entry.agentId || terms.agentWallet !== entry.bondWallet
+      || terms.client.toLowerCase() !== entry.client.toLowerCase() || terms.review?.workerBond !== entry.amount
+      || terms.price.asset !== caip10(USDG, entry.chainId) || terms.price.amount !== row.price) return false;
+    // The full bond must remain after the refund and revenue sweep.
+    const amounts = [row.credit, row.part_refund, row.revenue];
+    if (!amounts.every((n) => typeof n === "string" && /^(0|[1-9]\d{0,77})$/.test(n))) return false;
+    return BigInt(String(row.credit)) === BigInt(entry.amount) + BigInt(String(row.part_refund)) + BigInt(String(row.revenue));
+  }
 
   function landed(chainId: number, receipt: TransactionReceipt) {
     const l1 = (receipt as { l1Fee?: bigint | string | null }).l1Fee;
@@ -152,6 +182,7 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       const rows = all<{ at: number; fee: string | null }>("select min(at) as at, max(fee) as fee from gas where chain_id = ? and wallet = ? and at > ? and state in ('sent', 'mined') group by nonce order by at", chainId, wallet.toLowerCase(), since);
       return rows.map((r) => ({ at: r.at, wei: r.fee === null ? null : BigInt(r.fee) }));
     },
+    bondReturned,
     /** How a job's settlement split what it held, as booked, or null for one that paid the agent nothing. */
     settlement(taskId: string): { revenue: bigint; bondBack: bigint } | null {
       const row = all<{ revenue: string; bond_back: string }>("select revenue, bond_back from job_settlements where task_id = ?", taskId)[0];
@@ -171,10 +202,10 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       return all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ? order by at, rowid", chainId, wallet.toLowerCase(), nonce);
     },
     /** The registry's split of a settled job, as the agent sweeps it: what it paid, every fee it took, the bond back. */
-    settled(row: { taskId: string; jobId: string; price: bigint; bond: bigint; credit: bigint; revenue: bigint; partRefund?: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
+    settled(row: { taskId: string; jobId: string; wallet?: Address; price: bigint; bond: bigint; credit: bigint; revenue: bigint; partRefund?: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
       run(
-        "insert into job_settlements (task_id, job_id, price, bond, credit, revenue, bond_back, reviewer_fee, registry_fee, bond_fee, part_refund, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing",
-        row.taskId, row.jobId, row.price.toString(), row.bond.toString(), row.credit.toString(), row.revenue.toString(), row.bondBack.toString(), row.reviewerFee.toString(), row.registryFee.toString(), row.bondFee.toString(), (row.partRefund ?? 0n).toString(), clock(),
+        "insert into job_settlements (task_id, job_id, price, bond, credit, revenue, bond_back, reviewer_fee, registry_fee, bond_fee, part_refund, at, wallet) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing",
+        row.taskId, row.jobId, row.price.toString(), row.bond.toString(), row.credit.toString(), row.revenue.toString(), row.bondBack.toString(), row.reviewerFee.toString(), row.registryFee.toString(), row.bondFee.toString(), (row.partRefund ?? 0n).toString(), clock(), row.wallet ?? null,
       );
     },
   };

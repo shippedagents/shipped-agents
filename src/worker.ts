@@ -2376,7 +2376,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const paid = payoutOf(deed, bond);
     const partRefund = BigInt(owed?.amount ?? 0);
     const revenue = paid.revenue - partRefund;
-    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid, revenue, partRefund });
+    const wallet = deed.status === SETTLED && isAddressEqual(deed.creator, agent.account.address) && isAddressEqual(deed.terms.asset, USDG) ? agent.account.address : undefined;
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, wallet, price: BigInt(terms.price.amount), bond, ...paid, revenue, partRefund });
     // With the bond pool on, the returned bond goes back to the pool with what is left of the pay after the refund, and
     // the pool sends on to revenue only what is above its target.
     const to = bondPool ? bondPool.address : config.revenueWallet;
