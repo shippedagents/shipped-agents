@@ -30,7 +30,8 @@ import { deferred, type ModuleFile } from "./later.tsx";
 import * as termsHost from "./terms-host.ts";
 
 declare const TERMS_FORM: ModuleFile;
-const TermsPanel = deferred<typeof import("./terms-parts.tsx")>(TERMS_FORM, termsHost);
+type HireFields = typeof import("./terms-parts.tsx");
+const TermsPanel = deferred<HireFields>(TERMS_FORM, termsHost);
 
 /** Session and local storage, or a store that keeps nothing when the browser refuses them. */
 function storage(which: "sessionStorage" | "localStorage"): Store {
@@ -88,7 +89,14 @@ export const capAmount = (c: Cap, units: bigint) => `${formatUnits(units, c.deci
 /** One figure per asset and chain: "20 USDG a task on Robinhood Chain; 20 USDC a task on Base". */
 const perChain = (caps: Cap[], pick: (c: Cap) => bigint, per: string) => caps.map((c) => `${capAmount(c, pick(c))} ${per} on ${chainName(c.chainId)}`).join("; ");
 
-export function ConsolePage({ renew, fragment }: { renew: string | null; fragment: string }) {
+type ConsoleProps = { renew: string | null; fragment: string };
+
+export function ConsolePage(props: ConsoleProps) {
+  // Load the fields on entering the console so Tab cannot reach Continue before the fields above it exist.
+  return <TermsPanel what="Loading the build sheet">{fields => <BuildSheet {...props} fields={fields} />}</TermsPanel>;
+}
+
+function BuildSheet({ renew, fragment, fields }: ConsoleProps & { fields: HireFields }) {
   const { config, session, saved, navigate, anon } = useApp();
   const now = useNow(30_000);
   const [arrived] = useState(() => startBuild(renew, fragment));
@@ -503,11 +511,11 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <EntryNotice build={build} />
           <OrderNews progress={progress} open={open} />
           <ol class="build-sheet" aria-label="Build sheet">
-            {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
+            {step("engagement", <EngagementStep AgentChoice={fields.AgentChoice} build={build} update={update} locked={locked} err={err} />)}
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={session ? () => void checkBrief(true) : null} locked={locked} />} />)}
             {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
-            {step("terms", <TermsStep pool={pool} build={build} update={update} locked={locked} err={err} now={now} />)}
-            {step("wallet", <TermsPanel what="Loading spending limits">{({ WalletStep }) => <WalletStep build={build} update={update} locked={locked} err={err} />}</TermsPanel>)}
+            {step("terms", <TermsStep TermsFields={fields.TermsFields} pool={pool} build={build} update={update} locked={locked} err={err} now={now} />)}
+            {step("wallet", <fields.WalletStep build={build} update={update} locked={locked} err={err} />)}
             {step(
               "review",
               build.seat ? (
@@ -742,7 +750,7 @@ function EntryNotice({ build }: { build: Build }) {
   );
 }
 
-function EngagementStep({ build, update, locked, err }: StepProps) {
+function EngagementStep({ AgentChoice, build, update, locked, err }: StepProps & { AgentChoice: HireFields["AgentChoice"] }) {
   const { config } = useApp();
   const meter = config.runMeter;
   const options: { product: Product; mode?: "task"; body: string; price: string; paid: string }[] = [
@@ -788,9 +796,7 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
         </p>
       )}
       {build.product && !build.renew && (
-        <TermsPanel what="Loading agent selection">{({ AgentChoice }) => (
-          <AgentChoice product={build.product!} specialist={oneOff(build) ? build.run.specialist?.agent : undefined} chosen={build.agent} onChoose={(agent) => update({ agent })} locked={locked} />
-        )}</TermsPanel>
+        <AgentChoice product={build.product} specialist={oneOff(build) ? build.run.specialist?.agent : undefined} chosen={build.agent} onChoose={(agent) => update({ agent })} locked={locked} />
       )}
     </fieldset>
   );
@@ -926,7 +932,9 @@ function SkillsStep({ build, update, locked, err, catalog, reach, conflicts, fil
     <div class="stack">
       <p>
         A skill teaches the agent one product: how to use it, which hosts it may call and what it may spend there. Each line shows what it reaches, spends, pays and needs.
-        {catalogOnly ? " Only the catalog skills you pick load, at the versions shown. Skills that need a secret, such as an API key, require a monthly seat." : ""}
+        {build.product === "job" && " The job loads exactly the skills you pick, at the version shown, and no others."}
+        {build.product === "run" && " Only the catalog skills you pick load, at the versions shown."}
+        {catalogOnly && " Skills that need a secret, such as an API key, require a monthly seat."}
       </p>
       {moved.length > 0 && <Updated ids={moved} build={build} listings={catalog.listings ?? []} locked={locked} onRead={onSheet} onKeep={(ids) => update({ versions: chosenAt(build.versions, ids, catalog.listings) })} />}
       {error && (
@@ -983,11 +991,11 @@ function Updated({ ids, build, listings, locked, onRead, onKeep }: { ids: string
   );
 }
 
-function TermsStep(props: StepProps & { now: number; pool: RosterEntry[] | null }) {
+function TermsStep({ TermsFields, ...props }: StepProps & { TermsFields: HireFields["TermsFields"]; now: number; pool: RosterEntry[] | null }) {
   const { config } = useApp();
   const gated = useInviteGate(Boolean(props.build.renew));
   const paused = config.paused === true && !props.build.renew;
-  const fields = <TermsPanel what="Loading terms">{({ TermsFields }) => <TermsFields {...props} />}</TermsPanel>;
+  const fields = <TermsFields {...props} />;
   if (!paused && !gated) return fields;
   return (
     <div class="stack">

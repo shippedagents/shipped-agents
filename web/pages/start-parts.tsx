@@ -33,12 +33,12 @@ function HirePlan({ product, mode, cta }: { product: Product; mode?: "task"; cta
         <summary>Check cost and availability</summary>
         <form class="stack-sm" onSubmit={(event) => { event.preventDefault(); void check(); }}>
           <label>Compare against a budget in USDG (optional)
-            <input inputMode="decimal" maxLength={19} value={budget} disabled={busy} onInput={(e) => { reset(); setBudget(e.currentTarget.value.trim()); }} />
+            <input type="text" inputMode="decimal" maxLength={19} value={budget} disabled={busy} onInput={(e) => { reset(); setBudget(e.currentTarget.value.trim()); }} />
           </label>
           {meter?.pilot && <p>Only the pilot wallet can sign and pay for work by the minute.</p>}
           {meter && (
             <label>Minute limit ({meter.minMinutes} to {meter.maxMinutes})
-              <input inputMode="numeric" maxLength={4} value={minutes} disabled={busy} placeholder={mode ? "Enter a limit" : "Blank for fixed price"} onInput={(e) => { reset(); setMinutes(e.currentTarget.value.trim()); }} />
+              <input type="text" inputMode="numeric" maxLength={4} value={minutes} disabled={busy} placeholder={mode ? "Enter a limit" : "Blank for fixed price"} onInput={(e) => { reset(); setMinutes(e.currentTarget.value.trim()); }} />
             </label>
           )}
           <button type="submit" class="btn" disabled={busy}>{busy ? "Checking…" : "Check without a wallet"}</button>
@@ -156,7 +156,7 @@ export function Ways() {
         <h2 id="builder">Connect your AI</h2>
         <div class="stack-sm">
           <p>Use this MCP server in your AI client. No API key needed. The server can prepare a quote. Only your wallet can sign and pay.</p>
-          <div class="btn-row">
+          <div class="copy">
             <code class="addr">{config.publicUrl}/mcp</code>
             <Copy text={`${config.publicUrl}/mcp`} label="Copy server address" />
           </div>
