@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { zeroHash, type Hash } from "viem";
 import { contain } from "../src/subagents/contain.ts";
@@ -8,16 +8,22 @@ import { reportOf, revised, type HireWork } from "../src/subagents/hire.ts";
 import { openParts } from "../src/subagents/table.ts";
 import { DESK, fillJob, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
 import { measure, PHONES } from "./web-measure.ts";
-import { launch, MISSING, webWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
 const browser = await launch();
-after(() => browser?.close());
+let world: WebWorld;
+before(async () => {
+  if (browser) world = await webWorld({ browser, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "25", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
+});
+after(async () => {
+  await browser?.close();
+  await world?.stop();
+});
 
 test("job availability updates on its own and dismissing a refusal never retries the quote", { skip: browser ? false : MISSING, timeout: 60_000 }, async () => {
-  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10" } });
+  const client = await world.wallet({ usdgUnits: 100_000_000n });
+  const { page, context } = await world.open({ wallet: client });
   try {
-    const client = await world.wallet({ usdgUnits: 100_000_000n });
-    const { page, context } = await world.open({ wallet: client });
     await page.clock.install();
     let reads = 0;
     let quotes = 0;
@@ -59,14 +65,12 @@ test("job availability updates on its own and dismissing a refusal never retries
     await dismiss.waitFor({ state: "hidden" });
     assert.equal(quotes, 1);
     assert.equal(reads, 5);
-    await context.close();
   } finally {
-    await world.stop();
+    await context.close();
   }
 });
 
 test("a hire of a hundred parts is split with one tap on a phone, and its task page shows them all and how far they are", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
-  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "25", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
   try {
     const found: string[] = [];
     const client = await world.wallet({ usdgUnits: 600_000_000n });
@@ -189,6 +193,6 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     assert.deepEqual(await measure(ruling.page, "step one with a part missing"), []);
     await ruling.context.close();
   } finally {
-    await world.stop();
+    for (const context of browser!.contexts()) await context.close();
   }
 });
