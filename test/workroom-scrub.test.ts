@@ -43,7 +43,7 @@ test("base64 wrapped the way base64 and openssl write it hides the value too, cu
   for (const width of [76, 64]) {
     const wrapped = `${encoded.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n")}\n`;
     assert.match(scrubText(wrapped, patterns), /^\[secret:DEPLOYER_KEY\][A-Za-z0-9+/]?=*\n$/, `wrapped at ${width}`);
-    for (const size of [1, 7, 64]) assert.doesNotMatch(streamed(Buffer.from(wrapped), size), new RegExp(encoded.slice(8, 40).replace(/[+/]/g, "\\$&")), `wrapped at ${width}, in pieces of ${size}`);
+    for (const size of [1, 7, 64]) assert.ok(!streamed(Buffer.from(wrapped), size).includes(encoded.slice(8, 40)), `wrapped at ${width}, in pieces of ${size}`);
   }
 });
 
