@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Private seat holders can [test a site with Grok](docs/hire/seat-skills.md#test-a-site-with-grok).
+  Verify the host, sign a guest test for Grok Bot or Build, then check or stop a Build run from the seat.
+  Grok may charge separately.
+
 - Signed invitations for commissioned forecasts now check the pinned skill, operator receipt and public wallet
   disclosure before review. Drafts carry no verified commission. See [pinned messages](docs/operate/operations.md#sign-a-pinned-message).
 - A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the

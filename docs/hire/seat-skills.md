@@ -5,7 +5,7 @@ so the agent can use your services without ever seeing a key.
 
 ## What a seat loads
 
-Every task on a seat loads three kinds of skill, each in full:
+An ordinary seat message loads three kinds of skill. A [Grok QA request](#test-a-site-with-grok) runs separately.
 
 | Kind | Where it comes from |
 | --- | --- |
@@ -325,6 +325,58 @@ await shipped.seat.secrets.delete(seatId, "crm-lookup", "CRM_API_KEY");
 | 400 `bad_value` | The value is too short, too long, not printable ASCII on one line, or has a space at either end. |
 | 409 `too_many` | The seat already keeps 50 secrets. Delete one first. |
 | 404 `not_found` | Deleting a secret the seat does not hold for that skill. |
+
+## Test a site with Grok
+
+Use a private seat to ask Grok to try your public site as a guest. **Grok may bill your account outside the
+seat's spending cap.** Each request needs its own signature in **Messages**, the CLI or the client library.
+A session, schedule or mail message cannot start a test.
+
+1. Sign `/grok prove play.example.com` with your own host. Copy the returned `shipped-grok=…` line into
+   `https://play.example.com/.well-known/shipped-agents.txt` on your site. The code only works for that host
+   and seat holding. It keeps your wallet address private. Serve the file directly over HTTPS with no redirect,
+   one code per line, up to 64 KB. The desk checks it before each launch.
+2. Choose one of the two setups below. In **Secrets**, select **Grok QA** and store each value separately.
+   Enter keys without the word `Bearer`. Keep keys and webhook URLs out of messages.
+3. Sign one of the example messages with your own host. Use a lowercase host without a scheme, port or path.
+   The desk sends the host and a fixed test plan to Grok. The seat's other tools and memory stay out of the run.
+
+| Setup | What to store under `shipped-grok` | Example message |
+| --- | --- | --- |
+| [Grok Bot routine](https://docs.grok.com/grok-bot/routine-triggers) | The routine's webhook URL in `BOT_URL` and its token in `BOT_KEY`. Configure the routine to follow the incoming `text` and report in its chat. | `/grok bot visit play.example.com` |
+| [Grok Build cloud agent](https://docs.grok.com/build/agents-window/cloud-agent/api/endpoints) | A dedicated API key with permission to run agents in `BUILD_KEY`. | `/grok build game play.example.com` |
+
+By default the desk requests a Build run without a repository. Enable this in Grok or add the name of a
+disposable cloud environment, as in `/grok build game play.example.com qa-mac`. The environment determines
+the operating system. Keep wallets, credentials, connected accounts and production repositories out of it.
+The desk disables automatic pull requests. The instructions to stay on the site and avoid purchases and
+changes are requests to Grok. Limit access and spending in Grok itself.
+
+Both setups accept `visit` for guest onboarding or `game` to hatch and name a pet, try a simulated practice trade
+and check what persisted. Both ask for fresh and returning visits on desktop (1440 by 900) and touch phone
+(390 by 844), screenshots, video, console errors and failed requests. Check the report for skipped steps.
+
+The CLI prompts for the secret without showing it. Set `PROOF_TASK_ID`, `LAUNCH_TASK_ID` and
+`STATUS_TASK_ID` to the `taskId` returned by each corresponding message.
+
+```sh
+npm run cli -- seat message 26697 "/grok prove play.example.com"
+npm run cli -- seat results 26697 "$PROOF_TASK_ID"
+# Serve the proof line on the host before launching.
+npm run cli -- seat secrets 26697 set shipped-grok BUILD_KEY
+npm run cli -- seat message 26697 "/grok build game play.example.com"
+npm run cli -- seat message 26697 "/grok status $LAUNCH_TASK_ID"
+npm run cli -- seat results 26697 "$STATUS_TASK_ID"
+```
+
+**Bot** returns a receipt. A routine can filter an accepted request. Open the Bot chat to check what ran.
+**Build** returns a run status. Sign `/grok status <launch-task-id>` to check again or
+`/grok cancel <launch-task-id>` to stop an active run. Use the original launch task ID on the same seat.
+If delivery was uncertain, check Grok before signing another launch. A new message can start another billable run.
+
+A finished run can contain failures. The desk reports Grok's findings and lists available artifact names and sizes.
+Review the files in Grok. Shipped does not verify the browser observations. Ending the seat or wiping its data
+leaves external runs and files in Grok. If the seat expires or you reach its limits, stop the run in Grok.
 
 ## When the seat ends
 

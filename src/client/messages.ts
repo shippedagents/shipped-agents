@@ -7,6 +7,7 @@ import { hashJson } from "@shippedcalls/sdk";
  */
 export const contentHash = {
   message: (text: string): Hash => sha256(stringToBytes(text)),
+  grok: (text: string): Hash => hashJson({ action: "grok.qa", text, externalCharges: true }),
   bundle: (bundle: unknown): Hash => hashJson(bundle),
   selectSkill: (product: string): Hash => hashJson({ action: "skill.select", product }),
   removeSkill: (name: string): Hash => hashJson({ action: "skill.remove", name }),

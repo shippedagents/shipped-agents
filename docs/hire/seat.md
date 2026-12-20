@@ -304,6 +304,11 @@ limit. Sending signs `Shipped Agents seat <agentId>`, `Desk <publicUrl>`, the un
 `0x` plus the SHA-256 of the text, on four lines. The signed time must be within ten minutes of the desk's clock,
 and each signature is accepted once.
 
+On a private seat, [test a site with Grok](seat-skills.md#test-a-site-with-grok) by signing a `/grok` message.
+Grok can bill your account separately. For these commands the fourth line uses
+`hashJson({ action: "grok.qa", text, externalCharges: true })` in place of the ordinary text hash.
+Each one requires a new wallet signature.
+
 <!-- tabs -->
 
 #### Web app

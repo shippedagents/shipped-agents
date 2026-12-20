@@ -344,7 +344,7 @@ Hints: destructive, idempotent, openWorld.
 
 ### `seat_message`
 
-**Instruct a seat.** Send an instruction to a seat this wallet holds. The agent works on it as a task of its own; seat_results shows what came of it.
+**Instruct a seat.** Send an instruction to a seat this wallet holds. The agent works on it as a task of its own. Read the result with seat_results. Send /grok requests through the seat console or CLI because Grok can charge separately.
 
 | Parameter | Type | Required | Notes |
 | --- | --- | --- | --- |

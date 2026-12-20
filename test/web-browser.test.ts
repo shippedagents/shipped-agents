@@ -1035,13 +1035,21 @@ it("seat skills: an upload and a catalog pick load and come off again, and folde
   await context.close();
 });
 
-it("seat secrets: none without a skill, a value stored and deleted by name, and names and values the page or the desk refuses leave the vault as it was", async () => {
+it("seat secrets: Grok setup, a skill value stored and deleted by name, and names and values the page or the desk refuses leave the vault as it was", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   const { seatId } = await openSeat(world, page);
   await seatTab(page, "Secrets");
-  await page.getByText("A secret belongs to one of the seat's skills, and this seat has none besides the built-in tools.").waitFor({ timeout: 20_000 });
-  assert.equal(await page.getByRole("button", { name: "Sign and store" }).count(), 0);
+  await page.locator("#secret-skill").selectOption("shipped-grok");
+  assert.equal(await page.locator("#secret-skill").inputValue(), "shipped-grok");
+  await page.locator("#secret-name").selectOption("BOT_KEY");
+  await page.locator("#secret-value").fill("test-webhook-key");
+  await page.locator("#secret-name").selectOption("BUILD_KEY");
+  assert.equal(await page.locator("#secret-value").inputValue(), "");
+  await seatTab(page, "Messages");
+  await page.locator("#seat-message").fill("/grok build game play.example.com qa-mac");
+  await page.locator(".composer").getByText(/outside your seat/).waitFor();
+  await seatTab(page, "Secrets");
   await page.getByRole("link", { name: "Add a skill" }).click();
   await page.locator("#seat-skill-folder").setInputFiles(skillFolder(client.account.address, "price-notes").dir);
   await page.getByRole("button", { name: "Sign and upload price-notes" }).click();

@@ -8,6 +8,8 @@ import type { GasBook } from "./accounts.ts";
 import type { JobAlertKind } from "./alerts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
+import { isGrok } from "./grok/command.ts";
+import { runGrok } from "./grok/tool.ts";
 import type { BondPool } from "./pool/pool.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
@@ -28,7 +30,7 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { DELIVERY_V1, DELIVERY_V2, deliveryOf, listsParts, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
-import { partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type CatalogPin, type Check, type PrivateTerms, type Terms } from "./quote.ts";
+import { partTerms, privateHash, privateHire, termsOf as termsOfRow, twoStep, workBrief, type CatalogPin, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN, payArgs, REFUND_ABI, spendLogs, spentIn, usableNow, voidArgs, type Refund, type RefundJob, type RefundOrder } from "./refund.ts";
 import { openRefunds, refundOfTask, type RefundRow } from "./refunds.ts";
@@ -1448,6 +1450,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // squeezed into the work.
     const least = shortestRun(reportChecks);
     if (!saved && reportChecked(task, terms) && limits.cutoff - limits.startedAt < least) return `The run could not start with the ${Math.ceil(least / 60)} minutes it needs before its deadline: ${MIN_RUN / 60} to work and ${Math.ceil((least - MIN_RUN) / 60)} to check its report before it is taken.`;
+    if (task.product === "seat" && isGrok(task.brief)) {
+      if (!privateHire(terms) || !secrets || !task.parent || !task.quote_id.startsWith("msg:grok:")) return "Grok QA needs an individually signed message on a private seat.";
+      const stopped = () => shutdown.signal.aborted || now() >= limits.cutoff || store.tasks.get(id)?.state !== "working";
+      const result = await runGrok({ task, store, tx, net: net(), resolve: secrets.resolve, stopped, now, transcriptOf });
+      if (typeof result === "string") return String(redact(result));
+      if (store.tasks.get(id)?.state === "working") slot.put(redact(result) as Delivery);
+      return "The task stopped before the Grok receipt could be delivered.";
+    }
     const findings = deliversFindings(task, terms, saved);
     // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
     // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
@@ -2167,6 +2177,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
   async function remember(task: TaskRow, outcome: "delivered" | "failed", reason = "") {
+    // External test output stays in its own report, away from later messages with spending tools.
+    if (isGrok(task.brief)) return;
     const done = runs.delivery(task.id);
     // A seat on the client's key folds its memory on that key too; with no key left, the memory is trimmed instead.
     const model = clientModelOf(task);

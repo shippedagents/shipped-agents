@@ -49,6 +49,13 @@ function refused(entries: Entry[], message: RegExp, path?: string) {
   assert.ok(result.problems.some((p) => message.test(p.message) && (path === undefined || p.path === path)), JSON.stringify(result.problems));
 }
 
+test("a skill cannot take the Grok vault scope or its runtime tool", () => {
+  const name = "shipped-grok";
+  refused([file("SKILL.md", SKILL.replace("lookup", name)), file("shipped.json", manifest({ name, secrets: ["BUILD_KEY"] }))], /reserved/, "shipped.json");
+  const mcp = [{ name: "test", url: "https://api.example.com/mcp", tools: ["grok_qa"] }];
+  refused([file("SKILL.md", SKILL), file("shipped.json", manifest({ mcp }))], /built-in tool/, "shipped.json");
+});
+
 test("a good skill passes with a hash that depends only on its files", () => {
   const result = checkSkill(skill(file("refs/prices.md", "# Prices\n")));
   assert.deepEqual(result.problems, []);
@@ -293,8 +300,8 @@ test("a bundle has to be a list of paths and base64 contents", () => {
 const BUILTINS = ["buy", "deliver", "email", "notes", "pay", "research", "shipped"];
 const TOOLS = new Set<string>(RUNTIME_TOOLS);
 // Cards need a card seller, mail a seat with an inbox, skill_read a skill with files to open.
-const SOMETIMES = new Set(["buy_card", "card_status", "email_send", "email_reply", "email_threads", "email_read", "skill_read", "shell", "sign_pinned_message"]);
-const RUNTIME_SOURCE = ["tools.ts", "pinned/signing.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts", "workroom/tool.ts", "trading/tools.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
+const SOMETIMES = new Set(["buy_card", "card_status", "email_send", "email_reply", "email_threads", "email_read", "skill_read", "shell", "grok_qa", "sign_pinned_message"]);
+const RUNTIME_SOURCE = ["tools.ts", "pinned/signing.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts", "workroom/tool.ts", "grok/tool.ts", "trading/tools.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
 const CODES = new Set([...RUNTIME_SOURCE.matchAll(/(?:PolicyError|ToolError|SendRefused|CardError|PaymentError)\("([a-z_]+)"/g)].map((m) => m[1]!));
 const spend = [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }];
 const lookup = (...extra: Entry[]) => [file("SKILL.md", SKILL), file("shipped.json", manifest({ payees: [PAYEE], spend })), ...extra];
