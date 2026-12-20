@@ -286,11 +286,9 @@ jobs:
           ls -l "$RUNNER_TEMP/image"
           df -h / "$RUNNER_TEMP"
           { echo "runner image $id"; echo '```'; cat "$RUNNER_TEMP/image/SHA256SUMS" "$RUNNER_TEMP/image/image.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      # Chromium's sandbox makes user namespaces. The VM's kernel allows them; Ubuntu's AppArmor holds them back from a
-      # container unless told otherwise.
+      # As root, without Docker's seccomp and AppArmor profiles, as the supervisor runs in the VM.
       - name: Test the guest inside the image
         run: |
-          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
           docker run --rm --init --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
             --tmpfs /work:rw,exec,nosuid,nodev,size=3g --tmpfs /in:rw,noexec,nosuid,nodev,size=256m \
             -v "$PWD:/repo:ro" -w /repo -e RUNNER_GUEST=vm shipped-agents-runner \

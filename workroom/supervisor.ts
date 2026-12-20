@@ -709,7 +709,7 @@ async function serve(options: Options) {
     }
     let wallet: string | null = null;
     if (setup.browser) {
-      const started = await Browser.start(browserChild(), { sites: setup.sites, proxy: setup.network ? PROXY : null, secrets: setup.secrets, evidence: options.evidence, sandbox: options.vm });
+      const started = await Browser.start(browserChild(), { sites: setup.sites, proxy: setup.network ? PROXY : null, secrets: setup.secrets, evidence: options.evidence });
       if (typeof started === "string") return fail(`The browser could not start: ${scrubText(started, patterns)}`);
       browser = started.browser;
       wallet = started.wallet;
@@ -718,7 +718,7 @@ async function serve(options: Options) {
     return read.rest;
   }
 
-  /** The browser service, as the browser uid in a VM, with Chromium sandboxed; on a plain machine, as this user. */
+  /** The browser service, as the browser uid in a VM; on a plain machine, as this user. */
   function browserChild(): ChildProcess {
     const argv = [process.execPath, "--disable-warning=ExperimentalWarning", options.browser];
     if (!options.vm) {

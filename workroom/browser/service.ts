@@ -24,8 +24,6 @@ export const configSchema = z.strictObject({
   proxy: z.string().nullable(),
   secrets: z.record(z.string().regex(SECRET_NAME), z.string()),
   evidence: z.string().min(1),
-  /** Chromium's own sandbox, on in a VM, where user namespaces are there for it. */
-  sandbox: z.boolean(),
 });
 export type Config = z.infer<typeof configSchema>;
 
@@ -218,7 +216,9 @@ export class Service {
   }
 
   static async start(config: Config): Promise<Service> {
-    const browser = await chromium.launch({ headless: true, chromiumSandbox: config.sandbox, timeout: 60_000, ...(config.proxy ? { proxy: { server: config.proxy } } : {}) });
+    // Chromium's own sandbox needs user namespaces, which the VM turns off for the job's commands. The browser runs as
+    // its own uid in a VM that serves one hire and is gone at its end, and its pages are that hire's proven sites.
+    const browser = await chromium.launch({ headless: true, chromiumSandbox: false, timeout: 60_000, ...(config.proxy ? { proxy: { server: config.proxy } } : {}) });
     return new Service(config, browser);
   }
 

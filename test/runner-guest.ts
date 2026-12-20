@@ -4,7 +4,7 @@
  * stand-in for the runner's proxy (test/runner-site.ts).
  *
  * The runner CI job runs this file inside the VM image's container as root, with RUNNER_GUEST=vm, so the supervisor
- * runs as it does in the VM: the image's own copy, the VM's uids, Chromium sandboxed. Anywhere else it runs the
+ * runs as it does in the VM: the image's own copy, the VM's uids, the image's Chromium. Anywhere else it runs the
  * supervisor from this checkout as the current user, and skips the browser when Playwright's Chromium is not there.
  *
  *   node --test test/runner-guest.ts                     on a development machine

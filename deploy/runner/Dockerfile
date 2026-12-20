@@ -95,7 +95,9 @@ COPY deploy/runner/sa-guest.service /etc/systemd/system/sa-guest.service
 # The workroom's uids, written out rather than added so no file holds the day of the build: the job, its background
 # commands in its group, the acceptance unpack, the browser and the egress forwarder. Nobody logs in: no password, no
 # shell, no getty, no ssh. systemd boots to sa-guest and nothing else of note. No file keeps a setuid or setgid bit,
-# and the caches and logs the installs left, each holding the time of the build, go.
+# and the caches and logs the installs left, each holding the time of the build, go. No process may make a user
+# namespace, which would hand the job's commands a root of their own and the kernel code only root reaches; Debian's
+# kernel has a switch for unprivileged ones, and a limit of none covers every uid.
 RUN printf '%s\n' 'sa-job:x:20000:' 'sa-unpack:x:20100:' 'sa-browser:x:20200:' 'sa-egress:x:20300:' >> /etc/group \
  && printf '%s\n' 'sa-job:!::' 'sa-unpack:!::' 'sa-browser:!::' 'sa-egress:!::' >> /etc/gshadow \
  && printf '%s\n' \
@@ -138,6 +140,7 @@ ARG SOLC_VERSION=0.8.36
 RUN apt-install -t bookworm-backports e2fsprogs \
  && apt-install python3 zstd \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
+ && printf '%s\n' 'kernel.unprivileged_userns_clone = 0' 'user.max_user_namespaces = 0' > /etc/sysctl.d/90-sa-guest.conf \
 COPY deploy/runner/make-disk /usr/local/bin/make-disk
 COPY --from=guest / /rootfs/
 RUN DEBIAN_SNAPSHOT="${DEBIAN_SNAPSHOT}" BUN_RELEASE="${BUN_RELEASE}" FOUNDRY_RELEASE="${FOUNDRY_RELEASE}" SOLC_VERSION="${SOLC_VERSION}" make-disk /rootfs /out
