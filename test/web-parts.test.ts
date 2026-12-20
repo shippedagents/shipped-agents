@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { zeroHash, type Hash } from "viem";
 import { contain } from "../src/subagents/contain.ts";
@@ -11,6 +11,59 @@ import { measure, PHONES } from "./web-measure.ts";
 import { launch, MISSING, webWorld } from "./web-world.ts";
 
 const browser = await launch();
+after(() => browser?.close());
+
+test("job availability updates on its own and dismissing a refusal never retries the quote", { skip: browser ? false : MISSING, timeout: 60_000 }, async () => {
+  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10" } });
+  try {
+    const client = await world.wallet({ usdgUnits: 100_000_000n });
+    const { page, context } = await world.open({ wallet: client });
+    await page.clock.install();
+    let reads = 0;
+    let quotes = 0;
+    await page.route("**/v1/capacity?amount=100", (route) => {
+      reads++;
+      if (reads === 4) return route.fulfill({ status: 429, headers: { "retry-after": "60" }, json: { error: "rate_limited" } });
+      return route.fulfill({ json: { amount: "100000000", bond: "10000000", min: "100000000", agents: reads - 1, of: 9, partsPerAgent: 10 } });
+    });
+    await page.route("**/v1/quotes", (route) => {
+      quotes++;
+      return route.fulfill({ status: 503, headers: { "retry-after": "120" }, json: { error: "agent_unavailable", detail: "No worker is free right now." } });
+    });
+    await fillJob(page, { amount: "100" });
+    const empty = page.getByText(/No agent can take a hire of 100 USDG/);
+    await empty.waitFor();
+    assert.doesNotMatch(await empty.innerText(), /smaller price/);
+    await page.clock.fastForward(16_000);
+    await page.getByText("1 agent of this desk's 9 can take a hire of 100 USDG now.").waitFor();
+    const hidden = (value: boolean) => page.evaluate(`Object.defineProperty(document, 'hidden', { value: ${value}, configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`);
+    await hidden(true);
+    await page.clock.fastForward(45_000);
+    assert.equal(reads, 2);
+    await hidden(false);
+    const available = page.getByText("2 agents of this desk's 9 can take a hire of 100 USDG now.");
+    await available.waitFor();
+    await page.clock.fastForward(16_000);
+    await available.waitFor({ state: "hidden" });
+    await hidden(true);
+    await hidden(false);
+    await page.clock.fastForward(45_000);
+    assert.equal(reads, 4, "returning to the tab respects Retry-After");
+    await page.clock.fastForward(16_000);
+    await page.getByText("4 agents of this desk's 9 can take a hire of 100 USDG now.").waitFor();
+    await openStep(page, "review");
+    await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+    await pickWallet(page);
+    const dismiss = page.getByRole("button", { name: "Dismiss" });
+    await dismiss.click({ timeout: 10_000 });
+    await dismiss.waitFor({ state: "hidden" });
+    assert.equal(quotes, 1);
+    assert.equal(reads, 5);
+    await context.close();
+  } finally {
+    await world.stop();
+  }
+});
 
 test("a hire of a hundred parts is split with one tap on a phone, and its task page shows them all and how far they are", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
   const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "500", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "25", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
@@ -136,7 +189,6 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     assert.deepEqual(await measure(ruling.page, "step one with a part missing"), []);
     await ruling.context.close();
   } finally {
-    await browser!.close();
     await world.stop();
   }
 });

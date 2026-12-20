@@ -31,7 +31,10 @@ test("a fixed-price job skips a full agent without switching a named hire or tak
   assert.equal(((await blocked.json()) as { error: string }).error, "agent_unavailable");
   const unavailable = await d.post("/v1/quotes", { ...request, agent: second });
   assert.equal(unavailable.status, 503);
-  assert.ok(Number(unavailable.headers.get("retry-after")) > 86_000);
+  for (const response of [blocked, unavailable]) {
+    const wait = Number(response.headers.get("retry-after"));
+    assert.ok(wait > 0 && wait <= 15, "a returned bond can free capacity by the next refresh");
+  }
   assert.deepEqual(count(), before, "a refusal stores no quote");
   assert.deepEqual(d.store.tasks.forAgent(first), []);
   assert.deepEqual(d.store.tasks.forAgent(second), []);
