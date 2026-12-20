@@ -26,12 +26,12 @@ import { checkEvidence } from "../src/runner/evidence-check.ts";
 import type { RunnerPart } from "../src/runner/part.ts";
 import { testSecrets } from "../src/runner/secrets.ts";
 import type { Egress, Open } from "../src/runner/wire.ts";
-import { CONDUCT, TRUST } from "../src/runner/wording.ts";
+import { CONDUCT, TRUST, UNPROVEN, UNPROVEN_DELIVERY } from "../src/runner/wording.ts";
 import { openRuns } from "../src/runs.ts";
 import { openStore } from "../src/store.ts";
 import { transcript as openTranscript } from "../src/transcript.ts";
 import type { EvidenceFile } from "../src/lines.ts";
-import { createWorker, workerSettings } from "../src/worker.ts";
+import { CONCEDING, createWorker, workerSettings } from "../src/worker.ts";
 import { workroomFiles } from "../src/workroom/files.ts";
 import { shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { LOST } from "../src/workroom/tool.ts";
@@ -52,9 +52,9 @@ const JOB_CHAIN = { get: async () => ({ state: "in_progress" }), deliver: async 
 /**
  * The runner's machine as the test plays it: it beats, takes each workroom, opens a scripted guest for it, relays its
  * stream, and says it closed with its egress once the desk's side ends or the desk asks. `away` stops it answering at
- * all, as a sleeping or crashed machine would.
+ * all, as a sleeping or crashed machine would. With `refuse`, it refuses every workroom as it opens, for that reason.
  */
-function machine(runner: FakeRunner, script: () => GuestScript) {
+function machine(runner: FakeRunner, script: () => GuestScript, { refuse }: { refuse?: string } = {}) {
   const opens: Open[] = [];
   const guests = new Map<string, ReturnType<typeof scriptedGuest>>();
   const relays: ReturnType<typeof relay>[] = [];
@@ -72,6 +72,10 @@ function machine(runner: FakeRunner, script: () => GuestScript) {
         for (const open of work.opens) {
           if (opens.some((o) => o.instance === open.instance)) continue;
           opens.push(open);
+          if (refuse) {
+            await runner.closed(open.instance, { why: "refused", detail: refuse });
+            continue;
+          }
           const guest = scriptedGuest(open.instance, script());
           guests.set(open.instance, guest);
           await runner.opened(open.instance, { wallet: open.browser ? WALLET : null });
@@ -306,4 +310,34 @@ test("with no runner checked in, the workroom waits its bound and the run ends a
   }
   const task = w.store.tasks.get(id)!;
   assert.deepEqual([task.state, task.error], ["failed", "The workroom for this work could not be started, so the agent could not do the work."]);
+});
+
+test("a site whose proof fails as the workroom opens is the client's doing: a job is delivered with the runtime's account for its reviewer, and a run fails", BOUNDED, async () => {
+  for (const product of ["job", "run"] as const) {
+    const w = await world();
+    const { id, quoteId } = jobIn(w, { product });
+    const m = model((n) => [[use("browser", { action: "open", session: "home", viewport: "desktop", url: "https://app.example.com/" })]][n] ?? []);
+    const box = machine(w.runner, () => ({}), { refuse: "https://app.example.com/.well-known/shipped-agents.txt answered 503." });
+    try {
+      await workerIn(w, m.driver).worker.tick();
+    } finally {
+      await box.stop();
+      w.launcher.stop();
+    }
+    const task = w.store.tasks.get(id)!;
+    const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
+    const result = lines.find((l) => l.type === "tool_result" && l.name === "browser") as { output?: unknown } | undefined;
+    assert.deepEqual(result?.output, { error: "workroom_refused", detail: "The runner refused to open the workroom: https://app.example.com/.well-known/shipped-agents.txt answered 503. The run ends here." }, "the record says what the test machine said");
+    assert.equal(m.requests.length, 1, "no turn after the refusal");
+    assert.deepEqual(w.files.secrets!.reveal(quoteId), {}, "the secret goes with the work");
+    if (product === "run") {
+      assert.deepEqual([task.state, task.error], ["failed", UNPROVEN]);
+      continue;
+    }
+    // Delivered for the reviewer to rule on: never conceded, which would credit the client the bond for its own site.
+    assert.equal(task.state, "delivered", task.error ?? "");
+    assert.notEqual(task.notice, CONCEDING);
+    const report = JSON.parse(task.report!) as { deliverable: Deliverable };
+    assert.deepEqual([report.deliverable.summary, report.deliverable.stuck], [UNPROVEN_DELIVERY, [UNPROVEN_DELIVERY]]);
+  }
 });

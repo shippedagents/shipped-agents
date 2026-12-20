@@ -75,7 +75,7 @@ test("a release without the runner renders byte for byte the compose it rendered
 });
 
 test("a release with the runner mounts the hires' files at /files, measures the runner's settings and takes its secret encrypted", () => {
-  const offered = { SA_RUNNER_BROWSER: "1", SA_RUNNER_NETWORK: "1", SA_RUNNER_SECRETS: "1", SA_RUNNER_PROOF: "1", SA_RUNNER_STEPS: "300", SA_RUNNER_PER_CLIENT_DAY: "3", SA_RUNNER_PER_DAY: "20", SA_RUNNER_WAIT_SECONDS: "600" };
+  const offered = { SA_RUNNER_BROWSER: "1", SA_RUNNER_NETWORK: "1", SA_RUNNER_SECRETS: "1", SA_RUNNER_STEPS: "300", SA_RUNNER_PER_CLIENT_DAY: "3", SA_RUNNER_PER_DAY: "20", SA_RUNNER_WAIT_SECONDS: "600" };
   const settings = { ...runner, ...offered };
   const rendered = renderCompose(template, { ...release, settings: { ...release.settings, ...settings } });
   assert.ok(rendered.includes("      - shipped-agents-data:/data\n      - shipped-agents-files:/files\n    networks:\n"), "the desk mounts the files volume beside its data");
@@ -110,6 +110,8 @@ test("a release refuses the runner's settings without the runner, and the docker
   for (const image of ["", `sha256:${"ab".repeat(32)}`, "AB".repeat(32), "ab".repeat(31)]) assert.throws(with_({ ...runner, SA_RUNNER_IMAGE: image }), /SA_SHELL_LAUNCHER=runner needs SA_RUNNER_IMAGE/, image);
   assert.throws(with_({ ...runner, SA_RUNNER_KEYS: pinned.split(".")[0]! }), /SA_RUNNER_KEYS: The pinned runners are <ed25519 public hex>\.<x25519 public hex> entries/);
   assert.throws(with_({ ...runner, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
+  // Each site's proof file is always read: no release can turn that off.
+  assert.throws(with_({ ...runner, SA_RUNNER_PROOF: "0" }), /^Error: SA_RUNNER_PROOF is not a setting the desk reads\.$/);
   assert.throws(with_({ ...runner, SA_DEADLINE_MARGIN_SECONDS: "600" }), /SA_DEADLINE_MARGIN_SECONDS is 600; with workrooms it must be above/, "the desk's own refusal of a workroom it could not finish in time");
 });
 

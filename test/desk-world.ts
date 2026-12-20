@@ -212,7 +212,7 @@ export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraW
   // A desk whose workrooms run on the test machine, as boot wires it, with the machine's state and the proof check the test's.
   const runnerDesk: RunnerDesk | null =
     runner && files?.secrets
-      ? { offers: { browser: true, network: true, secrets: true, proof: true, perClientDay: 3, perDay: 20, ...runner.offers }, live: runner.live ?? (() => true), proof: runner.proof ?? (async () => null), unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route) }
+      ? { offers: { browser: true, network: true, secrets: true, perClientDay: 3, perDay: 20, ...runner.offers }, live: runner.live ?? (() => true), proof: runner.proof ?? (async () => null), unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route) }
       : null;
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;

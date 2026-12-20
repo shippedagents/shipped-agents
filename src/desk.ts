@@ -188,7 +188,7 @@ export interface DeskDeps {
 
 /** What the desk knows of its test machine when it quotes, accepts or takes payment for a runner hire. */
 export interface RunnerDesk {
-  offers: RunnerOffers & { proof: boolean; perClientDay: number; perDay: number };
+  offers: RunnerOffers & { perClientDay: number; perDay: number };
   /** Whether a runner checked in lately, with the image the desk takes. */
   live: () => boolean;
   /** Why the client may not have these sites tested, or null when each site's proof file names its wallet. */
@@ -428,7 +428,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       throw error;
     }
     runnerTakes(client, "Nothing was quoted.");
-    if (!runner!.offers.proof || !asked.sites.length) return;
+    if (!asked.sites.length) return;
     const why = await runner!.proof(asked.sites, client);
     if (why) throw new DeskError(400, "site_unproven", `${why} Nothing was quoted.`);
   }

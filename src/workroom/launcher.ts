@@ -43,6 +43,13 @@ export interface OpenOptions {
   runner?: RunnerOpen;
 }
 
+/**
+ * A workroom its launcher's machine would not open for a reason of the hire's own: on the runner, a site's proof file
+ * that no longer names the client, or could not be read, as the workroom opened. The desk is not at fault, so a job's
+ * agent does not give the job up over it.
+ */
+export class OpenRefused extends Error {}
+
 /** An alert a launcher raises for the operator. */
 export interface LauncherAlert {
   kind: "runner_offline";

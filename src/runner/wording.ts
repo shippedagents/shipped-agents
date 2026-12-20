@@ -15,6 +15,15 @@ export const CONDUCT = `This hire runs on Shipped's test machine. Rules for this
 - Refer to the client's test secrets by name only. Never print a secret's value, write it to a file in /work/out, or put it in your report.
 - No load testing, scanning, probing, brute force or scraping.`;
 
+/**
+ * Why a runner hire stops when the test machine would not open its workroom because a site's proof failed as it opened.
+ * The client's to fix, so a job is delivered with the runtime's account of it, for its reviewer to rule on.
+ */
+export const UNPROVEN = "The test machine could not confirm your control of the hire's sites when the work started: a site's proof file did not name your wallet, or could not be read. The agent could not do the work.";
+
+/** That stop as a job's reviewer reads it, in the runtime's delivery. */
+export const UNPROVEN_DELIVERY = "The work could not start. When the test machine opened the workroom, a site's proof file did not name the client's wallet, or could not be read.";
+
 /** Why a runner hire's evidence is not attached, when it was over its limit. */
 export const evidenceOverCap = (maxBytes: number) => `The evidence was over the ${Math.round(maxBytes / (1024 * 1024))} MiB limit and is not attached.`;
 

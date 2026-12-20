@@ -185,7 +185,7 @@ test("the desk says what its test machine offers in /v1/config, and offers workr
   live = true;
   const on = await config();
   assert.equal(on.workroom, true);
-  assert.deepEqual(on.runner, { live: true, browser: true, network: true, secrets: true, proof: true, steps: 300, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: [...CODE_HOSTS] });
+  assert.deepEqual(on.runner, { live: true, browser: true, network: true, secrets: true, steps: 300, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: [...CODE_HOSTS] });
   live = false;
   const off = await config();
   assert.deepEqual([off.workroom, off.runner.live], [false, false]);

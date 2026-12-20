@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Readable, Writable } from "node:stream";
 import type { Context, Hono } from "hono";
-import type { Launcher, LauncherAlert, Opened, OpenOptions } from "../workroom/launcher.ts";
+import { OpenRefused, type Launcher, type LauncherAlert, type Opened, type OpenOptions } from "../workroom/launcher.ts";
 import type { RunnerSettings } from "./settings.ts";
 import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSchema, END_HEADER, LIVE_SECONDS, mac, MAC_HEADER, NonceCache, OFFSET_HEADER, openedSchema, ROOM_GRACE_SECONDS, RUNNER_PROTOCOL, sealSecrets, WAIT_MAX, type Beat, type Closed, type Egress, type Open, type RunnerKey } from "./wire.ts";
 
@@ -275,7 +275,10 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         }
         await change(takenBy - Date.now(), signal);
       }
-      if (room.state !== "opened") throw new Error(`The runner could not open the workroom (${room.closed?.why ?? "closed"}${room.closed?.detail ? `: ${room.closed.detail.slice(0, 160)}` : ""}).`);
+      if (room.state !== "opened") {
+        const detail = room.closed?.detail ? `: ${room.closed.detail.slice(0, 160).replace(/\.$/, "")}` : "";
+        throw room.closed?.why === "refused" ? new OpenRefused(`The runner refused to open the workroom${detail}.`) : new Error(`The runner could not open the workroom (${room.closed?.why ?? "closed"}${detail}).`);
+      }
     } catch (error) {
       if (room.state === "waiting" || room.state === "queued") giveUp("");
       throw error;

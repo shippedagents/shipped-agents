@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { runnerLauncher } from "../src/runner/desk.ts";
 import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, type Open } from "../src/runner/wire.ts";
-import { runnerSettings } from "../src/runner/settings.ts";
-import { shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
+import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
+import { OpenRefused, shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
 import { fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
 
@@ -231,7 +231,7 @@ test("a workroom taken and never opened, or opened on another image, fails its o
     const turned = d.launcher.open("task-3", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
     const third = (await d.runner.work(5)).opens[0]!;
     await d.runner.closed(third.instance, { why: "refused", detail: "app.example.com does not name this client in its proof file" });
-    await assert.rejects(turned, /refused: app\.example\.com does not name/);
+    await assert.rejects(turned, (e: Error) => e instanceof OpenRefused && /^The runner refused to open the workroom: app\.example\.com does not name/.test(e.message));
   } finally {
     d.launcher.stop();
   }
@@ -272,14 +272,16 @@ test("the runner's settings: off unless the shell runs on the runner, every key 
   assert.equal(runnerSettings({ ...base, SA_SHELL: "0" }), null);
   assert.equal(runnerSettings({ ...base, SA_SHELL_LAUNCHER: "docker" }), null);
   const on = runnerSettings(base)!;
-  assert.deepEqual({ ...on, keys: on.keys.map((k) => k.id), secret: on.secret.toString("hex") }, { keys: [keys.own.id], image: IMAGE, secret: keys.secret.toString("hex"), browser: false, network: false, secrets: false, proof: true, steps: 300, perClientDay: 3, perDay: 20, waitSeconds: 600 });
+  assert.deepEqual({ ...on, keys: on.keys.map((k) => k.id), secret: on.secret.toString("hex") }, { keys: [keys.own.id], image: IMAGE, secret: keys.secret.toString("hex"), browser: false, network: false, secrets: false, steps: 300, perClientDay: 3, perDay: 20, waitSeconds: 600 });
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_KEYS: "" }), /needs SA_RUNNER_KEYS/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_IMAGE: "sha256:abc" }), /needs SA_RUNNER_IMAGE/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "" }), /needs SA_RUNNER_SECRET, an encrypted variable/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_SECRET: "00" }), /32 bytes/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
   assert.throws(() => runnerSettings({ ...base, SA_RUNNER_STEPS: "0" }), /SA_RUNNER_STEPS is a whole number/);
-  assert.equal(runnerSettings({ ...base, SA_RUNNER_PROOF: "0", SA_RUNNER_BROWSER: "1" })!.proof, false);
+  // Each site's proof file is always read: there is no setting to turn it off.
+  assert.equal("proof" in runnerSettings({ ...base, SA_RUNNER_PROOF: "0" })!, false);
+  assert.equal(RUNNER_SETTINGS.includes("SA_RUNNER_PROOF"), false);
   assert.throws(() => shellSettings({ SA_SHELL_LAUNCHER: "podman" }), /docker or runner/);
 });
 

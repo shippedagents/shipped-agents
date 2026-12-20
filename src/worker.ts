@@ -67,7 +67,7 @@ import { browserTool } from "./runner/tool.ts";
 import { collectEvidence } from "./runner/evidence.ts";
 import { runnerPartOf } from "./runner/part.ts";
 import { runnerSettings } from "./runner/settings.ts";
-import { CONDUCT, EVIDENCE_LOST } from "./runner/wording.ts";
+import { CONDUCT, EVIDENCE_LOST, UNPROVEN, UNPROVEN_DELIVERY } from "./runner/wording.ts";
 import type { RunnerOpen } from "./workroom/launcher.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
 
@@ -396,6 +396,15 @@ export const stoppedDelivery = (): Delivery => ({
   summary: KEY_STOPPED,
   body: `${KEY_STOPPED} This delivery is the runtime's, written when the agent stopped, and the record shows the work done until then.`,
   stuck: [KEY_STOPPED],
+});
+/**
+ * The delivery the runtime writes when a runner job's workroom would not open because a site's proof failed: the
+ * client's to fix, so its reviewer rules on it, as on a job that stopped for the client's key.
+ */
+export const unprovenDelivery = (): Delivery => ({
+  summary: UNPROVEN_DELIVERY,
+  body: `${UNPROVEN_DELIVERY} This delivery is the runtime's, written when the agent stopped, and the record shows why.`,
+  stuck: [UNPROVEN_DELIVERY],
 });
 /** The latest a hire's work can wait for a lost key: a job's fund-by time before its bond, and a stop's lead before it ends. */
 export const keyLatest = (terms: Pick<Terms, "product" | "deadline" | "review">, state: TaskRow["state"], margin: number) =>
@@ -1830,6 +1839,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (task.product === "job" && !round && !slot.get()) slot.put(stoppedDelivery());
       return KEY_STOPPED;
     }
+    // A site the client no longer proves is the client's doing: a job's first delivery says so for its reviewer, rather
+    // than the agent giving the job up and the client being credited Shipped's bond for it.
+    if (lostWhy === UNPROVEN && task.product === "job" && !round && !slot.get()) slot.put(unprovenDelivery());
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
     if (part) return outcome.refusal ? PART_WHY.declined : (PART_STOPS[outcome.stop] ?? PART_WHY.stopped);

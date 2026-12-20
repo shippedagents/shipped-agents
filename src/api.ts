@@ -163,7 +163,7 @@ export interface ApiDeps {
   /** The routes the runner polls, on a desk whose workrooms run on the runner's machine. */
   runnerRoutes?: LauncherRoutes | null;
   /** What that desk offers of its test machine, and whether a runner checked in lately. */
-  runner?: (RunnerOffers & { proof: boolean; steps: number; live: () => boolean }) | null;
+  runner?: (RunnerOffers & { steps: number; live: () => boolean }) | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
@@ -527,7 +527,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       seats: "/v1/seats",
       sessionHoursMax: SESSION_HOURS,
     };
-    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, proof: runner.proof, steps: runner.steps, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, steps: runner.steps, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every
