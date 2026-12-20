@@ -18,7 +18,8 @@ import { silent, type Logger } from "./log.ts";
 import { backupBlobs, header } from "./seal.ts";
 
 const MiB = 1024 * 1024;
-export const BACKUP_CHECK_MIB = 128;
+export const BACKUP_CHECK_MIB = 512;
+export const BACKUP_UPLOAD_SECONDS = 240;
 const limit = { bytes: BACKUP_CHECK_MIB * MiB, files: 8_192 };
 const hex = z.string().regex(/^0x([0-9a-f]{2})+$/);
 const statement = z.strictObject({
@@ -94,11 +95,11 @@ async function upload(body: ReadableStream<Uint8Array>, digest: string, file: Fi
   const timer = setTimeout(() => {
     expired = true;
     void reader.cancel();
-  }, 90_000);
+  }, BACKUP_UPLOAD_SECONDS * 1000);
   try {
     for (;;) {
       const chunk = await reader.read();
-      if (expired) throw new DeskError(408, "timeout", "The backup did not arrive within 90 seconds.");
+      if (expired) throw new DeskError(408, "timeout", `The backup did not arrive within ${BACKUP_UPLOAD_SECONDS} seconds.`);
       if (chunk.done) break;
       const next = length + chunk.value.byteLength;
       if (next > limit.bytes) throw tooLarge();

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
-import { BACKUP_CHECK_MIB, backupReceipt } from "./backup-check.ts";
+import { BACKUP_CHECK_MIB, BACKUP_UPLOAD_SECONDS, backupReceipt } from "./backup-check.ts";
 import { autoJobsQuery, autoRefusalsQuery } from "./board/auto.ts";
 import { otcRequest } from "./board/otc.ts";
 import { boardRequest } from "./board/worker.ts";
@@ -552,7 +552,7 @@ export const ROUTES: Route[] = [
     bytes: `The unmodified sealed backup, up to ${BACKUP_CHECK_MIB} MiB.`,
     responses: {
       200: { description: "A TDX quote over the backup digest, operator nonce, backup time and counts.", schema: backupReceipt },
-      400: problem("Invalid request or restore check failed."), 408: problem("Upload exceeded 90 seconds."), 409: problem("A check is running."),
+      400: problem("Invalid request or restore check failed."), 408: problem(`Upload exceeded ${BACKUP_UPLOAD_SECONDS} seconds.`), 409: problem("A check is running."),
       413: problem(`Archive exceeds ${BACKUP_CHECK_MIB} MiB.`), 503: problem("The attested restore check is unavailable."),
     },
   },
