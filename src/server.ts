@@ -37,6 +37,7 @@ import { readersOf, serving, witness } from "./pool/witness.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
 import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
+import { pilotGas } from "./pilot-gas.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
@@ -242,10 +243,11 @@ export async function boot(config: Config, options: BootOptions) {
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
+  const pilot = config.runPilot ? pilotGas(store, chains.reads, deskAccount.address) : undefined;
   // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
   // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
   let spent = (_wallet: Address) => {};
-  meterSends({ ...gas.meter, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
+  meterSends({ ...gas.meter, prepare: pilot?.prepare, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"), {
     bondReturned: gas.bondReturned,
@@ -374,7 +376,7 @@ export async function boot(config: Config, options: BootOptions) {
     const forgotten = forgetNotices(store.db);
     if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
   }
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
+  const desk = createDesk({ config, pilot, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);

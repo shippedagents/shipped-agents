@@ -17,6 +17,8 @@ import { plural } from "./plural.ts";
 import { usdgText } from "./client/checks.ts";
 import { contentHash } from "./client/messages.ts";
 import { privateHire, seatBill, termsOf as termsOfRow } from "./quote.ts";
+import { schedulePlan } from "./schedule-request.ts";
+import { DAYS, nextDue, scheduleProblem } from "./schedule.ts";
 import { runBegun, type Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
 import { CLIENT_SESSION_HEADER, clientSessions, seatSessions, SESSION_HEADER, SESSION_HOURS, SESSION_KEY, sessionHash, sessionOf } from "./sessions.ts";
@@ -29,7 +31,7 @@ import type { Trading } from "./trading/seat.ts";
 import { RESUME_TRADING, STOP_TRADING } from "./trading/mandate.ts";
 
 const FRESH = 600;
-export { SESSION_KEY, sessionOf };
+export { SESSION_KEY, sessionOf, DAYS, nextDue };
 
 /** A seat gate's answer as the worker takes it: a grant counts in dollars at 18 decimals there, not USDG units. */
 export const forWorker = (start: SeatStart): RunStart => ("spend" in start ? { left: () => start.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), model: start.model, why: () => start.why?.() ?? null, stop: start.stop, release: start.release } : start);
@@ -73,15 +75,7 @@ export const contactsBody = z.strictObject({
   at,
   signature,
 });
-export const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
-export const scheduleBody = z.strictObject({
-  text: z.string().min(20, "Write the instruction in 20 to 2,000 characters.").max(2_000, "Write the instruction in 20 to 2,000 characters."),
-  days: z.array(z.enum(DAYS)).min(1).max(7).default([...DAYS]),
-  times: z.array(z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Give times as "HH:MM", such as "08:30".')).min(1).max(4, "A schedule runs at most four times a day."),
-  timeZone: z.string().min(1).max(64).default("UTC"),
-  at,
-  signature,
-});
+export const scheduleBody = schedulePlan.extend({ at, signature });
 export const topupBody = z.strictObject({ model: unitsField.default("0"), spend: unitsField.default("0"), at, signature });
 /** Caps to lower mid-month, any of the three, in USDG units: a seat's model use and spending, and the wallet's across its seats. */
 export const lowerCapsBody = z.strictObject({ model: unitsField.optional(), spend: unitsField.optional(), allSeats: unitsField.optional(), at, signature });
@@ -136,36 +130,6 @@ const cursor = {
 /** Where an instruction came from, from the key it was stored under. */
 export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.startsWith("sched:") ? "schedule" : task.quote_id.startsWith("mail:") ? "mail" : sessionOf(task) ? "session" : "client");
 
-/** The UTC offset of `timeZone` at `at` (unix ms), in ms: local time minus UTC. */
-function offsetOf(timeZone: string, at: number) {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(new Date(at)).map((p) => [p.type, p.value]));
-  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute), Number(parts.second)) - Math.floor(at / 1000) * 1000;
-}
-
-/** The unix time of a wall-clock time in `timeZone`. A time a clock change skips runs an hour later. */
-function zoned(year: number, month: number, day: number, hour: number, minute: number, timeZone: string) {
-  const guess = Date.UTC(year, month, day, hour, minute);
-  const first = guess - offsetOf(timeZone, guess);
-  const second = guess - offsetOf(timeZone, first);
-  return Math.floor((first === second ? first : Math.max(first, second)) / 1000);
-}
-
-/** The first time after `after` (unix seconds) the schedule is due. */
-export function nextDue(schedule: { days: readonly string[]; times: readonly string[]; timeZone: string }, after: number): number {
-  const local = new Date(after * 1000 + offsetOf(schedule.timeZone, after * 1000));
-  let best = Infinity;
-  for (let i = -1; i <= 8; i++) {
-    const date = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + i));
-    if (!schedule.days.includes(DAYS[date.getUTCDay()]!)) continue;
-    for (const time of schedule.times) {
-      const [h, m] = time.split(":").map(Number) as [number, number];
-      const due = zoned(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), h, m, schedule.timeZone);
-      if (due > after && due < best) best = due;
-    }
-  }
-  return best;
-}
-
 export interface SeatsDeps {
   config: Config;
   store: Store;
@@ -206,11 +170,6 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const sessions = seatSessions(db, now);
   const clients = clientSessions(db, now);
   const SCHEDULES = config.seats.schedules;
-  /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
-  const apart = () => {
-    const minutes = Math.ceil(SCHEDULES.gap / 60);
-    return minutes === 60 ? "an hour" : minutes % 60 === 0 ? plural(minutes / 60, "hour") : plural(minutes, "minute");
-  };
 
   /** The client who may act on the seat: its holder, while it is active or in grace. */
   function holding(agentId: string): HoldingRow {
@@ -276,12 +235,15 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   }
 
   const schedules = (holdingId: string) => all<ScheduleRow>("select * from seat_schedules where holding_id = ? order by created_at, id", holdingId);
-  const scheduleView = (s: ScheduleRow) => ({
-    id: s.id,
-    text: s.text,
+  const planOf = (s: ScheduleRow) => ({
     days: JSON.parse(s.days) as string[],
     times: JSON.parse(s.times) as string[],
     timeZone: s.time_zone,
+  });
+  const scheduleView = (s: ScheduleRow) => ({
+    id: s.id,
+    text: s.text,
+    ...planOf(s),
     nextAt: Number.isFinite(s.next_at) ? s.next_at : null,
     fired: s.fired,
     missed: s.missed,
@@ -312,7 +274,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     for (const hash of clients.over()) stopQueued(hash);
     for (const h of store.seats.inState("active")) {
       for (const s of schedules(h.id).filter((s) => s.next_at <= at)) {
-        const plan = { days: JSON.parse(s.days) as string[], times: JSON.parse(s.times) as string[], timeZone: s.time_zone };
+        const plan = planOf(s);
         const due = s.next_at;
         const record = (outcome: FiringRow["outcome"], taskId: string | null = null) => run("insert or ignore into seat_firings (schedule_id, due_at, at, outcome, task_id) values (?, ?, ?, ?, ?)", s.id, due, at, outcome, taskId);
         if (at - due > SCHEDULES.late) {
@@ -336,27 +298,6 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         });
         if (outcome !== "fired") log.info("seats: a scheduled instruction did not run", { seat: h.agent_id, schedule: s.id, outcome });
       }
-    }
-  }
-
-  /** Whether a new schedule fits the limits beside the seat's others. */
-  function fits(h: HoldingRow, plan: { days: readonly string[]; times: readonly string[]; timeZone: string }) {
-    try {
-      new Intl.DateTimeFormat("en-US", { timeZone: plan.timeZone });
-    } catch {
-      throw new DeskError(400, "bad_time_zone", `${plan.timeZone} is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York.`);
-    }
-    const minutes = [...new Set(plan.times)].map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3))).sort((a, b) => a - b);
-    if (minutes.length !== plan.times.length) throw new DeskError(400, "bad_schedule", "List each time once.");
-    for (let i = 0; i < minutes.length; i++) {
-      const gap = i === 0 ? minutes[0]! + 1_440 - minutes.at(-1)! : minutes[i]! - minutes[i - 1]!;
-      if (minutes.length > 1 && gap * 60 < SCHEDULES.gap) throw new DeskError(400, "too_often", `Times in a schedule are at least ${apart()} apart.`);
-    }
-    const existing = schedules(h.id);
-    if (existing.length >= SCHEDULES.max) throw new DeskError(409, "too_many_schedules", `A seat keeps at most ${SCHEDULES.max} schedules. Delete one first.`);
-    for (const d of plan.days) {
-      const that = existing.filter((s) => (JSON.parse(s.days) as string[]).includes(d)).reduce((n, s) => n + (JSON.parse(s.times) as string[]).length, 0);
-      if (that + plan.times.length > SCHEDULES.perDay) throw new DeskError(409, "too_often", `A seat runs at most ${SCHEDULES.perDay} scheduled instructions a day, and this would make ${that + plan.times.length} on ${d}.`);
     }
   }
 
@@ -539,7 +480,8 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const body = parse(scheduleBody, await bodyOf(c), "{ text, days, times, timeZone, at, signature }");
       const h = current(agentId).holding;
       const plan = { days: [...new Set(body.days)], times: [...body.times].sort(), timeZone: body.timeZone };
-      fits(h, plan);
+      const problem = scheduleProblem(plan, schedules(h.id).map(planOf), SCHEDULES);
+      if (problem) throw problem;
       await act(agentId, h, body, hashJson({ action: "schedule.add", text: body.text, days: body.days, times: body.times, timeZone: body.timeZone }));
       const id = randomUUID();
       run("insert into seat_schedules (id, holding_id, agent_id, text, days, times, time_zone, created_at, next_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)", id, h.id, agentId, body.text, JSON.stringify(plan.days), JSON.stringify(plan.times), plan.timeZone, now(), nextDue(plan, now()));

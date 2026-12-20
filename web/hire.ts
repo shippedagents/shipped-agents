@@ -39,6 +39,10 @@ export interface PartForm {
 
 export interface RunForm {
   docsUrl: string;
+  mode?: "task";
+  minutes?: string;
+  apiBudget?: string;
+  specialist?: { agent: string; fee: string; brief: string };
   brief: string;
   visibility: Visibility;
   /** Addresses the product is paid at, one per line: the agent's payments to them are labelled Commissioned. */
@@ -68,6 +72,8 @@ const length = (value: string, [min, max]: readonly [number, number], what: stri
 };
 
 const AMOUNT = /^\d+(\.\d{1,6})?$/;
+const USDG_AMOUNT = /^\d{1,12}(\.\d{1,6})?$/;
+export const AGENT_ID = /^[1-9]\d{0,19}$/;
 const units = (value: string) => {
   const [whole, fraction = ""] = value.split(".");
   return BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
@@ -192,10 +198,47 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   return errors;
 }
 
-export function checkRun(form: RunForm, { client }: { client: Address | null }): Errors {
+export function taskApiMax(meter: DeskConfig["runMeter"]): bigint {
+  const max = BigInt(meter?.apiMax ?? "0");
+  return meter && max > BigInt(meter.perMinute) ? BigInt(meter.perMinute) : max;
+}
+
+export const offersSpecialists = (meter: DeskConfig["runMeter"]) => meter?.tasks === true && meter.specialists === true && meter.payout === "agent";
+
+export function specialistFee(value: string) {
+  const fee = value.trim();
+  return USDG_AMOUNT.test(fee) && /[1-9]/.test(fee) ? units(fee) : null;
+}
+
+export function checkRun(form: RunForm, { client, runMeter, skills = [], lead, pool }: {
+  client: Address | null; runMeter?: DeskConfig["runMeter"]; skills?: readonly string[]; lead?: string | null; pool?: readonly string[] | null;
+}): Errors {
   const errors: Errors = {};
+  const task = form.mode === "task";
+  if (task && runMeter?.tasks !== true) errors.product = "This desk does not take one-off tasks. Choose a different engagement.";
+  if (task || form.minutes !== undefined) {
+    if (!runMeter) errors.minutes = task ? errors.product : "Minute pricing is unavailable. Switch to the fixed price to continue.";
+    else if (!form.minutes || !/^[1-9]\d{0,3}$/.test(form.minutes) || Number(form.minutes) < runMeter.minMinutes || Number(form.minutes) > runMeter.maxMinutes) errors.minutes = `Choose a whole number from ${runMeter.minMinutes} to ${runMeter.maxMinutes}.`;
+  }
   const url = form.docsUrl.trim();
-  if (!url) errors.docsUrl = "Paste the address of your public docs.";
+  if (task) {
+    const budget = form.apiBudget?.trim() || "0";
+    const max = taskApiMax(runMeter);
+    if (!USDG_AMOUNT.test(budget) || units(budget) > max) errors.apiBudget = `Enter 0 to ${usdg(max)} with up to six decimals.`;
+    else if (units(budget) && !skills.length) errors.apiBudget = "Choose a catalog skill under Skills or set the API limit to zero.";
+    if (form.specialist) {
+      const { agent, fee, brief } = form.specialist;
+      if (!offersSpecialists(runMeter)) errors.specialist = "This desk does not offer specialists. Remove the specialist to continue.";
+      else if (!AGENT_ID.test(agent)) errors.specialist = "Choose a specialist.";
+      else if (lead?.replace(/^0+/, "") === agent) errors.specialist = "Choose a specialist other than the lead agent.";
+      else if (pool === null) errors.specialist = "Checking available agents.";
+      else if (pool && (pool.length < 2 || !pool.includes(agent))) errors.specialist = "Two different agents must be available. Choose a free specialist or remove the specialist.";
+      else if (pool && lead && !pool.includes(lead)) errors.specialist = "Choose a free lead under Engagement or let the desk pick one.";
+      if (specialistFee(fee) === null) errors.specialistFee = "Enter a positive fee in USDG with up to six decimal places.";
+      const problem = length(brief, LIMITS.brief, "specialist brief");
+      if (problem) errors.specialistBrief = problem;
+    }
+  } else if (!url) errors.docsUrl = "Paste the address of your public docs.";
   else {
     let parsed: URL | null = null;
     try {
@@ -255,9 +298,23 @@ export function jobRequest(form: JobForm, client: Address, skills: readonly stri
   };
 }
 
-export function runRequest(form: RunForm, client: Address): Extract<QuoteInput, { product: "run" }> {
+export function taskFields(form: RunForm, skills: readonly string[]) {
   const payees = addresses(form.payees).valid;
-  return { product: "run", client, docsUrl: form.docsUrl.trim(), brief: form.brief.trim(), visibility: form.visibility, ...(payees.length ? { ownPayees: payees } : {}) };
+  const budget = form.apiBudget?.trim();
+  const specialist = form.specialist;
+  return {
+    mode: "task" as const, minutes: Number(form.minutes),
+    ...(skills.length ? { skills: [...skills] } : {}),
+    ...(specialist ? { specialist: { agent: specialist.agent, fee: specialist.fee.trim(), brief: specialist.brief.trim() } } : {}),
+    ...(budget && USDG_AMOUNT.test(budget) && units(budget) > 0n ? { apiBudget: budget } : {}),
+    ...(payees.length ? { ownPayees: payees } : {}),
+  };
+}
+
+export function runRequest(form: RunForm, client: Address, skills: readonly string[] = []): Extract<QuoteInput, { product: "run" }> {
+  if (form.mode === "task") return { product: "run", client, brief: form.brief.trim(), visibility: form.visibility, ...taskFields(form, skills) };
+  const payees = addresses(form.payees).valid;
+  return { product: "run", client, docsUrl: form.docsUrl.trim(), brief: form.brief.trim(), visibility: form.visibility, ...(form.minutes !== undefined ? { minutes: Number(form.minutes) } : {}), ...(payees.length ? { ownPayees: payees } : {}) };
 }
 
 export function seatRequest(form: SeatForm, client: Address, renew: string | null, uploads: readonly { name: string; hash: string }[] = []): Extract<QuoteInput, { product: "seat" }> {
@@ -287,12 +344,16 @@ export function fieldOf(product: Product, code: string | null, detail: string): 
   if (code === "bad_parts" || code === "too_many_parts" || code === "parts_unavailable") return "parts";
   if (code === "unknown_skills") return "skills";
   if (code === "bad_payees") return product === "run" ? "payees" : null;
+  if (code === "bad_api_budget") return "apiBudget";
+  if (product === "run" && /^specialist[.:]/.test(detail)) return detail.startsWith("specialist.fee") ? "specialistFee" : detail.startsWith("specialist.brief") ? "specialistBrief" : "specialist";
+  if (code === "task_unavailable") return "product";
+  if (code === "bad_minutes" || code === "meter_unavailable") return "minutes";
   if (code === "declined") return "brief";
   if (code === "workroom_unavailable" || code === "workroom_private" || code === "workroom_needed") return "workroom";
   if (code === "checks_job_only") return "checks";
   // A refused field reads "inputs.0.name: …": the list it is in names the field.
   const lead = detail.split(":")[0]?.trim().split(".")[0];
-  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks", "notifyEmail"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
+  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "minutes", "apiBudget", "skills", "inputs", "checks", "notifyEmail"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
 }
 
 /** What a browser keeps of a hire: the client's own saved progress, nothing secret. */

@@ -7,7 +7,7 @@ import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
 import { draftRequest, type DraftRequest } from "./quote-request.ts";
-import { briefPieces, type Terms } from "./quote.ts";
+import { briefPieces, QuoteError, runMeterFor, taskPrice, runTitle, type Terms } from "./quote.ts";
 import { bondOf } from "./terms-shape.ts";
 import type { Advice, Draft, DraftAccess, Unreviewed } from "./screen.ts";
 import { BRIEF_WINDOW, briefsMessage } from "./signing.ts";
@@ -31,7 +31,7 @@ export const adviceSchema = z.strictObject({
 });
 
 /** What the desk prices a hire at, as `/v1/config` publishes it. */
-export type Pricing = Pick<Config, "prices" | "workerBondBps"> & Partial<Pick<Config, "bondCap">>;
+export type Pricing = Pick<Config, "prices" | "workerBondBps" | "runMeter"> & Partial<Pick<Config, "bondCap">>;
 
 /**
  * The title each product's terms carry, so the review reads a draft as it would read the quote, and the hire's own
@@ -45,7 +45,7 @@ export function draftOf(request: DraftRequest, pricing: Pricing): Draft {
  * The drafts the desk reviews: one, or for a hire in parts the brief the agent will read, in the pieces the screen
  * reads at signing, so a part's own brief is reviewed before anything is signed.
  */
-export function draftsOf(request: DraftRequest, { prices, workerBondBps, bondCap = null }: Pricing): Draft[] {
+export function draftsOf(request: DraftRequest, { prices, runMeter, workerBondBps, bondCap = null }: Pricing): Draft[] {
   if (request.product === "job") {
     const price = request.amount === undefined ? null : usdgToUnits(request.amount, "amount");
     const own = price === null ? [] : [price, bondOf(price, workerBondBps, bondCap)];
@@ -54,7 +54,18 @@ export function draftsOf(request: DraftRequest, { prices, workerBondBps, bondCap
     const briefs = parts && total > 0n ? briefPieces({ title: request.title, brief: request.brief, parts, price: { amount: total.toString() } as Terms["price"] }) : [request.brief];
     return briefs.map((brief) => ({ product: "job", title: request.title, brief, docsUrl: null, own }));
   }
-  if (request.product === "run") return [{ product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl, own: [prices.run] }];
+  if (request.product === "run") {
+    const { docsUrl, brief, specialist } = request;
+    try {
+      const price = taskPrice(request, { prices, runMeter });
+      const meter = runMeterFor(request, runMeter);
+      const lead: Draft = { product: "run", title: runTitle(request), brief, docsUrl: docsUrl ?? null, ...(request.mode ? { mode: request.mode, skills: request.skills ?? [] } : {}), own: [price], ...(meter ? { meter } : {}) };
+      return specialist ? [lead, { ...lead, brief: specialist.brief, skills: [] }] : [lead];
+    } catch (error) {
+      if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
+      throw error;
+    }
+  }
   return [{ product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] }];
 }
 

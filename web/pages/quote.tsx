@@ -82,7 +82,7 @@ function Quote({ saved: initial }: { saved: Hire }) {
         <aside class="aside" aria-label="The quote">
           <Label
             no={`Quote ${short(quote.quoteId)}`}
-            band={`${productWord(terms.product)} · Agent ${terms.agentId}`}
+            band={`${terms.mode === "task" ? "One-off task" : productWord(terms.product)} · Agent ${terms.agentId}`}
             bandRight={hire.signature ? "Signed" : left.open ? `${left.words}` : "Expired"}
             title={terms.title}
             sub={terms.brief}

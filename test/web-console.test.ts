@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { adviceOf, buildOf, capsOf, changedOf, chosenAt, pinnedElsewhere, keyedText, linkFor, linkOf, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, withFixedPrice, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
+import { adviceOf, buildOf, capsOf, changedOf, chosenAt, pinnedElsewhere, keyedText, linkFor, linkOf, linkChanges, withLink, declinedAtSigning, declineText, draftOf, dueNow, emptyBuild, withFixedPrice, nextStep, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, spendLater, statusOf, stepOf, unitsOf, type Build } from "../web/console.ts";
 import type { Advice } from "../src/screen.ts";
+import { draftRequest, quoteRequest } from "../src/quote-request.ts";
 import { jobPrice } from "../web/format.ts";
 import { href, match } from "../web/routes.ts";
 
@@ -286,4 +287,156 @@ test("the job price uses the whole hire minimum without changing the price of a 
   assert.equal(withFixedPrice(custom, fixed).job.parts, parts);
   assert.equal(withFixedPrice(job({ amount: "20" }), fixed).job.amount, "20");
   assert.equal(prices.jobMin, "5000000");
+});
+
+test("a run's limit survives a link, saved draft and requote, and never falls back to the fixed price", () => {
+  const metered = { ...config, runMeter: { minMinutes: 7, maxMinutes: 120, perMinute: "100000" } };
+  const b = buildOf({ product: "run", client, brief: "Review the docs and report any missing prerequisites.", docsUrl: "https://docs.example.com", minutes: 10 });
+  assert.equal(linkOf(linkFor(b)).run.minutes, "10");
+  assert.equal(restoreBuild(b)!.run.minutes, "10");
+  assert.equal(dueNow(b, metered, null).units, 1_000_000n);
+  assert.equal(dueNow(b, config, null).units, null);
+  assert.ok(problemsOf(b, ctx).terms.minutes);
+  assert.deepEqual(problemsOf(b, { ...ctx, config: metered }).terms, {});
+  const asked = requestOf(b, client);
+  assert.ok(asked.product === "run" && asked.minutes === 10);
+  for (const minutes of ["", "0", "6", "121", "10.5", "1e1"]) {
+    const bad = { ...b, run: { ...b.run, minutes } };
+    assert.ok(problemsOf(bad, { ...ctx, config: metered }).terms.minutes);
+    assert.equal(dueNow(bad, metered, null).units, null);
+  }
+});
+
+test("one-off tasks keep a minute limit, skill permissions and an API cap through review, reload and requote", () => {
+  const meter = { tasks: true as const, minMinutes: 5, maxMinutes: 120, perMinute: "100000", apiMax: "100000" };
+  const enabled = { ...ctx, config: { ...config, runMeter: meter }, listed: ["tide-prices"] };
+  const b: Build = { ...emptyBuild(), product: "run", brief, skills: ["tide-prices"], run: {
+    mode: "task", docsUrl: "https://private.example.com", minutes: "10", apiBudget: "0.05", visibility: "parties", payees: reviewer,
+  } };
+  const draft = { product: "run", mode: "task", brief, skills: b.skills, minutes: 10, apiBudget: "0.05", ownPayees: [reviewer] };
+  assert.deepEqual(draftOf(b), draft);
+  assert.equal(draftRequest.parse(draftOf(b)).product, "run");
+  assert.equal(readyToQuote(problemsOf(b, enabled)), true);
+  assert.equal(statusOf("skills", b, problemsOf(b, enabled)), "todo");
+  assert.equal(dueNow(b, enabled.config, null).units, 1_000_000n, "paid API calls are included in the minute price");
+  const request = requestOf(b, client);
+  assert.deepEqual(request, { ...draft, client, visibility: "parties" });
+  assert.ok(sameRequest(request, requestOf(buildOf(request), client)));
+  assert.ok(sameRequest(request, requestOf(restoreBuild(b), client)));
+  const inputs = [{ name: "rows.csv", size: 12, sha256: "ab".repeat(32) }];
+  const room = requestOf({ ...b, run: { ...b.run, visibility: "public" }, workroom: true, inputs }, client);
+  assert.deepEqual(room, { ...request, workroom: true, inputs });
+  assert.equal(quoteRequest.parse(room).product, "run");
+  assert.deepEqual(buildOf(room).inputs, inputs);
+  const checked = restoreBuild(declinedAtSigning(b, "Narrow the scope."));
+  assert.equal(adviceOf(checked)?.decision, "declined");
+  assert.equal(adviceOf({ ...checked, run: { ...checked.run, apiBudget: "0.02" } }), null);
+
+  const fragment = linkFor(b);
+  assert.doesNotMatch(fragment, /private|brief|docsUrl/);
+  const reopened = withLink(emptyBuild(), linkOf(fragment));
+  assert.deepEqual(requestOf({ ...reopened, brief }, client), request);
+  const docs = linkOf("product=run&minutes=5&skills=tide-prices&apiBudget=1");
+  assert.equal(linkChanges(b, docs)[0]!.to, "A commissioned run");
+  const test = withLink(b, docs);
+  assert.deepEqual(requestOf(test, client), { product: "run", client, docsUrl: b.run.docsUrl, brief, visibility: "parties", minutes: 5, ownPayees: [reviewer] });
+  assert.ok(problemsOf({ ...test, run: { ...test.run, docsUrl: "" } }, enabled).brief.docsUrl);
+});
+
+test("task links cannot bypass opt-in, pricing or the desk's API limits", () => {
+  const rate = { minMinutes: 5, maxMinutes: 120, perMinute: "100000" };
+  const free = { ...ctx, config: { ...config, runMeter: { ...rate, tasks: true as const } } };
+  const paid = { ...ctx, config: { ...config, runMeter: { ...rate, tasks: true as const, apiMax: "100000" } } };
+  const b = { ...withLink(emptyBuild(), linkOf("product=run&mode=task&minutes=10")), brief };
+  const disabled = { ...ctx, config: { ...config, runMeter: rate } };
+  assert.match(problemsOf(b, disabled).engagement.product!, /one-off tasks/);
+  assert.equal(dueNow(b, disabled.config, null).units, null);
+  assert.equal(readyToQuote(problemsOf(b, free)), true);
+  assert.deepEqual(requestOf(b, client), { product: "run", mode: "task", brief, client, minutes: 10, visibility: "parties" });
+  for (const minutes of [undefined, "", "0", "4", "121", "10.5"]) {
+    const bad = { ...b, run: { ...b.run, minutes } };
+    assert.ok(problemsOf(bad, free).terms.minutes);
+    assert.equal(dueNow(bad, free.config, null).units, null);
+  }
+  const cap = (apiBudget: string, skills = ["tide-prices"]) => ({ ...b, skills, run: { ...b.run, apiBudget } });
+  assert.equal(readyToQuote(problemsOf(cap("0", []), free)), true);
+  assert.equal("apiBudget" in requestOf(cap("0"), client), false);
+  assert.ok(problemsOf(cap("0.01"), free).terms.apiBudget);
+  assert.ok(problemsOf(cap("0.01", []), paid).terms.apiBudget);
+  assert.equal(readyToQuote(problemsOf(cap("0.1"), paid)), true);
+  const higher = { ...paid.config, runMeter: { ...paid.config.runMeter, apiMax: "1000000" } };
+  assert.ok(problemsOf(cap("0.11"), { ...paid, config: higher }).terms.apiBudget, "API spending never exceeds one minute's rate");
+  for (const budget of ["-1", "1e1", "0.100001", "0.0000001", "0000000000000.1"]) assert.ok(problemsOf(cap(budget), paid).terms.apiBudget);
+  assert.ok(problemsOf(cap("0.1"), { ...paid, listed: [] }).skills.skills);
+  assert.ok(problemsOf(cap("0.1"), { ...paid, keyed: ["tide-prices"] }).skills.skills);
+  assert.ok(problemsOf(cap("0.1"), { ...paid, changed: ["tide-prices"] }).skills.skills);
+});
+
+test("specialist terms survive draft checks and quotes while links omit both briefs", () => {
+  const meter = { tasks: true as const, specialists: true as const, payout: "agent" as const, minMinutes: 5, maxMinutes: 60, perMinute: "100000", apiMax: "100000" };
+  const enabled = { ...ctx, config: { ...config, runMeter: meter }, pool: ["11", "12"] };
+  const specialist = { agent: "12", fee: "0.5", brief: "Independently verify the three quoted prices and cite each source." };
+  const b: Build = { ...emptyBuild(), product: "run", agent: "11", brief, skills: ["tide-prices"],
+    run: { mode: "task", docsUrl: "", payees: "", visibility: "parties", minutes: "10", apiBudget: "0.04", specialist } };
+  const draft = { product: "run", mode: "task", brief, minutes: 10, apiBudget: "0.04", skills: b.skills, specialist };
+  assert.deepEqual(draftOf(b), draft);
+  assert.equal(draftRequest.parse(draft).product, "run");
+  const errors = problemsOf(b, enabled);
+  assert.equal(readyToQuote(errors), true, JSON.stringify(errors));
+  assert.equal(dueNow(b, enabled.config, null).units, 1_540_000n);
+  const request = requestOf(b, client);
+  assert.deepEqual(request, { ...draft, agent: "11", visibility: "parties", client });
+  assert.equal(quoteRequest.parse(request).product, "run");
+  assert.ok(sameRequest(request, requestOf(buildOf(request), client)));
+  assert.ok(sameRequest(request, requestOf(restoreBuild(b), client)));
+  const checked = restoreBuild(declinedAtSigning(b, "Change the specialist's instructions."));
+  assert.equal(adviceOf(checked)?.decision, "declined");
+  const different = { ...checked, run: { ...checked.run, specialist: { ...specialist, brief: "Validate only the first two prices." } } };
+  assert.equal(adviceOf(different), null);
+  assert.equal(sameRequest(requestOf(different, client), request), false);
+
+  const fragment = linkFor(b);
+  assert.doesNotMatch(fragment, /Independently|largest|brief/i);
+  const link = linkOf(fragment);
+  assert.equal(link.agent, "11");
+  assert.deepEqual(link.run.specialist, { ...specialist, brief: "" });
+  const reopened = withLink(emptyBuild(), link);
+  assert.ok(problemsOf({ ...reopened, brief }, enabled).terms.specialistBrief);
+  assert.deepEqual(withLink(b, link).run.specialist, specialist);
+  const replacement = linkOf("product=run&mode=task&minutes=10&specialist=13&specialistFee=0.1&agent=11");
+  assert.equal(withLink(b, replacement).run.specialist!.brief, "", "a replacement never inherits instructions for someone else");
+  assert.ok(linkChanges(b, replacement).some((change) => change.label === "Specialist"));
+  assert.equal(withLink(b, linkOf("product=run")).run.specialist, undefined);
+  const solo = { ...b, run: { ...b.run, specialist: undefined } };
+  assert.equal(dueNow(solo, enabled.config, null).units, 1_000_000n, "ordinary tasks still include API calls");
+  assert.equal("specialist" in requestOf(solo, client), false);
+});
+
+test("specialists require opt-in, a distinct free pool agent, approved work and a positive fee", () => {
+  const rate = { tasks: true as const, minMinutes: 5, maxMinutes: 60, perMinute: "100000" };
+  const enabled = { ...ctx, config: { ...config, workroom: true, runMeter: { ...rate, specialists: true as const, payout: "agent" as const } }, pool: ["11", "12"] };
+  const specialist = { agent: "12", fee: "0.000001", brief: "Independently verify the source and date for every price." };
+  const b: Build = { ...emptyBuild(), product: "run", brief, run: { ...emptyBuild().run, mode: "task", minutes: "10", specialist } };
+  assert.equal(readyToQuote(problemsOf(b, enabled)), true);
+  assert.equal("agent" in requestOf(b, client), false, "the lead can be chosen by the desk");
+  for (const runMeter of [{ ...rate, specialists: true as const }, { ...rate, payout: "agent" as const }]) {
+    const unavailable = { ...enabled.config, runMeter };
+    assert.ok(problemsOf(b, { ...enabled, config: unavailable }).terms.specialist);
+    assert.equal(dueNow(b, unavailable, null).units, null);
+  }
+  assert.ok(problemsOf({ ...b, agent: "12" }, enabled).terms.specialist);
+  assert.ok(problemsOf({ ...b, agent: "13" }, enabled).terms.specialist);
+  assert.ok(problemsOf({ ...b, workroom: true }, enabled).brief.workroom);
+  for (const pool of [null, [], ["12"], ["11", "13"]]) assert.ok(problemsOf(b, { ...enabled, pool }).terms.specialist);
+  const changed = (patch: Partial<typeof specialist>) => ({ ...b, run: { ...b.run, specialist: { ...specialist, ...patch } } });
+  for (const agent of ["", "0", "012", "1.5", "1".repeat(21)]) assert.ok(problemsOf(changed({ agent }), enabled).terms.specialist);
+  for (const brief of ["x".repeat(19), "  short  ", "x".repeat(1501)]) assert.ok(problemsOf(changed({ brief }), enabled).terms.specialistBrief);
+  for (const fee of ["", "0", "0.000000", "-1", "1e1", "1.0000001", "9".repeat(13)]) {
+    assert.ok(problemsOf(changed({ fee }), enabled).terms.specialistFee);
+    assert.equal(dueNow(changed({ fee }), enabled.config, null).units, null);
+  }
+  const docs = { ...b, run: { ...b.run, mode: undefined, docsUrl: "https://docs.example.com" } };
+  assert.equal("specialist" in requestOf(docs, client), false);
+  assert.equal("specialist" in draftOf(docs)!, false);
+  assert.equal(linkOf("product=run&specialist=12&specialistFee=1").run.specialist, undefined);
 });

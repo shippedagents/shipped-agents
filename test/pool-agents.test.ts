@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getAddress, keccak256, numberToHex, toHex, zeroHash, type Address, type PrivateKeyAccount } from "viem";
-import { agentPool, byLoad } from "../src/agents.ts";
+import { agentPool, byLoad, MIN_GAS } from "../src/agents.ts";
 import { openRevisions } from "../src/revisions.ts";
 import { DEEDS, IDENTITY_REGISTRY, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -36,10 +36,16 @@ function setup(t: TestContext, env: Record<string, string>) {
     },
     load: (key: string) => ({ type: "local", address: accounts.get(key) }),
   } as unknown as Keystore;
+  const balances = new Map<Address, bigint>();
   const reads = {
-    getBalance: async () => 0n,
+    getBalance: async ({ address }: { address: Address }) => balances.get(address) ?? 0n,
+    getTransactionCount: async () => 1,
+    getBlockNumber: async () => 50n,
+    getLogs: async ({ args }: { args: { owner: Address } }) => [{ args: { agentId: BigInt(args.owner) } }],
     readContract: async ({ functionName, args }: { functionName: string; args: [bigint] }) => {
-      if (functionName === "bindingOf") return bindingOf(config.chainId, IDENTITY_REGISTRY, args[0], accounts.get(`agent-${args[0]}`)!);
+      if (functionName === "tokenURI") return `https://desk.test/agents/${args[0]}/registration.json`;
+      if (functionName === "providerOf") return desk.address;
+      if (functionName === "bindingOf") return bindingOf(config.chainId, IDENTITY_REGISTRY, args[0], address(Number(args[0])));
       assert.equal(functionName, "runtimeOf");
       return ["tdx", zeroHash, evidenceHashOf(evidence), zeroHash, 1n];
     },
@@ -50,8 +56,8 @@ function setup(t: TestContext, env: Record<string, string>) {
     store.agents.add({ agent_id: id, wallet: address(Number(id)), key_name: `agent-${id}`, kind: "pool", status: "idle" });
     store.agents.setEvidence(id, evidence);
   };
-  const poolWith = (over: Record<string, string>) => agentPool({ config: configOf(over), chains, keys, enclave, store, desk });
-  return { store, add, pool: agentPool({ config, chains, keys, enclave, store, desk }), poolWith };
+  const poolWith = (over: Record<string, string>, dedicated?: { agentId: string; wallet: Address }) => agentPool({ config: configOf(over), chains, keys, enclave, store, desk, dedicated });
+  return { store, add, balances, pool: agentPool({ config, chains, keys, enclave, store, desk }), poolWith };
 }
 
 const quoted = (store: Store, agentId: string) => {
@@ -103,8 +109,59 @@ test("one pool agent stays the default", async (t) => {
   one.add("7");
   await one.pool.keep();
   assert.deepEqual(one.pool.waiting(), []);
-  assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 100\./);
-  assert.throws(() => setup(t, { SA_POOL_AGENTS: "101" }), /SA_POOL_AGENTS is a whole number from 1 to 100\./);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 200\./);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "201" }), /SA_POOL_AGENTS is a whole number from 1 to 200\./);
+  assert.throws(() => setup(t, { SA_IDLE_SEATS: "101" }), /SA_IDLE_SEATS is a whole number from 0 to 100\./);
+});
+
+test("200 pool identities reuse pending wallets across restarts and route work apart from seats and the board", async (t) => {
+  const { add, store, balances, poolWith } = setup(t, {});
+  const board = { agentId: "7", wallet: address(7) };
+  add(board.agentId);
+  const settings = { SA_POOL_AGENTS: "200", SA_IDLE_SEATS: "1" };
+  const initial = poolWith(settings, board);
+  const pending = t.mock.method(store.pending, "list");
+  await initial.keep();
+  assert.equal(pending.mock.callCount(), 1);
+  const waiting = initial.waiting();
+  const wallets = waiting.filter((p) => p.kind === "pool");
+  const seat = waiting.find((p) => p.kind === "seat")!;
+  assert.equal(new Set(wallets.map((p) => p.wallet)).size, 200);
+  assert.equal(waiting.length, 201);
+  assert.equal(initial.pick("pool"), null);
+  assert.ok(initial.boardReady(store.agents.get(board.agentId)!));
+
+  // Recover registrations whose receipts were lost. A smaller pool must leave the surplus wallets alone.
+  for (const row of store.pending.list()) store.pending.registering(row.key_name, 42);
+  for (const { wallet } of wallets) balances.set(wallet, MIN_GAS);
+  const short = wallets[132]!;
+  balances.set(short.wallet, MIN_GAS - 1n);
+  const reduced = poolWith({ ...settings, SA_POOL_AGENTS: "133" }, board);
+  const receipts = t.mock.method(reduced.deskWrites, "setRuntime", async () => ({ transactionHash: zeroHash, blockNumber: 50n }));
+  assert.deepEqual(reduced.waiting(), [...wallets.slice(0, 133), seat]);
+  await reduced.keep();
+  assert.equal(receipts.mock.callCount(), 132);
+  assert.deepEqual(reduced.waiting(), [short, seat]);
+  assert.equal(store.pending.list().length, 69);
+
+  balances.set(short.wallet, MIN_GAS);
+  const restored = poolWith(settings, board);
+  const resumed = t.mock.method(restored.deskWrites, "setRuntime", async () => ({ transactionHash: zeroHash, blockNumber: 50n }));
+  assert.deepEqual(restored.waiting(), [...wallets.slice(132), seat]);
+  assert.equal(restored.pick("pool"), null, "a restart first checks the recorded evidence");
+  await restored.keep();
+  assert.equal(resumed.mock.callCount(), 68);
+  assert.deepEqual(restored.waiting(), [seat]);
+  assert.deepEqual(restored.failing(), []);
+
+  const selected = new Set<Address>();
+  for (let i = 0; i < 200; i++) {
+    const agent = restored.pick("pool")!;
+    selected.add(agent.account.address);
+    quoted(store, agent.row.agent_id);
+  }
+  assert.deepEqual(selected, new Set(wallets.map((p) => p.wallet)));
+  assert.equal(restored.pick("seat"), null);
 });
 
 test("a run goes to the least busy pool agent, then to the one with the fewest open quotes, then the first listed", async (t) => {

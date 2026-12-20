@@ -7,6 +7,64 @@ The output on this page comes from a development desk on a fork, so its figures 
 [Run a desk with your own settings](development-desk.md) sets one up with an operator wallet you hold. Releasing new
 code, rotating key epochs and the measured settings are in [Releasing the enclave](../release.md).
 
+## Test a shared task budget
+
+Set `SA_PRICE_RUN_MINUTE` and `SA_RUN_PAYOUT=agent` to offer a
+[two-agent task](../hire/run.md#let-your-agent-hire-a-specialist). Check that `runMeter.specialists`
+is true and two attested pool agents are available. The specialist must have no active work.
+The agent wallets remain under the desk's control. For paid data, configure USDG spending on the
+home chain, fund the lead wallet for purchases and list a skill that permits that seller.
+The lead advances the purchase and is reimbursed at delivery. The desk bears the cost of late
+settlements and failed tasks. Configure the model allowance for both conversations together.
+
+Run the local check with Node 24, dependencies installed and Anvil on the path.
+
+```sh
+node --test test/specialist-run.test.ts test/specialist-till.test.ts test/client-split-receipt.test.ts
+```
+
+The check uses local test wallets, a USDG stand-in, the engagement registry and scripted model replies.
+It covers changes before payment, repeat calls, interrupted settlements, signature checks and refunds.
+No live key is required. The lead and specialist have separate transaction hashes. Before reconciling,
+wait for `released` or `split` on delivery, or `refunded` on failure. Confirm that released plus refunded
+equals the prepaid amount. A reserved fee can still be unpaid while a transfer is pending.
+
+To rehearse the payment with the USDG contract on a local fork of Robinhood Chain,
+run `SA_FORK_TEST=1 node --test test/specialist-fork.test.ts`. All transactions
+go to a local Anvil node. The two agents use scripted replies. The test verifies
+the transfers and the SDK receipt after each transfer has reached a safe block.
+
+To try minute pricing with one client, set `SA_RUN_PILOT` to the dedicated client wallet. Metered
+quotes must name that wallet. Only it can sign and pay. Use a project wallet whose address
+may appear in the release settings. The desk advertises `runMeter.pilot`. This gate
+does not affect fixed-price runs, jobs, seats or settlement of work already paid for.
+
+The first accepted metered payment request claims the only pilot slot, even if settlement
+later fails. The claim survives restarts. On Robinhood Chain the desk reserves up to
+0.000080 ETH in total for changed runtime records and the pilot. Each transaction counts
+at its signed maximum, including failed sends. A replacement for the same call and nonce
+counts at the higher maximum. The desk refuses the hire if less than 0.0000325 ETH of
+that allowance remains or the gas price exceeds 25,000,000 wei. Any separate wallet
+funding or Base approval requires its own allowance.
+
+The live check runs on Robinhood Chain. It reads a public RFC and checks two free agents,
+their hardware evidence and the desk configuration. Without `--live` it never loads a
+wallet or requests a quote. Pin the deployment and check both agents against the release
+pins before funding. Set `SHIPPED_AGENTS_REGISTRY` and `SHIPPED_AGENTS_TILL` from the
+verified release. Use a dedicated test payer with at most 1 USDG for the trial. A paid
+check publishes the task and its transcript, including the on-chain addresses.
+
+```sh
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST"
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST" --live --max 1
+node ops/specialist-canary.ts --verify "$TASK" --terms-hash "$TERMS"
+```
+
+With a direct payout the till waits for a safe funding receipt and for each transfer
+to reach a safe block. A delivered report can precede the final receipts by several
+blocks. The check waits up to 90 minutes. If interrupted, inspect the existing task with
+`--verify`. A second `--live` invocation would commission a new task.
+
 ## Operator wallets and signatures
 
 A desk has no operator accounts or passwords. It lists the wallets that may operate it in `SA_OPERATORS`, and every
@@ -1129,9 +1187,12 @@ npm run cli -- ops agents
 ```
 
 `kind` is `pool` for an agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
-lists new wallets that have no gas yet. The desk keeps `SA_POOL_AGENTS` pool agents (one by default) and
-`SA_IDLE_SEATS` free seat agents (one by default), each up to 100, and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass, up to eight at a time; when a
-step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
+lists new wallets that have no gas yet. The desk keeps up to 200 pool agents for jobs and runs
+(`SA_POOL_AGENTS`) and up to 100 spare seats (`SA_IDLE_SEATS`). Both default to one.
+The desk starts a new wallet for each missing identity. A funded wallet registers on the pool's next pass,
+up to eight at a time. If a step fails, the desk logs `pool: agent not provisioned` and retries on its next pass.
+Check the gas estimate and bond budgets before growing the pool. Actual throughput also depends on
+`SA_WORKERS`, the model provider's capacity and how many agents are ready for a given hire.
 
 ### Renew an agent's evidence
 

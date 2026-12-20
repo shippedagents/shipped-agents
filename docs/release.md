@@ -192,7 +192,7 @@ order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP` and 0.2.0 with `SA_PINNE
 knows both, passes on the desk before the release and after it. It can also offer what the desk still running does not take yet, so the desk is paused
 until both are out.
 
-The first desk with Grok commands also needs the 0.4.0 client and CLI. Earlier versions sign ordinary seat
+The first desk with Grok commands also needs the 0.5.0 client and CLI. Earlier versions sign ordinary seat
 messages only. Check a private seat with `/grok prove` and your own host after deployment. This request returns
 a site verification code without contacting Grok. Launch a test only with permission to charge the Grok account.
 

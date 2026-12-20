@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseEther, type PublicClient } from "viem";
+import { parseEther, toHex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { AgentPool } from "../src/agents.ts";
 import { BUNDLE_MAX } from "../src/bundles.ts";
@@ -139,6 +139,25 @@ test("the desk's gas floor follows what gas costs now, and never drops below 0.0
   assert.equal(await deskNeed(20_000_000n), "0.0001", "at 0.02 gwei, as before");
   assert.equal(await deskNeed(1_000_000n), "0.0001", "the floor holds when gas is cheaper");
   assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
+});
+
+test("desk evidence covers 200 pool registrations and one batch of seats without enlarging the seat allowance", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_POOL_AGENTS: "200", SA_IDLE_SEATS: "100" });
+  const queued = Array.from({ length: 303 }, (_, i) => ({ wallet: toHex(i + 1, { size: 20 }), kind: i < 200 ? "pool" : "seat" }));
+  const fee = 1_000_000_000n;
+  const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
+  const opening = 10n * 375_000n + 200_000n;
+  const floor = async (waiting: typeof queued, unfinished: typeof queued = []) => {
+    const agents = unfinished.map(({ wallet, kind }, i) => ({ id: BigInt(i + 1), account: { address: wallet }, row: { kind, status: "idle", evidence: null } }));
+    const pool = { waiting: () => waiting, all: () => agents } as unknown as AgentPool;
+    const [need] = await fundingNeeds({ config, chains, pool, desk });
+    assert.equal(need!.address, desk);
+    return BigInt(need!.units!);
+  };
+  const full = (opening + 300n * 200_000n) * fee;
+  assert.equal(await floor(queued.slice(0, 300)), full);
+  assert.equal(await floor(queued.slice(50), queued.slice(0, 50)), full, "50 pool agents still need evidence and only one batch of the 103 seats counts");
+  assert.equal(await floor(queued.slice(200)), (opening + 101n * 200_000n) * fee, "unused pool slots do not expand the seat batch");
 });
 
 test("registration and a team of seats fit the gas floors, and funded balances need no more", async () => {
