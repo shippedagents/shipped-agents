@@ -311,6 +311,7 @@ mkdir -p /work/out && cast wallet address --private-key "$DEPLOYER_KEY" > /work/
   assert.match(lines.at(-1)!, /^number 42$/);
   const leak = await shell(fy, 'echo "the key is $DEPLOYER_KEY"; printf %s "$DEPLOYER_KEY" | base64');
   assert.ok(!text(leak.stdout).includes(key.slice(2)), "the secret never reaches the record");
+  assert.ok(!text(leak.stdout).replace(/\n/g, "").includes(Buffer.from(key).toString("base64").slice(4, 60)), "nor does its base64, wrapped as base64 writes it");
   assert.match(text(leak.stdout), /\[secret:DEPLOYER_KEY\]/);
   const chunks: Buffer[] = [];
   const out = await fy.archive(256 << 20, (chunk) => void chunks.push(chunk));

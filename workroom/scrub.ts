@@ -1,7 +1,8 @@
 /**
  * Keeps a runner workroom's test secrets out of everything that leaves its VM: command output, browser results, the
  * browser's evidence log and the delivered files. A value is looked for as it is; when it is hex, in any letter case,
- * with and without `0x`; and in base64, standard and URL-safe. Every match becomes `[secret:NAME]`.
+ * with and without `0x`; and in base64, standard and URL-safe, unwrapped or wrapped as `base64` (76 columns) and
+ * `openssl base64` (64) write it. Every match becomes `[secret:NAME]`.
  *
  * It has no dependencies, so the supervisor, its archive child and the browser service all import it as it is.
  */
@@ -16,6 +17,8 @@ export interface Pattern {
 const HEX = /^(?:0[xX])?([0-9a-fA-F]+)$/;
 /** Base64 shorter than this would match ordinary text as often as the secret: a value under 3 bytes gets no base64 form. */
 const BASE64_MIN = 4;
+/** The line lengths the common tools wrap base64 at: coreutils' base64 and OpenSSL's. */
+const WRAPS = [76, 64];
 
 /**
  * The base64 characters a value fixes whatever follows it: its whole encoding when its length is a multiple of 3, and
@@ -26,7 +29,9 @@ function base64Forms(bytes: Buffer): string[] {
   const fixed = Math.floor((bytes.length * 8) / 6);
   if (fixed < BASE64_MIN) return [];
   const standard = bytes.toString("base64").slice(0, fixed);
-  return [standard, bytes.toString("base64url").slice(0, fixed)];
+  // Wrapped, a value is found from the start of the encoded text, where `printf %s "$SECRET" | base64` puts it.
+  const wrapped = WRAPS.filter((width) => standard.length > width).map((width) => standard.match(new RegExp(`.{1,${width}}`, "g"))!.join("\n"));
+  return [standard, bytes.toString("base64url").slice(0, fixed), ...wrapped];
 }
 
 /** Every form of every secret to look for, longest first within a secret; empty values have none. */

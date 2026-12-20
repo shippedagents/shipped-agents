@@ -127,7 +127,7 @@ test("a name with any private address is refused, even beside a public one, and 
     policy: { ...nowhere, resolve: async (host) => (answers[host] ?? []).map((address) => ({ address, family: address.includes(":") ? 6 : 4 })) },
     dial: (address) => (dialled.push(address), connect({ port: 9, host: "127.0.0.1" })),
   });
-  for (const host of Object.keys(answers)) assert.match(await ask(path, `CONNECT ${host}:443 HTTP/1.1\r\n\r\n`), new RegExp(`403 Forbidden[\\s\\S]*${host.replace(/\./g, "\\.")} resolves to an address outside the public internet`));
+  for (const host of Object.keys(answers)) assert.match(await ask(path, `CONNECT ${host}:443 HTTP/1.1\r\n\r\n`), new RegExp(`403 Forbidden[\\s\\S]*${host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} resolves to an address outside the public internet`));
   assert.match(await ask(path, "CONNECT codeberg.org:443 HTTP/1.1\r\n\r\n"), /^HTTP\/1\.1 403 Forbidden[\s\S]*codeberg\.org could not be resolved/);
   assert.deepEqual(dialled, []);
   assert.deepEqual(new Set(proxy.summary().refused.map((r) => r.reason)), new Set(["private_address", "dns_failed"]));
