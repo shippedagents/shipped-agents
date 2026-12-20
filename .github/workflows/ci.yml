@@ -483,7 +483,8 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
       - name: Test the runner
-        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-*.test.ts
+        # The runner service's own tests, by name: the desk's runner tests need anvil, which this job has no use for.
+        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-wire.test.ts test/runner-egress.test.ts test/runner-host.test.ts test/runner-service.test.ts test/runner-macos.test.ts test/runner-sandbox.test.ts test/runner-browser.test.ts test/runner-image.test.ts
       - name: Move the runner to its own user and back
         run: node --disable-warning=ExperimentalWarning --test test/runner-daemon.ts
         env:
