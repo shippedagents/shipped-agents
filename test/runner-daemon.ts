@@ -61,8 +61,8 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
 
   assert.equal(existsSync(home.root), false, "the folder left this user's home");
   for (const [key, want] of [["UserShell", "/usr/bin/false"], ["IsHidden", "1"], ["NFSHomeDirectory", RUNNER_HOME]] as const) assert.match(sudo("/usr/bin/dscl", ".", "-read", `/Users/${USER}`, key), new RegExp(`${key}: ${want}`));
-  assert.match(execFileSync("/usr/sbin/dsmemberutil", ["checkmembership", "-U", USER, "-G", "admin"], { encoding: "utf8" }), /not a member/);
-  assert.match(execFileSync("/usr/sbin/dsmemberutil", ["checkmembership", "-U", USER, "-G", "staff"], { encoding: "utf8" }), /not a member/, "so the group bits on another user's home give it nothing");
+  assert.match(execFileSync("/usr/bin/dsmemberutil", ["checkmembership", "-U", USER, "-G", "admin"], { encoding: "utf8" }), /not a member/);
+  assert.match(execFileSync("/usr/bin/dsmemberutil", ["checkmembership", "-U", USER, "-G", "staff"], { encoding: "utf8" }), /not a member/, "so the group bits on another user's home give it nothing");
   assert.equal(sudo("/usr/bin/stat", "-f", "%Su %Lp", RUNNER_HOME, `${RUNNER_HOME}/.shipped-runner`, `${RUNNER_HOME}/.shipped-runner/keys`, `${RUNNER_HOME}/.shipped-runner/keys/sign.pem`), `${USER} 700\n${USER} 700\n${USER} 700\n${USER} 600\n`);
   assert.equal(sudo("/usr/bin/stat", "-f", "%Su:%Sg %Lp", PREFIX, `${PREFIX}/node`, `${PREFIX}/vfkit`, `${PREFIX}/sandbox.sb`), "root:wheel 755\nroot:wheel 755\nroot:wheel 755\nroot:wheel 644\n");
   assert.match(sudo("/usr/bin/codesign", "-d", "--entitlements", "-", `${PREFIX}/vfkit`), /com\.apple\.security\.virtualization/);
