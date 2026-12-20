@@ -34,7 +34,7 @@ import type { EvidenceFile } from "../src/lines.ts";
 import { CONCEDING, createWorker, workerSettings } from "../src/worker.ts";
 import { workroomFiles } from "../src/workroom/files.ts";
 import { shellSettings, workrooms } from "../src/workroom/launcher.ts";
-import { LOST } from "../src/workroom/tool.ts";
+import { LOST, NEVER_STARTED } from "../src/workroom/tool.ts";
 import { fakeChains, hirer as client, publicDns } from "./tool-world.ts";
 import { browsed, evidenceTar, fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest, tarOf, type FakeRunner, type GuestScript } from "./runner-fake.ts";
 
@@ -440,4 +440,34 @@ test("a secret the test machine let through reaches neither the record nor the m
   const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
   const ran = lines.find((l) => l.type === "tool_result" && l.name === "shell") as { output: { stdout: { head: string } } };
   assert.match(Buffer.from(ran.output.stdout.head, "base64").toString(), /^DEPLOYER_KEY=\[secret:DEPLOYER_KEY\]\n/);
+});
+
+test("a runner job with no runner checked in, or whose runner never returns, is given up: the client is credited everything the job holds, the bond included", BOUNDED, async () => {
+  for (const runner of ["missing", "gone"] as const) {
+    const w = await world({ waitSeconds: 1, graceSeconds: 1 });
+    const { id } = jobIn(w);
+    const logs: string[] = [];
+    let box: ReturnType<typeof machine> | null = null;
+    const m = model((n) => [[use("shell", { command: "echo one" })], [use("shell", { command: "forge test" })], [use("deliver", { summary: "Done.", body: "# Done", stuck: [] })]][n] ?? []);
+    if (runner === "gone") {
+      box = machine(w.runner, () => ({
+        run: (command) => {
+          if (command === "forge test") box!.away();
+          return { stdout: "one\n" };
+        },
+      }));
+    }
+    try {
+      await workerIn(w, m.driver, { log: (line) => void logs.push(line) }).worker.tick();
+    } finally {
+      await box?.stop();
+      w.launcher.stop();
+    }
+    const task = w.store.tasks.get(id)!;
+    // The test machine is Shipped's: its absence is never the client's doing, so the job is conceded, not delivered.
+    assert.deepEqual([task.state, task.error], ["failed", runner === "missing" ? NEVER_STARTED : LOST], runner);
+    assert.equal(task.notice, CONCEDING, "the desk gives the job up on the registry, which credits the client all it holds");
+    assert.equal(w.runs.delivery(id), null, "no runtime delivery stands in for the work");
+    assert.ok(logs.some((line) => line.startsWith(`task ${id}: job 77 not given up yet`) || line.includes(`task ${id}: job 77 given up`)), `the concede was sent for ${runner}: ${logs.join(" | ")}`);
+  }
 });
