@@ -249,6 +249,34 @@ test("a workroom the runner stops touching for the grace period is lost, and the
   }
 });
 
+test("a workroom the desk asked to destroy is forgotten once its runner stays away past the bound, and the offline alert clears", BOUNDED, async () => {
+  let at = Math.floor(Date.now() / 1000);
+  const d = desk({ now: () => at, destroyWaitMs: 50, forgetSeconds: 600 });
+  try {
+    await d.runner.beat();
+    const opening = d.launcher.open("task-1", undefined, { until: at + 7_200 });
+    const open = await take(d.runner);
+    const opened = await opening;
+    // The runner goes away for good; the desk asks for the workroom to go, and nobody confirms it.
+    at += LIVE_SECONDS;
+    await assert.rejects(opened.destroy(), /not confirmed/);
+    assert.deepEqual(d.launcher.alerts().map((a) => a.kind), ["runner_offline"]);
+    at += 599;
+    d.launcher.sweep();
+    assert.deepEqual(d.launcher.rooms().map((r) => r.state), ["destroying"], "kept within the bound");
+    at += 2;
+    d.launcher.sweep();
+    assert.deepEqual(d.launcher.rooms(), []);
+    assert.deepEqual(d.launcher.alerts(), [], "nothing waits on the runner any more");
+    await opened.destroy();
+    assert.match(d.logs.join("\n"), new RegExp(`runner workroom ${open.instance} of task task-1: forgotten after 601 s with its runner away`));
+    // Should it come back holding the workroom, it is told to destroy it.
+    assert.deepEqual((await d.runner.beat({ rooms: [open.instance] })).json().stale, [open.instance]);
+  } finally {
+    d.launcher.stop();
+  }
+});
+
 test("a destroy is done once the runner closes the workroom; until then it fails and the tries go on", BOUNDED, async () => {
   const d = desk({ destroyWaitMs: 100 });
   try {

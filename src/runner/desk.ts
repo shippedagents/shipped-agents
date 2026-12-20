@@ -19,6 +19,12 @@ import { AUTH_HEADER, AuthError, authenticate, beatSchema, CHUNK_MAX, closedSche
 const OPENED_MS = 240_000;
 /** How long a destroy waits for the runner to say the workroom is gone before it counts as not done yet. */
 const DESTROY_WAIT_MS = 15_000;
+/**
+ * How long the desk keeps a workroom it asked to destroy while its runner is away, in seconds. Past that it forgets
+ * it: the runner destroys every workroom it holds that the desk does not know, as stale, when it next checks in, and
+ * kills each VM a minute after its end whatever happens.
+ */
+const FORGET_SECONDS = 600;
 /** How much of a workroom's down log the runner may leave unread before the protocol's writes wait. */
 const DOWN_HIGH = 8 << 20;
 /** How much of a workroom's up stream the protocol may leave unread before an up request waits to be answered. */
@@ -43,6 +49,8 @@ interface Room {
   open: Open | null;
   /** When the runner last touched the workroom: took it, opened it, or moved its stream. */
   touched: number;
+  /** When the desk asked for it to be destroyed; null before. */
+  destroying: number | null;
   wallet: string | null;
   image: string | null;
   closed: Closed | null;
@@ -84,10 +92,11 @@ export interface RunnerDeskOptions {
   openedMs?: number;
   destroyWaitMs?: number;
   graceSeconds?: number;
+  forgetSeconds?: number;
   sweepMs?: number;
 }
 
-export function runnerLauncher({ settings, log = () => {}, now = () => Math.floor(Date.now() / 1000), openedMs = OPENED_MS, destroyWaitMs = DESTROY_WAIT_MS, graceSeconds = ROOM_GRACE_SECONDS, sweepMs = SWEEP_MS }: RunnerDeskOptions) {
+export function runnerLauncher({ settings, log = () => {}, now = () => Math.floor(Date.now() / 1000), openedMs = OPENED_MS, destroyWaitMs = DESTROY_WAIT_MS, graceSeconds = ROOM_GRACE_SECONDS, forgetSeconds = FORGET_SECONDS, sweepMs = SWEEP_MS }: RunnerDeskOptions) {
   const runners = new Map<string, RunnerState>(settings.keys.map((key) => [key.id, { key, beat: null, at: 0 }]));
   const rooms = new Map<string, Room>();
   const nonces = new NonceCache();
@@ -160,7 +169,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
         wanted?.();
       },
     });
-    return { instance, task, runner: null, state: "waiting", open: null, touched: now(), wallet: null, image: null, closed: null, down, up };
+    return { instance, task, runner: null, state: "waiting", open: null, touched: now(), destroying: null, wallet: null, image: null, closed: null, down, up };
   }
 
   /** The first `max` bytes of `chunks`, joining only the chunks they span. */
@@ -219,11 +228,24 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
     notify();
   }
 
-  /** Opened workrooms nobody touched for the grace period are lost. A taken one has its own bound, to open. */
+  /** Marks the workroom for its runner to destroy, from now. */
+  function toDestroy(room: Room) {
+    room.state = "destroying";
+    room.destroying ??= now();
+  }
+
+  /**
+   * Opened workrooms nobody touched for the grace period are lost. A taken one has its own bound, to open. One the desk
+   * asked to destroy, whose runner stayed away past `forgetSeconds`, is forgotten, so nothing waits on a machine gone.
+   */
   function sweep() {
     const at = now();
-    for (const room of rooms.values()) {
+    for (const room of [...rooms.values()]) {
       if (room.state === "opened" && at - room.touched > graceSeconds) end(room, `the runner has not touched it for ${at - room.touched} s`);
+      if (room.state === "destroying" && at - room.destroying! > forgetSeconds && !live(runners.get(room.runner!)!)) {
+        log(`runner workroom ${room.instance} of task ${room.task}: forgotten after ${at - room.destroying!} s with its runner away; the runner destroys it as stale when it checks in`, "warn");
+        close(room, null);
+      }
     }
     if (anyLive()) offlineSince = null;
     else offlineSince ??= at;
@@ -318,7 +340,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       notify();
       return;
     }
-    room.state = "destroying";
+    toDestroy(room);
     end(room, "destroyed on the desk's word", "info");
     notify();
     const by = Date.now() + destroyWaitMs;
@@ -477,7 +499,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       if (room.state !== "taken") return answer(c, 409, s.nonce, { error: "not_taken", detail: "This workroom was not handed to this runner to open." });
       if (parsed.data.image !== settings.image) {
         log(`runner workroom ${room.instance}: opened on image ${parsed.data.image}, not ${settings.image}`, "warn");
-        room.state = "destroying";
+        toDestroy(room);
         notify();
         return answer(c, 410, s.nonce, { error: "wrong_image", detail: `The desk takes workrooms on image ${settings.image} only. Destroy this one.` });
       }
