@@ -8,7 +8,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
-import { readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
+import { BACKUP_CHECK_MIB, readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
 import { saveBackup } from "./backup.ts";
 import { sameDesk } from "./client/checks.ts";
 import { board as boardContract } from "./board/chain.ts";
@@ -868,7 +868,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       throw new Error("Provide complete app, compose, KMS, OS and boot pins before checking a backup.");
     }
     const copy = checking ? await readBackup(archive!).catch(() => {
-      throw new Error("Provide a complete sealed backup in a regular file of at most 16 MiB.");
+      throw new Error(`Provide a complete sealed backup in a regular file of at most ${BACKUP_CHECK_MIB} MiB.`);
     }) : null;
     const settings = await reach(`${base}/v1/config`);
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;

@@ -2711,7 +2711,7 @@ Answers:
 - `404` No operator is set on this desk.
 - `408` Upload exceeded 90 seconds.
 - `409` A check is running.
-- `413` Archive exceeds 16 MiB.
+- `413` Archive exceeds 128 MiB.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The attested restore check is unavailable.
