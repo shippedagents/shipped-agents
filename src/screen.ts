@@ -459,9 +459,6 @@ const SCREEN_OUTPUT = 4_096;
 const SCREEN_WINDOW = 30 * 86_400;
 const MAX_WAITING = 128;
 const WAIT_MS = 10_000;
-// The client gives the whole request 30 seconds, including signature checks and opening the job.
-const SIGNED_REVIEW_MS = 25_000;
-
 const UNAVAILABLE = "The desk could not review this brief just now.";
 /** A desk with no model key reviews nothing, so asking again never helps: no Retry-After. */
 const NO_KEY: Verdict = { decision: "retry", code: "screen_off", reason: "This desk has no model key, so it cannot review briefs and takes no work.", deliverable: null, caps: null, by: "runtime", retryAfter: null };
@@ -586,7 +583,6 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
 
   async function review(terms: Reviewed, ctx: ScreenContext, forecast = false, client?: string): Promise<Verdict> {
     if (!api) return NO_KEY;
-    const until = Date.now() + SIGNED_REVIEW_MS;
     const params: MessageCreateParamsNonStreaming = {
       model: settings.model,
       max_tokens: SCREEN_OUTPUT,
@@ -600,11 +596,11 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
       const first = attempt === 1 ? client : undefined;
       let reserved: string | null = null;
       if (bound) {
-        if (client && Date.now() >= until) return busy();
         reserved = reserve(first);
         if (!reserved) {
           // Draft advice never queues. Neither a spent allowance nor an unknown charge can be freed by waiting.
-          if (!first || !active) return exhausted();
+          if (!client || !active) return exhausted();
+          if (!first) return busy();
           if (waiting.size >= MAX_WAITING) return busy();
           const result = await wait(first);
           if (typeof result !== "string") return result;
@@ -613,7 +609,7 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
       } else if (first) record(first);
       let message: BetaMessage;
       try {
-        const timeout = bound && client ? Math.max(1, Math.min(settings.timeoutMs, until - Date.now())) : settings.timeoutMs;
+        const timeout = settings.timeoutMs;
         message = await api.create(params, { signal: AbortSignal.timeout(timeout), timeout, maxRetries: bound ? 0 : 1 });
         // What a review costs is the desk's spend as much as a run's, so it is metered as a run's turns are.
         if (message.usage) {

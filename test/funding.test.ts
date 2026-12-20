@@ -153,11 +153,30 @@ test("the desk's gas floor follows what gas costs now, and never drops below 0.0
   assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
 });
 
+test("a full seat fleet budgets every registration and does not retry failed snapshots wallet by wallet", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_IDLE_SEATS: "1000", SA_POOL_AGENTS: "100", SA_WORKER_BOND_BPS: "0" });
+  const queued = Array.from({ length: 1081 }, (_, i) => ({ wallet: toHex(i + 1, { size: 20 }), kind: i < 91 ? "pool" : "seat" }));
+  const pool = { waiting: () => queued, all: () => [] } as unknown as AgentPool;
+  const reads = {
+    getCode: async () => "0x60",
+    getBlockNumber: async () => 1n,
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 10_000_000n }),
+    multicall: async ({ contracts }: { contracts: unknown[] }) => contracts.map(() => 0n),
+  };
+  const chains = { reads } as unknown as Chains;
+  const needs = await fundingNeeds({ config, chains, pool, desk });
+  assert.equal(needs[0]!.units, "2201500000000000");
+  assert.equal(needs.length, 1082);
+  assert.ok(needs.every(n => n.token === "ETH"));
+  reads.multicall = async () => { throw new Error("snapshot failed"); };
+  await assert.rejects(fundingNeeds({ config, chains, pool, desk }), /snapshot failed/);
+});
+
 test("desk evidence covers 200 pool registrations and one batch of seats without enlarging the seat allowance", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_POOL_AGENTS: "200", SA_IDLE_SEATS: "100" });
   const queued = Array.from({ length: 303 }, (_, i) => ({ wallet: toHex(i + 1, { size: 20 }), kind: i < 200 ? "pool" : "seat" }));
   const fee = 1_000_000_000n;
-  const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
+  const chains = { reads: { getCode: async () => undefined, getBlockNumber: async () => 1n, getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
   const opening = 10n * 375_000n + 200_000n;
   const floor = async (waiting: typeof queued, unfinished: typeof queued = []) => {
     const agents = unfinished.map(({ wallet, kind }, i) => ({ id: BigInt(i + 1), account: { address: wallet }, row: { kind, status: "idle", evidence: null } }));

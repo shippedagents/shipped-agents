@@ -241,7 +241,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       }
       const holds = you ? "The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet." : "The registry holds it for the client's wallet until the client withdraws it, from this page with that wallet connected.";
       if (task.outcome === "conceded") return { ...base, stamp: { word: "Given up", tone: "plain" }, line: task.error ?? "The agent gave the job up, and Shipped's registry credited the client's whole payment back.", next: holds, actor: you ? "you" : null, who: you ? "You" : "The client" };
-      return { ...base, stamp: { word: ({ rejected: "Rejected", silence: "No ruling", invalid: "Not judged" } as Record<string, string>)[task.outcome ?? ""] ?? "Refunded", tone: "plain" }, line: endingLine(task) ?? "The job's money went back to the client through Shipped's registry.", next: holds, actor: you ? "you" : null, who: you ? "You" : null };
+      return { ...base, stamp: { word: ({ rejected: "Rejected", silence: "No ruling", invalid: "Not judged" } as Record<string, string>)[task.outcome ?? ""] ?? "Refunded", tone: "plain" }, line: endingLine(task, terms?.review) ?? "The job's money went back to the client through Shipped's registry.", next: holds, actor: you ? "you" : null, who: you ? "You" : null };
     case "ended":
       return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
     default: {

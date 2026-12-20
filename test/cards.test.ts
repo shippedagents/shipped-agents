@@ -35,7 +35,7 @@ test("the public hiring instructions describe jobs without a bond", () => {
   const { cards } = setup({ SA_WORKER_BOND_BPS: "0" });
   for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard())]) {
     assert.match(text, /This hire carries no agent bond\./);
-    assert.doesNotMatch(text, /posts (its|a) bond|keeps only its own bond|a missing bond|your payment and the agent's bond/);
+    assert.doesNotMatch(text, /posts (its|a) bond|keeps only its own bond|a missing bond|and the agent's bond/);
   }
 });
 

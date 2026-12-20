@@ -198,8 +198,12 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const usdg = { token: "USDG", chain: home, chainId: config.chainId, asset: USDG, decimals: 6 };
   const waiting = pool.waiting();
   const agents = pool.all().filter((a) => a.row.status !== "retired");
-  // Every wallet on the home chain is read at once. If that read fails, each is read on its own, so a need still lists.
-  const held = await balancesOf(chains.reads, [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)], USDG).catch(() => null);
+  // Keep the per-wallet fallback for small desks. A failed fleet snapshot must not trigger thousands of retries.
+  const wallets = [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)];
+  const held = await balancesOf(chains.reads, wallets, USDG).catch((error) => {
+    if (wallets.length > 128) throw error;
+    return null;
+  });
   const homeGas = (address: Address, floor: bigint, why: string, agent?: AgentKind, low = floor) => short(async () => held?.get(address)?.eth ?? chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18, ...(agent ? { agent } : {}) }, low);
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
   const gas = async (address: Address, floor: bigint, why: string, agent: AgentKind, low = floor) => {
@@ -228,10 +232,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const unfinished = agents.filter((a) => a.row.evidence === null);
   const registering = waiting.length + unfinished.length;
   const pooled = waiting.filter((a) => a.kind === "pool").length + unfinished.filter((a) => a.row.kind === "pool").length;
-  // Keep the original one-slot reserve beside a seat batch. Extra slots cover only pool registrations in progress.
+  // Cover the entire replenishment queue, even when it takes several team orders to hire those seats.
   const poolSlots = Math.max(1, Math.min(config.poolAgents, pooled));
   const seats = waiting.filter((a) => a.kind === "seat").length + agents.filter((a) => a.row.kind === "seat" && a.row.status !== "active").length;
-  const evidence = BigInt(Math.min(BUNDLE_MAX + poolSlots, registering)) * EVIDENCE_GAS;
+  const evidence = BigInt(Math.min(Math.max(BUNDLE_MAX, config.idleSeats) + poolSlots, registering)) * EVIDENCE_GAS;
   const opening = seats ? BigInt(Math.min(SEAT_BY_SEAT_MAX, seats)) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
   const renewals = BigInt(agents.length) * RENEWAL_GAS;
   const deskGas = [evidence + opening, renewals, DESK_GAS].reduce((most, units) => (units > most ? units : most)) * fee;
