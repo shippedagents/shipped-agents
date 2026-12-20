@@ -31,6 +31,14 @@ test("a desk whose council does not read step one offers a reviewer wallet alone
   assert.doesNotMatch(JSON.stringify(cards.registration("12")), /council/);
 });
 
+test("the public hiring instructions describe jobs without a bond", () => {
+  const { cards } = setup({ SA_WORKER_BOND_BPS: "0" });
+  for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard())]) {
+    assert.match(text, /This hire carries no agent bond\./);
+    assert.doesNotMatch(text, /posts (its|a) bond|keeps only its own bond|a missing bond|and the agent's bond/);
+  }
+});
+
 test("registration follows ERC-8004 and names the Engagement Registry", () => {
   const { cards } = setup();
   const file = cards.registration("12") as Record<string, any>;

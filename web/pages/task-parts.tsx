@@ -104,7 +104,7 @@ export function TaskModelKey({ task }: { task: TaskView }) {
           </Button>
         </div>
       </form>
-      <p class="field-hint">{task.product === "job" ? "Removing the key stops the agent at its next model call. It then delivers what it has, marked as stopped, for your reviewer to rule on; before it posts its bond, it gives the job up and your payment is credited back." : "Removing the key stops the agent at its next model call. The run then fails, and your payment goes back."}</p>
+      <p class="field-hint">{task.product === "job" ? "Removing the key stops the agent at its next model call. If work has started, the agent delivers what it has for review, marked as stopped. Otherwise it gives up the job and you get your payment back." : "Removing the key stops the agent at its next model call. The run then fails, and your payment goes back."}</p>
     </section>
   );
 }

@@ -10,6 +10,7 @@ import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
 import { BACKUP_CHECK_MIB, readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
 import { saveBackup } from "./backup.ts";
+import { balancesOf } from "./balances.ts";
 import { sameDesk } from "./client/checks.ts";
 import { board as boardContract } from "./board/chain.ts";
 import { readBoardFile } from "./board/file.ts";
@@ -263,23 +264,23 @@ export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, 
   });
 
   app.get("/agents", async (c) => {
-    const agents = await Promise.all(
-      pool.all().map(async (agent) => {
-        const [eth, usdg] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] })]);
-        const tasks = store.tasks.forAgent(agent.row.agent_id);
-        return {
-          agentId: agent.row.agent_id,
-          wallet: agent.account.address,
-          kind: agent.row.kind,
-          status: agent.row.status,
-          evidenceAt: agent.row.evidence ? (JSON.parse(agent.row.evidence) as { createdAt: number }).createdAt : null,
-          eth: formatEther(eth),
-          usdg: formatUnits(usdg, 6),
-          openQuotes: store.quotes.openFor(agent.row.agent_id).length,
-          tasks: { total: tasks.length, live: tasks.filter((t) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state)).length },
-        };
-      }),
-    );
+    const roster = pool.all();
+    const held = await balancesOf(chains.reads, roster.map((agent) => agent.account.address), USDG);
+    const agents = roster.map((agent) => {
+      const { eth, token } = held.get(agent.account.address)!;
+      const tasks = store.tasks.forAgent(agent.row.agent_id);
+      return {
+        agentId: agent.row.agent_id,
+        wallet: agent.account.address,
+        kind: agent.row.kind,
+        status: agent.row.status,
+        evidenceAt: agent.row.evidence ? (JSON.parse(agent.row.evidence) as { createdAt: number }).createdAt : null,
+        eth: formatEther(eth),
+        usdg: formatUnits(token, 6),
+        openQuotes: store.quotes.openFor(agent.row.agent_id).length,
+        tasks: { total: tasks.length, live: tasks.filter((t) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state)).length },
+      };
+    });
     return c.json({ agents, waiting: pool.waiting() });
   });
 

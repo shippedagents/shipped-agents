@@ -399,9 +399,8 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `pilot_gas` | The pilot fee allowance is unavailable. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
-| `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs free tmpfs space in /tmp for three copies of the archive plus 8 MiB. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
+| `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
 
 ### 507
 

@@ -257,8 +257,9 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-/** Idle seats and board fleets stay bounded by one bundle. */
+/** Board assignments are separate from the inventory of hireable seats. */
 export const MAX_AGENTS = BUNDLE_MAX;
+export const MAX_SEATS = 1_000;
 /** Jobs and commissioned runs share a separate pool, apart from the dedicated board agent. */
 export const MAX_POOL_AGENTS = 200;
 
@@ -716,9 +717,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
     requestAccessUrl,
     // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
-    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_AGENTS),
+    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_SEATS),
     poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
-    maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
+    maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, MAX_SEATS),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     clientKeys: clientKeys === "1",
     notices: notices === "1" ? { perDay: noticesPerDay } : null,

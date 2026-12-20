@@ -34896,12 +34896,12 @@
                         "files": {
                           "type": "integer",
                           "minimum": 1,
-                          "maximum": 1024
+                          "maximum": 8192
                         },
                         "wallets": {
                           "type": "integer",
                           "minimum": 2,
-                          "maximum": 1024
+                          "maximum": 8192
                         }
                       },
                       "required": [
