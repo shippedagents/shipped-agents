@@ -70,7 +70,8 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   // macOS makes a home 750 for its owner and staff; the runner's user is in neither.
   if ((statSync(homedir()).mode & 0o005) === 0) assert.match(as("/bin/cat", SECRET).stderr, /Permission denied/, "the runner's user cannot read a file in this user's home");
   const sandboxed = (path: string) => as("/usr/bin/sandbox-exec", "-f", `${PREFIX}/sandbox.sb`, "/bin/cat", path);
-  assert.match(sandboxed(SECRET).stderr, /Operation not permitted/, "nor can its sandbox, whatever the home's mode");
+  // Which refuses first, the home's mode or the sandbox, depends on the mode; the shared file below shows the sandbox alone.
+  assert.match(sandboxed(SECRET).stderr, /Operation not permitted|Permission denied/, "nor can its sandbox");
   assert.equal(as("/bin/cat", SHARED).status, 0, "a file every user may read, outside the sandbox");
   assert.match(sandboxed(SHARED).stderr, /Operation not permitted/, "and not even that one inside it");
 
