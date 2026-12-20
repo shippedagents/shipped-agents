@@ -399,7 +399,7 @@ function MessagesTab() {
         <p>On a private seat, set Grok QA keys in Secrets. Send /grok prove play.example.com with your host. Serve the line at /.well-known/shipped-agents.txt over HTTPS. Then send /grok bot visit play.example.com or /grok build game play.example.com.</p>
       </Disclosure>
       <form class="composer" onSubmit={send}>
-        <Field id="seat-message" label="Send the seat a message" hint="Each message starts a task. Keep keys in Secrets." count={{ n: length, max: 10_000 }}>
+        <Field id="seat-message" label="Send the seat a message" hint={grok ? "Keep keys in Secrets." : "Each message starts a task. The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own."} count={{ n: length, max: 10_000 }}>
           <textarea {...described("seat-message", { hint: true })} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={4} disabled={closed} placeholder="Draft replies to the three newest partner threads." />
         </Field>
         {sendError !== null &&

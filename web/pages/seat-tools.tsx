@@ -340,7 +340,7 @@ export function SecretsTab() {
                     <Button size="sm" disabled={!active || busy !== null} onClick={() => storeAgain(s)}>
                       Store it again
                     </Button>
-                    <span class="meta-line">The desk cannot open this value. Store it again to restore access.</span>
+                    <span class="meta-line">The stored value can no longer be opened, so requests that need it are refused. Store it again to use it.</span>
                   </>
                 ) : (
                   <>
