@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import { runnerLauncher } from "../src/runner/desk.ts";
+import { EVIDENCE_RESERVE } from "../src/runner/evidence.ts";
 import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRunnerKeys, workSchema, type Open } from "../src/runner/wire.ts";
 import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
 import { OpenRefused, shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
@@ -315,4 +316,6 @@ test("a workroom in a CVM, or outside development mode, is allowed only with the
   assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }), null);
   assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner" }, { cvm: false }), null);
   assert.match(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_DIR: "/data/files" })!, /SA_SHELL_DIR is inside SA_DATA_DIR/, "the other checks hold with the runner too");
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_MAX_SECONDS: String(2 * EVIDENCE_RESERVE) }), `SA_SHELL_MAX_SECONDS is ${2 * EVIDENCE_RESERVE}; with the runner it must be above ${2 * EVIDENCE_RESERVE}. A workroom with a browser keeps its last ${EVIDENCE_RESERVE} seconds to hand over its evidence, and its agent needs at least as long again to work.`);
+  assert.equal(refusal({ SA_SHELL_LAUNCHER: "runner", SA_SHELL_MAX_SECONDS: String(2 * EVIDENCE_RESERVE + 1) }), null);
 });

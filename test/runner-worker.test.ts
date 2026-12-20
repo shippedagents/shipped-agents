@@ -155,7 +155,7 @@ function model(turn: (n: number) => Block[]) {
   return { requests, driver: loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 }) };
 }
 
-function workerIn(w: World, driver: ReturnType<typeof model>["driver"]) {
+function workerIn(w: World, driver: ReturnType<typeof model>["driver"], extra: Partial<Parameters<typeof createWorker>[0]> = {}) {
   const rooms = workrooms(w.launcher, { retries: [5, 5] });
   const worker = createWorker({
     config: w.config,
@@ -173,6 +173,7 @@ function workerIn(w: World, driver: ReturnType<typeof model>["driver"]) {
     seatGate: () => ({ left: () => 10n ** 12n, stop: () => null, release: () => {} }),
     workrooms: rooms,
     files: w.files,
+    ...extra,
   });
   return { worker, rooms };
 }
@@ -368,4 +369,41 @@ test("time spent waiting for the test machine is in the work log and the report'
   assert.ok(waited >= 2 && waited <= 5, `waited ${waited} s`);
   assert.equal(task.state, "delivered", task.error ?? "");
   assert.equal((JSON.parse(task.report!) as { deliverable: Deliverable }).deliverable.runner?.waited, waited);
+});
+
+test("a browser workroom keeps time before its end for the evidence, and hands it over before it goes even when its time runs out mid-run", BOUNDED, async () => {
+  const w = await world();
+  const { id } = jobIn(w, { product: "run" });
+  const evidence = evidenceTar(WALLET);
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  // The workroom lives 5 s and keeps its last 2 for the evidence. The model's next turns come after the tools stop,
+  // and after the workroom's end.
+  const requests: unknown[] = [];
+  const turns: [number, Block[]][] = [
+    [0, [use("browser", { action: "open", session: "home", viewport: "desktop", url: "https://app.example.com/" })]],
+    [3_500, [use("browser", { action: "click", session: "home", target: { role: "button", name: "Sign up" } })]],
+    [2_500, []],
+  ];
+  const api: MessagesApi = {
+    stream(params) {
+      requests.push(params);
+      const [wait, content] = turns[params.messages.filter((m) => m.role === "assistant").length] ?? [0, []];
+      return { finalMessage: async () => (await sleep(wait), { id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: content.length ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null }, content }) as unknown as BetaMessage };
+    },
+  };
+  const box = machine(w.runner, () => ({ evidence: evidence.tar }));
+  try {
+    await workerIn(w, loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 }), { shell: { ...shellSettings(w.config.env), maxSeconds: 5 }, evidenceReserve: 2 }).worker.tick();
+  } finally {
+    await box.stop();
+    w.launcher.stop();
+  }
+  const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
+  const late = lines.filter((l) => l.type === "tool_result" && l.name === "browser").at(-1) as { output?: { error?: string } };
+  assert.equal(late.output?.error, "workroom_ended", "no browser step once the tools stop");
+  const kept = lines.find((l) => l.type === "evidence");
+  assert.deepEqual(kept?.type === "evidence" && [kept.sha256, kept.why ?? null], [sha256(evidence.tar), null], "collected while the workroom lived");
+  const at = (type: string) => lines.findIndex((l) => l.type === type);
+  assert.ok(at("evidence") < at("workroom_closed"), "before the workroom was destroyed");
+  assert.equal(w.store.tasks.get(id)!.state, "failed", "the run itself ended without a delivery");
 });

@@ -58,8 +58,13 @@ export interface ShellContext {
   /** Commands this run has sent, its current call included, across restarts. */
   sent: () => number;
   record: (step: Step) => void;
-  /** When the workroom's life ends, in unix seconds: the run's cutoff, or sooner. */
+  /** When the workroom's tools stop, in unix seconds: the run's cutoff, or sooner. */
   until: () => number;
+  /**
+   * When the workroom itself ends, where it outlasts its tools: a runner workroom with a browser keeps time after the
+   * agent's last command to hand over its evidence. `until` otherwise.
+   */
+  life?: () => number;
   /** Ends the run: its workroom never started or was lost, and the task fails with `why`. */
   lose: (why: string) => void;
   /** The client's files, each by name, size and sha256, and what puts them and the checks into a new workroom. */
@@ -150,7 +155,7 @@ export function roomOf(ctx: ShellContext) {
     }
     const limits = LIMITS(ctx.settings);
     try {
-      const room = await rooms.open(task, { until: ctx.until(), bind: state.bind, limits, ...(ctx.opening ? { runner: ctx.opening() } : {}) });
+      const room = await rooms.open(task, { until: (ctx.life ?? ctx.until)(), bind: state.bind, limits, ...(ctx.opening ? { runner: ctx.opening() } : {}) });
       const listed = ctx.inputs?.listed ?? [];
       ctx.record({ type: "workroom", instance: room.instance, ...rooms.about(task), limits, ...(listed.length ? { inputs: listed } : {}) });
       // The client's files and a job's checks go in only now, once the run is sealed.

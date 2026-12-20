@@ -1,13 +1,18 @@
 import { createHash } from "node:crypto";
 import type { EvidenceFile, Step } from "../lines.ts";
 import type { ArchivePool } from "../workroom/pool.ts";
-import { WorkroomLost, type Workroom } from "../workroom/protocol.ts";
+import { transferMs, WorkroomLost, type Workroom } from "../workroom/protocol.ts";
 import { EVIDENCE_BYTES_MAX, manifestSchema } from "./browser.ts";
 import { tarReader, type TarFile } from "./tar.ts";
 import { EVIDENCE_FAILED, EVIDENCE_LOST, EVIDENCE_NO_ROOM, EVIDENCE_NONE, evidenceOverCap } from "./wording.ts";
 
 /** How long the browser has to close its sessions and finish their videos. */
 const FINISH_MS = 120_000;
+/**
+ * The time a workroom with a browser keeps before its end to hand over its evidence, in seconds: the browser's finish,
+ * and the archive at its largest. The agent's tools stop that long before the workroom does.
+ */
+export const EVIDENCE_RESERVE = Math.ceil((FINISH_MS + transferMs(EVIDENCE_BYTES_MAX)) / 1000);
 const MANIFEST = "manifest.json";
 
 type EvidenceLine = Extract<Step, { type: "evidence" }>;
