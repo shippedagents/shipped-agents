@@ -184,7 +184,6 @@ dollars.
 | `SA_RUNNER_BROWSER` | Desk, measured | `0` | 1 offers runner hires a browser: Chromium at desktop and phone sizes, opening pages on the hire's own sites only. | `src/runner/settings.ts` |
 | `SA_RUNNER_NETWORK` | Desk, measured | `0` | 1 offers runner hires the network to their own sites and hosts. | `src/runner/settings.ts` |
 | `SA_RUNNER_SECRETS` | Desk, measured | `0` | 1 offers runner hires sealed test secrets, such as testnet keys, whose values reach only the commands and password fields that use them. | `src/runner/settings.ts` |
-| `SA_RUNNER_PROOF` | Desk, measured | `1` | 1 asks each site a hire names for its proof file, /.well-known/shipped-agents.txt with a line naming the client's wallet, when the hire is quoted and again when its workroom opens. | `src/runner/settings.ts` |
 | `SA_RUNNER_STEPS` | Desk, measured | `300` | The most browser steps one run may take, 1 to 2000. | `src/runner/settings.ts` |
 | `SA_RUNNER_PER_CLIENT_DAY` | Desk, measured | `3` | The most runner hires the desk accepts in a day from one client wallet, 1 to 1000. | `src/runner/settings.ts` |
 | `SA_RUNNER_PER_DAY` | Desk, measured | `20` | The most runner hires the desk accepts in a day in all, 1 to 10000. | `src/runner/settings.ts` |

@@ -144,7 +144,7 @@ With `product` "seat":
 Answers:
 
 - `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`, `notices`.
-- `400` A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request). With runner: a test machine the desk does not offer as asked (bad_runner, runner_browser_off, runner_network_off, runner_secrets_off, or runner_unavailable on a desk without one), or a site whose proof file does not name the client (site_unproven).
+- `400` A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request). With runner: a test machine the desk does not offer as asked (bad_runner, runner_browser_off, runner_network_off, runner_secrets_off), a host that is not one of the sites or a subdomain of one (host_outside_sites), or a site whose proof file does not name the client (site_unproven). On a desk whose workrooms run on the test machine, a workroom quote without runner (runner_needed). On a desk without one, a request naming runner is refused as an unknown field (bad_request).
 - `401` A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat).
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
@@ -545,7 +545,7 @@ Answers:
 
 - `201` Sealed and kept. Fields: `name`, `stored`.
 - `400` The quote's terms name no test secrets (no_secrets).
-- `404` On a desk without a test machine, no_runner. Otherwise, without the client's signature over the quote, the same not_found for every request; with it, the terms name no secret by that name (not_in_terms).
+- `404` Without the client's signature over the quote, the same not_found for every request; with it, the terms name no secret by that name (not_in_terms). A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.
 - `409` The hire is accepted, so its secrets are fixed (quote_used).
 - `410` The quote expired.
 - `413` The value is over 4,096 bytes (secret_too_large). Nothing was kept.
@@ -567,7 +567,7 @@ Use **engagement**.
 Answers:
 
 - `200` Each secret the terms name, and whether the desk holds it. Fields: `secrets`.
-- `404` On a desk without a test machine, no_runner. Otherwise, without the client's signature over the quote, the same not_found for every request.
+- `404` Without the client's signature over the quote, the same not_found for every request. A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

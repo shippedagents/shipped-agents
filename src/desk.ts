@@ -200,8 +200,6 @@ export interface RunnerDesk {
 /** How long a refusal for an offline test machine asks the client to wait before asking again, in seconds. */
 const RUNNER_RETRY = 300;
 const RUNNER_OFFLINE = "The desk's test machine, where its workrooms run, is offline right now. Nothing was quoted or charged. Ask again in a few minutes.";
-/** Why a workroom quote without runner is refused where workrooms run on the test machine, and how to ask. */
-const RUNNER_NEEDED = `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.`;
 
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
@@ -385,7 +383,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
     // On a desk whose workrooms run on the test machine, every workroom says so in its terms, and needs the machine checked in.
-    if (request.product !== "seat" && request.workroom === true && runner && !request.runner) throw new DeskError(400, "runner_needed", RUNNER_NEEDED);
+    if (request.product !== "seat" && request.workroom === true && runner && !request.runner) throw new DeskError(400, "runner_needed", `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.`);
     if (request.product !== "seat" && request.workroom === true && runner && !runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE, RUNNER_RETRY);
     if (request.product !== "seat" && request.runner) await runnerReady(request.runner, request.workroom === true, request.client);
     const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
