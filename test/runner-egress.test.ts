@@ -411,9 +411,21 @@ test("a site is proven only by a proof file that names the client, fetched by th
   });
 });
 
-/** A Mac on a home network: loopback, a LAN with a global IPv6 /64, a /128 it was handed, and a small public IPv4 net. */
+/**
+ * A Mac on a home network as macOS reports it: loopback with ::1, link-local addresses, a LAN with a global IPv6 /64, a
+ * /128 it was handed, a small public IPv4 net, and a VPN's unique-local /48 and CGNAT /32.
+ */
 const home = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
-  lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],
+  lo0: [
+    { address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" },
+    { address: "::1", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6", mac: "00:00:00:00:00:00", internal: true, cidr: "::1/128", scopeid: 0 },
+    { address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "00:00:00:00:00:00", internal: true, cidr: "fe80::1/64", scopeid: 1 },
+  ],
+  utun4: [
+    { address: "100.118.78.31", netmask: "255.255.255.255", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "100.118.78.31/32" },
+    { address: "fd7a:115c:a1e0::31", netmask: "ffff:ffff:ffff::", family: "IPv6", mac: "00:00:00:00:00:00", internal: false, cidr: "fd7a:115c:a1e0::31/48", scopeid: 0 },
+    { address: "fe80::d211:e5ff:fe00:1", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "00:00:00:00:00:00", internal: false, cidr: "fe80::d211:e5ff:fe00:1/64", scopeid: 20 },
+  ],
   en0: [
     { address: "192.168.1.20", netmask: "255.255.255.0", family: "IPv4", mac: "aa:bb:cc:00:00:01", internal: false, cidr: "192.168.1.20/24" },
     { address: "2a02:db0:1:2:aaaa:bbbb:cccc:dddd", netmask: "ffff:ffff:ffff:ffff::", family: "IPv6", mac: "aa:bb:cc:00:00:01", internal: false, cidr: "2a02:db0:1:2:aaaa:bbbb:cccc:dddd/64", scopeid: 0 },
@@ -426,6 +438,8 @@ test("the Mac's own networks are each interface's IPv4 subnet and IPv6 prefix, n
   const own = ownAddresses({ interfaces: home });
   for (const address of ["192.168.1.99", "2a02:db0:1:2::1", "2a02:db0:1:2:ffff:ffff:ffff:ffff", "2a02:db0:9:9:1234::9", "81.2.69.163", "::ffff:81.2.69.160"]) assert.equal(own.has(address), true, address);
   for (const address of ["192.168.2.1", "2a02:db0:1:3::1", "2a02:db0:1:1:ffff:ffff:ffff:ffff", "2a02:db0:9:a::7", "81.2.69.164", "93.184.216.34", "not an address"]) assert.equal(own.has(address), false, address);
+  // Loopback's ::1, widened to ::/64, would hold every IPv4-mapped address, and so every IPv4 address there is.
+  for (const address of ["8.8.8.8", "140.82.121.4", "::ffff:8.8.8.8", "2001:4860:4860::8888"]) assert.equal(own.has(address), false, `${address} is not the Mac's`);
 });
 
 test("the address the desk sees is the Mac's own: IPv4 exactly, IPv6 by its /64, and the latest of each family", () => {
@@ -480,12 +494,12 @@ test("a name with one of the Mac's own addresses is refused as its own, even bes
 test("a site's proof is fetched from the addresses checked once, and a site at one of the Mac's own addresses is refused before any connection", BOUNDED, async () => {
   let lookups = 0;
   const own = ownAddresses({ interfaces: home });
-  const resolve = async () => (lookups++, [{ address: "127.0.0.1", family: 4 }]);
-  const refused = await proveSite("app.example.com", CLIENT, { ...nowhere, ...loopback, own, resolve });
+  // A global address on the Mac's own LAN /64: public, so only the own-address rule refuses it.
+  const refused = await proveSite("app.example.com", CLIENT, { ...nowhere, own, resolve: async () => (lookups++, [{ address: "2a02:db0:1:2::5", family: 6 }]) });
   assert.deepEqual(refused, { reason: "own_address", detail: "The proof file at https://app.example.com/.well-known/shipped-agents.txt could not be fetched: app.example.com resolves to this machine, its network or the address it is seen from." });
   assert.equal(lookups, 1);
   // Nothing listens on 443 here: the fetch fails, after one lookup, against the address checked.
-  const unreachable = await proveSite("app.example.com", CLIENT, { ...nowhere, ...loopback, resolve });
+  const unreachable = await proveSite("app.example.com", CLIENT, { ...nowhere, ...loopback, resolve: async () => (lookups++, [{ address: "127.0.0.1", family: 4 }]) });
   assert.equal(unreachable?.reason, "proof");
   assert.match(unreachable!.detail, /could not be fetched: Could not reach app\.example\.com/);
   assert.equal(lookups, 2, "the guard used the pinned answer and resolved nothing itself");
