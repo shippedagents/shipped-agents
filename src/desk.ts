@@ -796,6 +796,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       .filter((t) => bondPool?.promised(t) ?? true)
       .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
+  // A verified return can free the bond before its rolling deadline. Recheck on the next funds refresh.
+  const fundsRefresh = 15;
+  const bondRecheck = (expires: number | null) => Math.min(expires ?? Infinity, now() + fundsRefresh);
+
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
   function jobBlocked(row: AgentRow, price: bigint, bond = jobBond(price, config)): number | null | undefined {
     const address = getAddress(row.wallet);
@@ -803,20 +807,20 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       try {
         books(row.agent_id).previewBond(policy, address, bondAuth(row.agent_id, bond), promised(row.agent_id));
       } catch (error) {
-        if (error instanceof PolicyError) return error.at;
+        if (error instanceof PolicyError) return error.code === "over_bond_day_cap" ? bondRecheck(error.at) : error.at;
         throw error;
       }
     }
     // A standalone dev desk can run without the server loops. A live desk waits for a successful pass.
     if (!jobFunds && config.dev) return undefined;
     const available = jobFunds?.wallets.get(address);
-    if (!jobFunds || !available || now() - jobFunds.at >= 45) return now() + 15;
+    if (!jobFunds || !available || now() - jobFunds.at >= 45) return now() + fundsRefresh;
     const jobs = [{ bond: own(bond), gas: jobGas(price, bond) }, ...owed(row.agent_id)];
     if (bondPool) {
       const full = bondPool.room(bond, { gas: lacks(available, jobs) });
       return full ? ("at" in full ? full.at : full.code === "over_bond_max" || full.code === "gas" ? null : now() + 60) : undefined;
     }
-    return short(row.agent_id, available, jobs) ? now() + 15 : undefined;
+    return short(row.agent_id, available, jobs) ? now() + fundsRefresh : undefined;
   }
 
   function refuseJob(blocked: (number | null)[]): never {
@@ -957,16 +961,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       checkSigner(current);
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
-      // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of
-      // bonds frees up with time; a bond over the largest one the desk quotes now does not.
+      // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A returned
+      // bond frees capacity, but a bond over the desk's maximum still needs a new quote.
       if (bond > 0n) {
         try {
           books(agent.id).previewBond(policy, agent.account.address, bondAuth(row.agent_id, bond, { id, client: row.client }), promised(row.agent_id));
         } catch (error) {
           if (error instanceof PolicyError && error.code === "over_bond_day_cap") {
             log.warn("desk: the agent's bonds for the day are taken", { agent: agent.row.agent_id, error });
-            const at = error.at;
-            throw new DeskError(503, "agent_unavailable", `${error.message} Nothing was recorded. ${at === null ? "Ask again once the agent's other accepted jobs have started or closed." : `Ask again after ${new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.`}`, at === null ? null : Math.max(1, at - now()));
+            const retry = Math.max(1, bondRecheck(error.at) - now());
+            throw new DeskError(503, "agent_unavailable", `${error.message} Nothing was recorded. Check availability again in ${seconds(retry)}.`, retry);
           }
           log.warn("desk: the policy refuses a job's bond", { agent: agent.row.agent_id, error });
           throw new DeskError(503, "agent_unavailable", `The agent cannot post this job's ${usdg(bond)} bond under the desk's settings now: ${(error as Error).message} Nothing was recorded. Ask for a new quote.`);

@@ -826,18 +826,40 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
   const amount = job.amount.trim();
   const total = unitsOf(amount);
   const inRange = total !== null && total >= BigInt(jobMinimum(config)) && total <= BigInt(config.prices.jobMax);
+  const retryAt = useRef(0);
   useEffect(() => {
-    if (!inRange) return setCapacity(null);
+    setCapacity(null);
+    if (!inRange) return;
     let live = true;
-    const timer = setTimeout(() => {
-      anon.capacity(amount).then(
-        (c) => live && setCapacity(c),
-        () => live && setCapacity(null),
-      );
-    }, 400);
+    let pending = false;
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule(delay: number) {
+      clearTimeout(timer);
+      if (live && !pending && !document.hidden) timer = setTimeout(read, Math.max(delay, retryAt.current - Date.now()));
+    }
+    async function read() {
+      pending = true;
+      try {
+        const result = await anon.capacity(amount);
+        if (live && !document.hidden) setCapacity(result);
+      } catch (error) {
+        if (error instanceof DeskRefusal && error.retryAfter) retryAt.current = Date.now() + error.retryAfter * 1000;
+        if (live) setCapacity(null);
+      } finally {
+        pending = false;
+        schedule(15_000);
+      }
+    }
+    const onVisible = () => {
+      if (document.hidden) setCapacity(null);
+      schedule(0);
+    };
+    schedule(400);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [anon, amount, inRange]);
   const n = job.parts.length;
@@ -904,7 +926,7 @@ function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]
       {inRange && capacity && capacity.amount === String(total) && (
         <p class="field-hint" aria-live="polite">
           {capacity.agents === 0
-            ? `None of this desk's ${capacity.of} agents can take a hire of ${usdg(capacity.amount)} now. Nothing is queued: ask again later, or for a smaller price.`
+            ? `No agent can take a hire of ${usdg(capacity.amount)} right now. Availability updates automatically. Nothing is queued.`
             : `${plural(capacity.agents, "agent")} of this desk's ${capacity.of} can take a hire of ${usdg(capacity.amount)} now.`}
         </p>
       )}
@@ -1381,7 +1403,11 @@ function ReviewStep({
       {twin}
       {config.modelKeys === true && build.product !== null && <ModelKeyField product={build.product} renew={Boolean(build.renew)} open={openBuild(build) ? privateChoice(build) : null} value={modelKey} onInput={onModelKey} />}
       {config.notices === true && (build.product === "job" || build.product === "run") && <NoticeField product={build.product} value={notifyEmail} onInput={onNotifyEmail} refused={quoting.field?.name === "notifyEmail"} />}
-      {quoting.error !== null && <ProblemNotice error={quoting.error} onRetry={quoting.retry} retryLabel="Dismiss" />}
+      {quoting.error !== null && (
+        <ProblemNotice error={quoting.error}>
+          <Button size="sm" onClick={quoting.retry}>Dismiss</Button>
+        </ProblemNotice>
+      )}
       <Button kind="solid" size="lg" busy={quoting.busy || checking} disabled={closed} onClick={onAsk} block>
         {checking ? "The desk is reading the brief" : quoting.busy ? "Asking the desk" : stale ? "Ask for a new quote" : session ? "Get a quote" : "Connect a wallet and get a quote"}
       </Button>
