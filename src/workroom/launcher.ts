@@ -4,7 +4,8 @@ import { EVIDENCE_RESERVE } from "../runner/evidence.ts";
 import type { Egress } from "../runner/wire.ts";
 import { roomFor } from "./pool.ts";
 import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
-import { connect, transferMs, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
+import { connect, transferMs, WorkroomLost, type Scrub, type Stream, type Workroom } from "./protocol.ts";
+import { patternsOf, Scrubber, scrubJson } from "../../workroom/scrub.ts";
 
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
 export interface Opened extends Stream {
@@ -161,6 +162,16 @@ export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: 
   const pack = Math.ceil(transferMs(settings.archiveMax) / 1000);
   if (margin <= floor) return `SA_DEADLINE_MARGIN_SECONDS is ${margin}; with workrooms it must be above ${floor}: ${CHECKS_RESERVE} seconds for a job's report and evidence after its checks, and ${floor - CHECKS_RESERVE} for what still runs after the work's cutoff and before the checks, a model turn in flight and the packing of the delivered files, which may take ${pack}.`;
   return null;
+}
+
+/**
+ * The desk's own scrubbing of a runner hire's secrets from its workroom's output and browser results, in the forms the
+ * test machine looks for them: the guest scrubs first, and the desk does not take its word for it.
+ */
+function scrubbing(secrets: Record<string, string>): { scrub?: Scrub } {
+  const patterns = patternsOf(secrets);
+  if (!patterns.length) return {};
+  return { scrub: { stream: () => new Scrubber(patterns), json: (value) => scrubJson(value, patterns) } };
 }
 
 /** How a workroom's life ended, as its `workroom_closed` line records it. */
@@ -345,6 +356,7 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
           log(`workroom ${opened.instance} of task ${task} lost: ${lost.message}`, "warn");
           if (live.get(task) === entry) gone.set(task, retire(task, entry, "lost"));
         },
+        ...(runner ? scrubbing(runner.secrets) : {}),
       });
       const deadline = setTimeout(() => {
         if (live.get(task) === entry) gone.set(task, retire(task, entry, "deadline"));

@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
@@ -406,4 +406,38 @@ test("a browser workroom keeps time before its end for the evidence, and hands i
   const at = (type: string) => lines.findIndex((l) => l.type === type);
   assert.ok(at("evidence") < at("workroom_closed"), "before the workroom was destroyed");
   assert.equal(w.store.tasks.get(id)!.state, "failed", "the run itself ended without a delivery");
+});
+
+test("a secret the test machine let through reaches neither the record nor the model: the desk scrubs it too", BOUNDED, async () => {
+  const w = await world();
+  const { id } = jobIn(w);
+  const m = model((n) =>
+    [
+      [use("shell", { command: "env" })],
+      [use("browser", { action: "open", session: "home", viewport: "desktop", url: "https://app.example.com/" })],
+      [use("deliver", { summary: "Checked the environment and the home page.", body: "# Findings\n\nNothing broke.", stuck: [] })],
+    ][n] ?? [],
+  );
+  const encoded = Buffer.from(DEPLOYER_KEY).toString("base64");
+  const box = machine(w.runner, () => ({
+    run: () => ({ stdout: `DEPLOYER_KEY=${DEPLOYER_KEY}\n${encoded}\n`, stderr: `${DEPLOYER_KEY.slice(2).toUpperCase()}\n` }),
+    browse: (action, step) => browsed(step, action, { title: `Key ${DEPLOYER_KEY}` }),
+    evidence: evidenceTar(WALLET).tar,
+  }));
+  try {
+    await workerIn(w, m.driver).worker.tick();
+  } finally {
+    await box.stop();
+    w.launcher.stop();
+  }
+  assert.equal(w.store.tasks.get(id)!.state, "delivered", w.store.tasks.get(id)!.error ?? "");
+  const record = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8");
+  const shown = JSON.stringify(m.requests);
+  for (const form of [DEPLOYER_KEY.slice(2), DEPLOYER_KEY.slice(2).toUpperCase(), encoded.slice(4, 60)]) {
+    assert.ok(!record.includes(form), `the record holds ${form.slice(0, 12)}`);
+    assert.ok(!shown.includes(form), `the model read ${form.slice(0, 12)}`);
+  }
+  const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
+  const ran = lines.find((l) => l.type === "tool_result" && l.name === "shell") as { output: { stdout: { head: string } } };
+  assert.match(Buffer.from(ran.output.stdout.head, "base64").toString(), /^DEPLOYER_KEY=\[secret:DEPLOYER_KEY\]\n/);
 });

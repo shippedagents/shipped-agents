@@ -7,7 +7,8 @@ import { AUTH_HEADER, authorize, END_HEADER, LIVE_SECONDS, loadRunnerKeys, newRu
 import { RUNNER_SETTINGS, runnerSettings } from "../src/runner/settings.ts";
 import { OpenRefused, shellRefusal, shellSettings, workrooms } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
-import { fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
+import { browsed, fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fake.ts";
+import { createHash } from "node:crypto";
 
 const BOUNDED = { timeout: 30_000 };
 const CLIENT = "0x00000000000000000000000000000000000C1E07";
@@ -165,6 +166,39 @@ test("an open the runner could not read is never offered, so the other workrooms
     assert.deepEqual(d.launcher.rooms().map((r) => r.task), ["task-2"]);
     await d.runner.opened(work.opens[0]!.instance);
     await fine;
+  } finally {
+    d.launcher.stop();
+  }
+});
+
+test("the desk scrubs a runner hire's secrets from what its workroom answers, whatever the guest let through", BOUNDED, async () => {
+  const d = desk();
+  try {
+    await d.runner.beat();
+    const rooms = workrooms(d.launcher, { retries: [] });
+    const key = `0x${"5e".repeat(32)}`;
+    const password = "correct horse battery staple";
+    const opening = rooms.open("task-1", { until: Math.floor(Date.now() / 1000) + 600, bind: () => {}, limits: { commands: 5 }, runner: { network: null, browser: true, secrets: { DEPLOYER_KEY: key, STAGING_PASSWORD: password }, client: CLIENT } });
+    const open = await take(d.runner);
+    // A guest that scrubs nothing: the key as it is and as base64 wrapped at 76 columns, the password on stderr, and both in a page.
+    const wrapped = Buffer.from(`key=${key}\n`).toString("base64").replace(/.{1,76}/g, "$&\n");
+    const guest = scriptedGuest(open.instance, {
+      run: () => ({ stdout: `deploying with ${key}\n${wrapped}done\n`, stderr: `login ${password} ok\n` }),
+      browse: (action, step) => browsed(step, action, { title: `Signed in with ${password}`, snapshot: `- text "${key.slice(2)}"` }),
+    });
+    relay(d.runner, open.instance, guest.guest);
+    const room = await opening;
+    const ran = await room.exec("deploy", 30_000);
+    const out = ran.stdout.head.toString();
+    // In base64 only the characters the key alone fixes go, line break and all, as the guest's own scrubber does.
+    assert.equal(out, "deploying with [secret:DEPLOYER_KEY]\na2V5PT[secret:DEPLOYER_KEY]Qo=\ndone\n");
+    assert.equal(ran.stderr.head.toString(), "login [secret:STAGING_PASSWORD] ok\n");
+    // The desk's count and hash are of what it keeps, so the record checks out against itself.
+    assert.deepEqual([ran.stdout.bytes, ran.stdout.sha256], [Buffer.byteLength(out), createHash("sha256").update(out).digest("hex")]);
+    const page = await room.browse({ action: "look", session: "home" }, 30_000);
+    assert.equal(page.title, "Signed in with [secret:STAGING_PASSWORD]");
+    assert.doesNotMatch(JSON.stringify(page), new RegExp(`${key.slice(2)}|${password}`));
+    await rooms.close("task-1", "delivered").catch(() => {});
   } finally {
     d.launcher.stop();
   }
