@@ -13,6 +13,7 @@ import { homeOf } from "../runner/home.ts";
 import { memoryLog } from "../runner/log.ts";
 import { runnerService } from "../runner/service.ts";
 import { wallClock } from "../runner/clock.ts";
+import { NO_OWN } from "../runner/own.ts";
 import { runnerLauncher } from "../src/runner/desk.ts";
 import { loadRunnerKeys, newRunnerKeys, parseRunnerKeys } from "../src/runner/wire.ts";
 import { workrooms } from "../src/workroom/launcher.ts";
@@ -53,7 +54,7 @@ async function pair() {
     seal: keys.seal,
     desk: deskClient({ url, key: keys.sign, id: keys.id, secret }),
     launcher: vms.launcher,
-    policy: { resolve: async () => [], allow: () => false, map: new Map() },
+    policy: { resolve: async () => [], allow: () => false, own: NO_OWN, map: new Map() },
     machine: { cores: 8, memory: 16 * 2 ** 30, diskFree: async () => 100 * 2 ** 30, swapUsed: async () => 0, pressure: async () => 1 },
     awake,
     clock: wallClock,
