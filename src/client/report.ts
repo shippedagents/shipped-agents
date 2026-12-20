@@ -5,7 +5,7 @@ import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { runnerPartOf } from "../runner/part.ts";
-import { TRUST } from "../runner/wording.ts";
+import { ENCLAVE_COVERS, MACHINE_UNCHECKED, TRUST } from "../runner/wording.ts";
 import { readRegistry } from "../registry.ts";
 import { spendLogs, spentIn, type RefundOrder } from "../refund.ts";
 import type { checkRun } from "../runreport.ts";
@@ -192,6 +192,8 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       (r.evidenceNote !== mine.evidenceNote || canonical(r.dropped) !== canonical(mine.dropped) || r.withheld !== mine.withheld) && "what was left out",
     ].filter(Boolean);
     add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, time waited, network and evidence files are the ones the record gives.");
+    // That the section is the record's says nothing of whether the machine did what the record says.
+    notChecked.push({ name: "test_machine", detail: MACHINE_UNCHECKED });
   }
 
   // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,
@@ -469,7 +471,9 @@ export async function enclaveChecks(report: Report, context: EnclaveContext): Pr
     return { checks, notChecked, warnings, excused: [] };
   }
   const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
-  checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
+  // On a runner report the attestation covers what the enclave did and signed, never the test machine's own work.
+  const covers = report.deliverable?.runner ? ENCLAVE_COVERS : "The TDX quote carries this report's data under the deliverable tag.";
+  checks.push({ name: "enclave", ok: carries, detail: carries ? covers : "The TDX quote carries other report data than this report's." });
 
   const measuredAs = (quote: Hex | null) => {
     if (!quote) return false;

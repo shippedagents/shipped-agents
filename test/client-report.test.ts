@@ -15,6 +15,7 @@ import { parseQuote, reportDataOf } from "../src/evidence.ts";
 import { catalogMessage, seatMessage } from "../src/signing.ts";
 import { catalogMessage as deskCatalogMessage, seatMessage as deskSeatMessage } from "../src/skills/signed.ts";
 import { transcript, type Line } from "../src/transcript.ts";
+import { ENCLAVE_COVERS, TRUST } from "../src/runner/wording.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-iface-report-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -142,6 +143,12 @@ test("a TDX attestation is held to its report data, the agent's recorded runtime
   const moved = canonical({ ...elsewhere, quote: bytesToHex(other) });
   const measured = await enclaveChecks(parsed, { evidence: { served: moved, recordedHash: keccak256(stringToBytes(moved)) }, allowUnattested: false });
   assert.deepEqual(failed(measured.checks), ["runtime"], "a quote measured differently from the agent's runtime");
+
+  // On a runner report the line says what the attestation covers, and no more.
+  assert.equal(unverified.checks[0]!.detail, "The TDX quote carries this report's data under the deliverable tag.");
+  const machine = await enclaveChecks({ ...parsed, deliverable: { ...parsed.deliverable, runner: { trust: TRUST } as Report["deliverable"]["runner"] } }, { evidence, allowUnattested: false });
+  assert.deepEqual(machine.checks[0], { name: "enclave", ok: true, detail: ENCLAVE_COVERS });
+  assert.equal(ENCLAVE_COVERS, "The TDX quote carries this report's data under the deliverable tag, for the agent's work in the enclave and the report as signed. The test machine's work is listed under not checked.");
 
   const { report: misbound } = await made(async () => ({ type: "tdx", quote: quoteFor(`0x${"77".repeat(32)}`), attestation: null }));
   assert.deepEqual(failed((await enclaveChecks(parseReport(misbound), { evidence, allowUnattested: false })).checks), ["enclave"], "a quote over other report data");

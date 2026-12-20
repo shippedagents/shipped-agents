@@ -26,7 +26,7 @@ import { checkEvidence } from "../src/runner/evidence-check.ts";
 import type { RunnerPart } from "../src/runner/part.ts";
 import { testSecrets } from "../src/runner/secrets.ts";
 import type { Egress, Open } from "../src/runner/wire.ts";
-import { CONDUCT, TRUST, UNPROVEN, UNPROVEN_DELIVERY } from "../src/runner/wording.ts";
+import { CONDUCT, MACHINE_UNCHECKED, TRUST, UNPROVEN, UNPROVEN_DELIVERY } from "../src/runner/wording.ts";
 import { openRuns } from "../src/runs.ts";
 import { openStore } from "../src/store.ts";
 import { transcript as openTranscript } from "../src/transcript.ts";
@@ -265,6 +265,8 @@ test("a runner job: shell, a background command and the browser on the test mach
   const expectedTask = { task: { id, product: row.product, agentId: row.agent_id, client: row.client, jobId: row.job_id, engagementId: row.engagement_id } };
   const runnerCheck = (raw: string) => offlineChecks(raw, envelopeOf(task.report!), expectedTask).checks.find((c) => c.name === "runner")!;
   assert.equal(runnerCheck(task.report!).ok, true, runnerCheck(task.report!).detail);
+  // However well the section matches the record, the machine's own work is listed as not checked.
+  assert.deepEqual(offlineChecks(task.report!, envelopeOf(task.report!), expectedTask).notChecked.filter((c) => c.name === "test_machine"), [{ name: "test_machine", detail: MACHINE_UNCHECKED }]);
   const claimed = JSON.parse(task.report!) as { deliverable: Deliverable };
   claimed.deliverable.runner!.steps = 1;
   claimed.deliverable.runner!.trust = "The browser work was attested.";
