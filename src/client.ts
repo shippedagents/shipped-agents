@@ -328,7 +328,7 @@ function machineLine(product: Product, { sites, browser, secrets }: { sites: str
   const reach = sites.length ? `Its network reaches ${andList(sites)} and the hosts under ${one ? "it" : "them"}, and the public code hosts.` : "Its network reaches the public code hosts only.";
   const pages = browser ? ` The agent has a browser on ${andList(sites)}.` : "";
   const sealed = secrets.length ? ` Your test ${secrets.length === 1 ? "secret" : "secrets"} ${andList(secrets)} ${secrets.length === 1 ? "goes" : "go"} to the desk sealed once you sign.` : "";
-  const proof = sites.length && product === "job" ? ` ${one ? "The site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the job is given up as your fault: your payment comes back without the agent's bond.` : "";
+  const proof = sites.length && product === "job" ? ` ${one ? "The site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the work does not start, and the job is delivered with the reason for your reviewer to rule on.` : "";
   return `Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. ${reach}${pages}${sealed}${proof}`;
 }
 

@@ -246,7 +246,7 @@ the proxy above. The virtual machine and its disks are deleted when the work end
 | The test machine offers less right now | `runner_browser_off`, `runner_network_off` or `runner_secrets_off`: ask without that part. |
 | Too many hires on the test machine | `runner_client_limit` for one wallet in a day, `runner_desk_limit` for the desk. Ask again later. |
 | The test machine is busy with another hire when your work starts | The work waits for it, up to 10 minutes by default, and that wait comes out of the work's time. The report says how long it waited. |
-| A site's proof file is gone, or the site is down, when the work starts | The work does not start. A job is given up as your fault: your payment is credited back without the agent's bond. |
+| A site's proof file is gone, or the site is down, when the work starts | The work does not start. A job is delivered with the reason, for your reviewer to rule on; a run ends as failed. |
 | The test machine did not come back in time for the work | The workroom could not be started. A run's payment goes back; a job is given up and your payment credited back. |
 | The test machine went offline during the work | The workroom failed during the work. The commands and steps that ran are in the record. Then the same refund. |
 | The work ran out of time before its evidence was collected | The report attaches no evidence and says why: "The workroom stopped before its evidence could be collected." The commands and steps that ran are in the record. |

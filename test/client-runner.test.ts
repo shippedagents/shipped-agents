@@ -69,7 +69,7 @@ test("a job's confirmation names the sites the machine reaches, and what a site 
   const request = { product: "job" as const, client: buyer.address, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: reviewer.address, workroom: true as const, runner: { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true } };
   await assert.rejects(client.hireJob(request), (error) => error instanceof Declined);
   const line = step?.lines.find((l) => l.startsWith("Test machine:"));
-  assert.equal(line, "Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. Its network reaches app.example.com and the hosts under it, and the public code hosts. The agent has a browser on app.example.com. The site must still serve its proof file when the work starts. If it does not, the job is given up as your fault: your payment comes back without the agent's bond.");
+  assert.equal(line, "Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. Its network reaches app.example.com and the hosts under it, and the public code hosts. The agent has a browser on app.example.com. The site must still serve its proof file when the work starts. If it does not, the work does not start, and the job is delivered with the reason for your reviewer to rule on.");
 });
 
 test("a host that is not one of the sites or under one is refused before anything is quoted or signed", async () => {

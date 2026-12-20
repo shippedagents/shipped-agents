@@ -78,7 +78,7 @@ const hostList = (names: readonly string[]) => (
 function machineText(product: Shown["product"], sites: readonly string[]) {
   const one = sites.length === 1;
   const reach = sites.length ? `Its network reaches only your ${one ? "site and the hosts under it" : "sites and the hosts under them"}, and the public code hosts.` : "Its network reaches only the public code hosts.";
-  const proof = sites.length && product === "job" ? ` ${one ? "Your site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the job is given up as your fault, and your payment comes back without the agent's bond.` : "";
+  const proof = sites.length && product === "job" ? ` ${one ? "Your site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the work does not start, and the job is delivered with the reason for your reviewer to rule on.` : "";
   return `Outside the attested enclave. ${reach} The report lists every connection it made.${proof}`;
 }
 
