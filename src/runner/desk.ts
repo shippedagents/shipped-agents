@@ -225,6 +225,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
   /** The runner's workroom for `task` once it says it opened, waiting for a runner first when none can take one. */
   async function open(task: string, signal?: AbortSignal, { kind = "build", until = now() + 7_200, runner }: OpenOptions = {}): Promise<Opened> {
     signal?.throwIfAborted();
+    const asked = now();
     const room = newRoom(task);
     rooms.set(room.instance, room);
     const giveUp = (why: string) => {
@@ -291,6 +292,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       protocol: RUNNER_PROTOCOL,
       ...(room.image ? { image: room.image } : {}),
       wallet: room.wallet,
+      waited: now() - asked,
       input: room.down.input,
       output: room.up.output,
       egress: () => room.closed?.egress ?? null,

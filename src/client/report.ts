@@ -186,11 +186,12 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       !d.workroom && "a workroom section beside it",
       r.wallet !== mine.wallet && "the test wallet",
       r.steps !== mine.steps && "the browser steps",
+      r.waited !== mine.waited && "the time waited for the test machine",
       canonical(r.egress) !== canonical(mine.egress) && "the network the test machine reported",
       canonical(r.evidence) !== canonical(mine.evidence) && "the evidence files",
       (r.evidenceNote !== mine.evidenceNote || canonical(r.dropped) !== canonical(mine.dropped) || r.withheld !== mine.withheld) && "what was left out",
     ].filter(Boolean);
-    add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, network and evidence files are the ones the record gives.");
+    add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, time waited, network and evidence files are the ones the record gives.");
   }
 
   // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,

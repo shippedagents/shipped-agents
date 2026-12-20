@@ -520,6 +520,8 @@ export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
   const now = clock;
   if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
+  /** The test machine's settings, where workrooms run on it: a runner hire's browser steps, and its wait for a machine. */
+  const runnerSet = runnerSettings(config.env);
   /** Tasks on a client's own key whose report waits for a desk key to read it. */
   const unread = new Set<string>();
   /**
@@ -1113,7 +1115,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const startedAt = saved ? saved.startedAt + (saved.heldAt === undefined ? 0 : now() - saved.heldAt) : now();
     const deadline = terms.product === "seat" ? null : terms.deadline;
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
-    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
+    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax, terms.runner ? (runnerSet?.waitSeconds ?? 0) : 0) : 0;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
     // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
     // to deliver come that much earlier.
@@ -1678,7 +1680,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(terms.runner ? { machine: terms.runner } : {}),
       };
       if (!terms.runner?.browser) return [shellTool(room)];
-      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSettings(config.env)?.steps ?? 300 })];
+      return [shellTool(room), browserTool({ ...room, steps: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "browser").length, maxSteps: runnerSet?.steps ?? 300 })];
     }
     const tools = [
       ...buildTools({

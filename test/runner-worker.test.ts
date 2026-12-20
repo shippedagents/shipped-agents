@@ -235,10 +235,13 @@ test("a runner job: shell, a background command and the browser on the test mach
   const report = JSON.parse(task.report!) as { deliverable: Deliverable; salt?: Hash };
   const files = evidence.manifest.files.map((f) => ({ name: f.name, kind: f.kind as EvidenceFile["kind"], bytes: f.bytes, sha256: f.sha256 }));
   const manifestBytes = Buffer.from(JSON.stringify(evidence.manifest));
+  const opened = lines.find((l) => l.type === "workroom");
+  assert.equal(typeof (opened?.type === "workroom" && opened.waited), "number", "the record says how long the workroom waited for the machine");
   const expected: RunnerPart = {
     trust: TRUST,
     wallet: WALLET,
     steps: 2,
+    waited: opened?.type === "workroom" ? opened.waited! : -1,
     egress: EGRESS,
     evidence: { size: evidence.tar.length, sha256: sha256(evidence.tar), files: [files[2]!, files[0]!, files[1]!, { name: "manifest.json", kind: "manifest", bytes: manifestBytes.length, sha256: sha256(manifestBytes) }] },
     evidenceNote: null,
@@ -340,4 +343,27 @@ test("a site whose proof fails as the workroom opens is the client's doing: a jo
     const report = JSON.parse(task.report!) as { deliverable: Deliverable };
     assert.deepEqual([report.deliverable.summary, report.deliverable.stuck], [UNPROVEN_DELIVERY, [UNPROVEN_DELIVERY]]);
   }
+});
+
+test("time spent waiting for the test machine is in the work log and the report's runner section", BOUNDED, async () => {
+  const w = await world({ waitSeconds: 10 });
+  const { id } = jobIn(w);
+  const m = model((n) => [[use("shell", { command: "forge test" })], [use("deliver", { summary: "Ran the tests.", body: "# Tests\n\nAll passed.", stuck: [] })]][n] ?? []);
+  let box: ReturnType<typeof machine> | null = null;
+  // The machine checks in two seconds after the workroom asks for it.
+  const late = setTimeout(() => (box = machine(w.runner, () => ({ run: () => ({ stdout: "ok\n" }) }))), 2_000);
+  try {
+    await workerIn(w, m.driver).worker.tick();
+  } finally {
+    clearTimeout(late);
+    await (box as ReturnType<typeof machine> | null)?.stop();
+    w.launcher.stop();
+  }
+  const task = w.store.tasks.get(id)!;
+  const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
+  const opened = lines.find((l) => l.type === "workroom");
+  const waited = opened?.type === "workroom" ? (opened.waited ?? -1) : -1;
+  assert.ok(waited >= 2 && waited <= 5, `waited ${waited} s`);
+  assert.equal(task.state, "delivered", task.error ?? "");
+  assert.equal((JSON.parse(task.report!) as { deliverable: Deliverable }).deliverable.runner?.waited, waited);
 });

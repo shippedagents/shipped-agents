@@ -181,6 +181,8 @@ export interface RunnerOffers {
   browser: boolean;
   network: boolean;
   secrets: boolean;
+  /** The longest a workroom waits for the test machine to open it, in seconds: SA_RUNNER_WAIT_SECONDS. */
+  waitSeconds: number;
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
@@ -496,15 +498,20 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
+  // A runner hire's workrooms may each wait for the test machine before they open: the work's comes out of its time,
+  // and the checks' out of theirs.
+  const wait = request.product !== "seat" && request.runner && ctx.runner ? ctx.runner.waitSeconds : 0;
   // A job's acceptance checks run after its work and before its deadline, so they push the time to fund it earlier.
-  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX) : 0;
+  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX, wait) : 0;
+  const workTime = config.minWorkSeconds + wait;
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
     const hours = hoursFor(request, config);
     if (request.deadline < now + hours * MIN_JOB_LEAD) throw new QuoteError("bad_deadline", `The desk works up to ${config.hire!.subagents!.atOnce} parts at once, so a hire of ${request.parts!.length} is due at least ${hours} hours from now. Nothing was quoted.`);
-    if (request.deadline - config.minWorkSeconds - checksTime < now + FUND_WINDOW) {
-      const lead = Math.ceil((config.minWorkSeconds + checksTime + FUND_WINDOW) / 60);
+    if (request.deadline - workTime - checksTime < now + FUND_WINDOW) {
+      const lead = Math.ceil((workTime + checksTime + FUND_WINDOW) / 60);
       if (checksTime) throw new QuoteError("bad_deadline", `A job with these acceptance checks is due at least ${lead} minutes from now. The checks may take up to ${Math.ceil(checksTime / 60)} minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`);
+      if (wait) throw new QuoteError("bad_deadline", `A job on the test machine is due at least ${lead} minutes from now. Its workroom may wait up to ${Math.ceil(wait / 60)} minutes for the test machine to open it, and the job has to be funded in time for the agent to work after that.`);
       throw new QuoteError("bad_deadline", `A job is due at least ${lead} minutes from now, so it can be funded in time for the agent to take it.`);
     }
     // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
@@ -573,7 +580,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
     ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V4 : DELIVERY_V2 } : {}),
     ...(request.product === "job" && part.subagents ? { refund: { rule: PART_REFUND, from: request.deadline + config.reviewWindow + REFUND_AFTER, feeFrom: REFUND_FEE_FROM } } : {}),
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - workTime - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),

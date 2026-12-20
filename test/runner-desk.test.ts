@@ -120,7 +120,9 @@ test("a runner workroom opens at protocol 2, its secrets sealed to the runner, a
     const room = await opening;
     assert.equal(instance, open.instance);
     assert.deepEqual(guest.seen.hellos, [2], "the hello goes at 2");
-    assert.deepEqual(rooms.about("task-1"), { image: IMAGE, wallet: "0x00000000000000000000000000000000000000a1" });
+    const { waited, ...about } = rooms.about("task-1");
+    assert.deepEqual(about, { image: IMAGE, wallet: "0x00000000000000000000000000000000000000a1" });
+    assert.ok(waited !== undefined && waited >= 0 && waited <= 2, "how long it waited for the runner");
     const ran = await room.exec("forge test", 30_000);
     assert.equal(ran.stdout.head.toString(), "ran forge test\n");
     assert.deepEqual(await room.spawn("anvil --port 8545"), { n: 1, pid: 4001 });

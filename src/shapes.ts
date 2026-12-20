@@ -326,6 +326,7 @@ export const configSchema = z.strictObject({
       network: z.boolean().describe("Whether a hire may name sites and hosts of its own."),
       secrets: z.boolean().describe("Whether a hire may name test secrets."),
       steps: z.number().int().describe("The most browser steps one run may take."),
+      waitSeconds: z.number().int().describe("The longest a workroom waits for the test machine to open it, in seconds. A runner job's fund-by time comes that much earlier, and a job's acceptance checks allow it again for their own workroom."),
       sitesMax: z.number().int(),
       hostsMax: z.number().int(),
       secretsMax: z.number().int(),

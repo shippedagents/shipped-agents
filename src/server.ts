@@ -355,7 +355,7 @@ export async function boot(config: Config, options: BootOptions) {
   const runner: RunnerDesk | null =
     runnerSet && files?.secrets
       ? {
-          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
+          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, waitSeconds: runnerSet.waitSeconds, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
           live: () => !options.launcher?.offline?.(),
           proof: options.runnerProof ?? ((sites, client) => proofRefusal(sites, client, { env })),
           unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route),

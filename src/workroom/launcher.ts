@@ -15,6 +15,8 @@ export interface Opened extends Stream {
   protocol?: 1 | 2;
   /** The browser's test wallet, on a runner workroom with a browser. */
   wallet?: string | null;
+  /** On the runner: how long the workroom waited for the test machine to take and open it, in seconds. */
+  waited?: number;
   /** What the runner reported of the workroom's network once it ended; null before then, or when it never said. */
   egress?: () => Egress | null;
   /**
@@ -372,9 +374,9 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     },
     size: () => live.size,
     /** Where the task's live workroom runs, as its launcher said: empty when it said nothing. */
-    about(task: string): { slot?: number; image?: string; wallet?: string } {
+    about(task: string): { slot?: number; image?: string; wallet?: string; waited?: number } {
       const opened = live.get(task)?.opened;
-      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}), ...(opened?.wallet ? { wallet: opened.wallet } : {}) };
+      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}), ...(opened?.wallet ? { wallet: opened.wallet } : {}), ...(opened?.waited !== undefined ? { waited: opened.waited } : {}) };
     },
     /**
      * The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it, and the

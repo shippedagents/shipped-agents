@@ -3,8 +3,8 @@ import { TRUST } from "./wording.ts";
 
 /**
  * What a runner hire's report says of its test machine, from the record alone, so anyone holding the report can build
- * it again: the trust sentence, the test wallet, the browser steps taken, the network the machine reported, the
- * evidence by file, and what was left out. No Node-only import, for readers in a browser.
+ * it again: the trust sentence, the test wallet, the browser steps taken, the time waited for the machine, the network
+ * the machine reported, the evidence by file, and what was left out. No Node-only import, for readers in a browser.
  */
 export interface RunnerPart {
   trust: string;
@@ -12,6 +12,8 @@ export interface RunnerPart {
   wallet: string | null;
   /** Browser actions the agent took. */
   steps: number;
+  /** Seconds the hire's workrooms, its checks' included, waited for the test machine to open them: time not worked. */
+  waited: number;
   /** The network the test machine reported for the workroom when it closed; null when it reported none. */
   egress: EgressRecord | null;
   /** The evidence archive, its size and sha256 as the desk computed them, and each file in it. Null when none is attached. */
@@ -36,6 +38,7 @@ export function runnerPartOf(lines: readonly Line[]): RunnerPart {
     trust: TRUST,
     wallet: (opened?.type === "workroom" ? opened.wallet : undefined) ?? shown?.wallet ?? null,
     steps: lines.filter((l) => l.type === "tool_call" && l.name === "browser").length,
+    waited: lines.reduce((sum, l) => sum + (l.type === "workroom" ? (l.waited ?? 0) : 0), 0),
     egress: closed?.type === "workroom_closed" ? (closed.egress ?? null) : null,
     evidence: shown && shown.sha256 !== null ? { size: shown.size, sha256: shown.sha256, files: shown.files } : null,
     evidenceNote: shown?.why ?? null,

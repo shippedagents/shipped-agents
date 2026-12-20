@@ -14,7 +14,7 @@ import { proofRefusal } from "../src/runner/proof.ts";
 import { sealedLength, testSecrets } from "../src/runner/secrets.ts";
 import { CODE_HOSTS, loadRunnerKeys, newRunnerKeys, openSchema, SECRET_BYTES_MAX, sealSecrets } from "../src/runner/wire.ts";
 import { openStore } from "../src/store.ts";
-import { SIGNATURE_HEADER } from "../src/workroom/wording.ts";
+import { checksSetup, SIGNATURE_HEADER } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { publicDns } from "./tool-world.ts";
 import { evidenceTar } from "./runner-fake.ts";
@@ -25,7 +25,7 @@ import { createHash } from "node:crypto";
 const CLIENT = "0x00000000000000000000000000000000000C1E07";
 const now = () => Math.floor(Date.now() / 1000);
 const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.test" });
-const ctx = { config, provider: zeroAddress, agentId: 7n, agentWallet: "0x00000000000000000000000000000000000A9E17" as const, now: now(), registry: zeroAddress, shell: true, runner: { browser: true, network: true, secrets: true } as RunnerOffers | null };
+const ctx = { config, provider: zeroAddress, agentId: 7n, agentWallet: "0x00000000000000000000000000000000000A9E17" as const, now: now(), registry: zeroAddress, shell: true, runner: { browser: true, network: true, secrets: true, waitSeconds: 600 } as RunnerOffers | null };
 const job = (runner: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) =>
   quoteRequest.parse({ product: "job", client: CLIENT, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "5", deadline: now() + 86_400, reviewer: "0x000000000000000000000000000000000000BEEF", workroom: true, ...(runner ? { runner } : {}), ...extra });
 const refused = (request: ReturnType<typeof job>, code: string, options: Partial<typeof ctx> = {}, why?: string) => assert.throws(() => buildQuote(request, { ...ctx, ...options }), (e: QuoteError) => e.code === code || assert.fail(`${why ?? code}: ${e.code}: ${e.message}`));
@@ -43,11 +43,11 @@ test("a runner hire is a workroom job or run that names its test machine; anythi
   refused(job({ secrets: ["A", "A"] }), "bad_runner");
   refused(job({ secrets: Array.from({ length: 11 }, (_, n) => `KEY_${n}`) }), "bad_runner");
   refused(job({ browser: true }), "bad_runner");
-  refused(job(site), "runner_browser_off", { runner: { browser: false, network: true, secrets: true } });
-  refused(job({ sites: ["example.org"], hosts: ["rpc.example.org"] }), "runner_network_off", { runner: { browser: true, network: false, secrets: true } });
-  refused(job({ secrets: ["DEPLOYER_KEY"] }), "runner_secrets_off", { runner: { browser: true, network: true, secrets: false } });
+  refused(job(site), "runner_browser_off", { runner: { browser: false, network: true, secrets: true, waitSeconds: 600 } });
+  refused(job({ sites: ["example.org"], hosts: ["rpc.example.org"] }), "runner_network_off", { runner: { browser: true, network: false, secrets: true, waitSeconds: 600 } });
+  refused(job({ secrets: ["DEPLOYER_KEY"] }), "runner_secrets_off", { runner: { browser: true, network: true, secrets: false, waitSeconds: 600 } });
   // A shell with the code hosts alone needs none of the three.
-  assert.equal(buildQuote(job({}), { ...ctx, runner: { browser: false, network: false, secrets: false } }).terms.runner, true);
+  assert.equal(buildQuote(job({}), { ...ctx, runner: { browser: false, network: false, secrets: false, waitSeconds: 600 } }).terms.runner, true);
   const message = (() => {
     try {
       buildQuote(job({ sites: ["10.0.0.1"] }), ctx);
@@ -57,6 +57,22 @@ test("a runner hire is a workroom job or run that names its test machine; anythi
     return "";
   })();
   assert.match(message, /is not a host name in lowercase/);
+});
+
+test("a runner job's fund-by time, least lead and checks budget allow the wait for the test machine", () => {
+  const deadline = now() + 86_400;
+  const checks = [{ command: "forge test", timeoutSeconds: 300 }];
+  const fundBy = (request: ReturnType<typeof job>, runner: RunnerOffers | null = ctx.runner) => buildQuote(request, { ...ctx, runner }).terms.review!.fundBy!;
+  const setup = checksSetup(0, 256 * 1024 * 1024);
+  assert.equal(fundBy(job(undefined, { deadline })), deadline - config.minWorkSeconds, "a workroom job off the runner as before");
+  assert.equal(fundBy(job(undefined, { deadline, checks })), deadline - config.minWorkSeconds - setup - 300);
+  assert.equal(fundBy(job({}, { deadline })), deadline - config.minWorkSeconds - 600, "the work's workroom may wait 600 s");
+  assert.equal(fundBy(job({}, { deadline, checks })), deadline - config.minWorkSeconds - 600 - (setup + 600 + 300), "and the checks' workroom again");
+  assert.equal(fundBy(job({}, { deadline }), { ...ctx.runner!, waitSeconds: 60 }), deadline - config.minWorkSeconds - 60);
+  // Enough lead for a workroom job, and not once its workroom may wait for the test machine.
+  const soon = now() + config.minWorkSeconds + 600 + 300;
+  assert.doesNotThrow(() => buildQuote(job(undefined, { deadline: soon }), ctx));
+  assert.throws(() => buildQuote(job({}, { deadline: soon }), ctx), (e: QuoteError) => e.code === "bad_deadline" && new RegExp(`^A job on the test machine is due at least ${Math.ceil((config.minWorkSeconds + 600 + 600) / 60)} minutes from now\\. Its workroom may wait up to 10 minutes for the test machine to open it`).test(e.message));
 });
 
 test("a host outside the hire's sites is refused by name, and so is a site or host of Shipped's or of the desk's cloud", () => {
@@ -220,7 +236,7 @@ test("the desk says what its test machine offers in /v1/config, and offers workr
   live = true;
   const on = await config();
   assert.equal(on.workroom, true);
-  assert.deepEqual(on.runner, { live: true, browser: true, network: true, secrets: true, steps: 300, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: [...CODE_HOSTS] });
+  assert.deepEqual(on.runner, { live: true, browser: true, network: true, secrets: true, steps: 300, waitSeconds: 600, sitesMax: 5, hostsMax: 20, secretsMax: 10, codeHosts: [...CODE_HOSTS] });
   live = false;
   const off = await config();
   assert.deepEqual([off.workroom, off.runner.live], [false, false]);

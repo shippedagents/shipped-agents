@@ -33,10 +33,11 @@ export type Step =
   | { type: "revision"; n: number; by: "client" | "reviewer"; wallet: string; note: string }
   /**
    * A workroom opened: its instance, and where the launcher says, its slot, the image's id as it found it and, on a
-   * runner workroom with a browser, the test wallet's address; the client's files it holds, each by name, size and
-   * sha256; and `checks` for the one that runs a job's acceptance checks.
+   * runner workroom, the seconds it waited for the test machine to open it and, with a browser, the test wallet's
+   * address; the client's files it holds, each by name, size and sha256; and `checks` for the one that runs a job's
+   * acceptance checks.
    */
-  | { type: "workroom"; instance: string; slot?: number; image?: string; wallet?: string; limits: Record<string, number>; inputs?: { name: string; size: number; sha256: string }[]; role?: "checks" }
+  | { type: "workroom"; instance: string; slot?: number; image?: string; wallet?: string; waited?: number; limits: Record<string, number>; inputs?: { name: string; size: number; sha256: string }[]; role?: "checks" }
   /**
    * The files the agent left in /work/out when it delivered, as the desk received and stored them: the archive's size,
    * its sha256 as the desk computed it, and its entries and the entries left out. Over the limit, its size alone. On a
