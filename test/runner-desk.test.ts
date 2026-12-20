@@ -11,13 +11,14 @@ import { fakeRunner, IMAGE, relay, runnerKeys, scriptedGuest } from "./runner-fa
 const BOUNDED = { timeout: 30_000 };
 const CLIENT = "0x00000000000000000000000000000000000C1E07";
 
-function desk({ waitSeconds = 5, now, ...options }: { waitSeconds?: number; now?: () => number; openedMs?: number; destroyWaitMs?: number; graceSeconds?: number } = {}) {
+function desk({ waitSeconds = 5, now, ...options }: { waitSeconds?: number; now?: () => number; openedMs?: number; destroyWaitMs?: number; graceSeconds?: number; forgetSeconds?: number } = {}) {
   const keys = runnerKeys();
-  const launcher = runnerLauncher({ settings: { ...keys.settings, waitSeconds }, ...(now ? { now } : {}), ...options });
+  const logs: string[] = [];
+  const launcher = runnerLauncher({ settings: { ...keys.settings, waitSeconds }, log: (text, level = "info") => logs.push(`${level} ${text}`), ...(now ? { now } : {}), ...options });
   const app = new Hono();
   launcher.routes.mount(app);
   const runner = fakeRunner(app, keys, now ? { now } : {});
-  return { keys, launcher, app, runner };
+  return { keys, launcher, app, runner, logs };
 }
 
 /** Takes the one workroom queued for the runner and says it opened. */
@@ -55,8 +56,9 @@ test("only a pinned runner's signed request is answered, once, within the clock'
     // A signature over another path does not carry to this one.
     const auth = authorize({ key: d.keys.own.sign, id: d.keys.own.id, method: "GET", path: "/v1/runner/work?wait=1" });
     assert.equal((await d.app.request("http://desk.test/v1/runner/work?wait=0", { headers: { [AUTH_HEADER]: auth.header } })).status, 401);
-    assert.equal(d.launcher.routes.exempt(auth.header), true);
-    assert.equal(d.launcher.routes.exempt(authorize({ key: other.sign, id: other.id, method: "GET", path: "/" }).header), false);
+    // Each refusal is counted, and none is a line in the log: anyone can send them.
+    assert.equal(d.launcher.refusals(), 6);
+    assert.deepEqual(d.logs.filter((line) => /refused/.test(line)), []);
   } finally {
     d.launcher.stop();
   }
@@ -68,7 +70,7 @@ test("a runner is live while its beats are fresh and boot the pinned image, and 
   try {
     assert.deepEqual([d.launcher.live(), d.launcher.offline(), d.launcher.free()], [false, true, 0]);
     const answer = (await d.runner.beat({ slots: 2, free: 2 })).json();
-    assert.deepEqual(answer, { now: at, stale: [], image: IMAGE });
+    assert.deepEqual(answer, { now: at, seen: null, stale: [], image: IMAGE });
     assert.deepEqual([d.launcher.live(), d.launcher.offline(), d.launcher.free()], [true, false, 2]);
     await d.runner.beat({ slots: 2, free: 2, accepting: false, why: "the disk is nearly full" });
     assert.deepEqual([d.launcher.live(), d.launcher.free()], [true, 0], "live but taking no work");

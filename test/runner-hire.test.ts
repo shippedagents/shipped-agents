@@ -12,12 +12,13 @@ import { privateFits, privateTermsSchema, termsV2Schema } from "../src/terms-sha
 import { wordsOf } from "../src/client/checks.ts";
 import { proofRefusal } from "../src/runner/proof.ts";
 import { sealedLength, testSecrets } from "../src/runner/secrets.ts";
-import { CODE_HOSTS, loadRunnerKeys, newRunnerKeys, openSchema, SECRET_BYTES_MAX, sealSecrets } from "../src/runner/wire.ts";
+import { AUTH_HEADER, authorize, beatAnswerSchema, CODE_HOSTS, loadRunnerKeys, newRunnerKeys, openSchema, SECRET_BYTES_MAX, sealSecrets } from "../src/runner/wire.ts";
 import { openStore } from "../src/store.ts";
 import { checksSetup, SIGNATURE_HEADER } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { publicDns } from "./tool-world.ts";
-import { evidenceTar } from "./runner-fake.ts";
+import { evidenceTar, IMAGE, runnerKeys } from "./runner-fake.ts";
+import { runnerLauncher } from "../src/runner/desk.ts";
 import { signRead } from "../src/access.ts";
 import { TRUST } from "../src/runner/wording.ts";
 import { createHash } from "node:crypto";
@@ -215,10 +216,16 @@ test("a hire's test secrets are held at upload to what one sealed open carries, 
 let d: DeskWorld;
 let live = true;
 const proofs: string[] = [];
+// The runner's routes on the desk, as boot mounts them, for the requests a runner makes through the API's own middleware.
+const machine = runnerKeys();
+const machineLogs: string[] = [];
+const launcher = runnerLauncher({ settings: machine.settings, log: (text, level = "info") => machineLogs.push(`${level} ${text}`) });
 before(async () => {
   d = await deskWorld({
-    env: { SA_SHELL: "1" },
+    // A proxy in 10.0.0.0/8 names its client in X-Forwarded-For, as an ingress in front of the desk would.
+    env: { SA_SHELL: "1", SA_TRUSTED_PROXIES: "10.0.0.0/8" },
     runner: {
+      routes: launcher.routes,
       live: () => live,
       proof: (sites, client) => proofRefusal(sites, client, { resolve: publicDns, transport: async (request) => (proofs.push(request.url), new Response(new URL(request.url).host === "app.example.com" ? `${client}\n` : "nobody\n")) }),
     },
@@ -226,10 +233,58 @@ before(async () => {
   const agent = await d.addAgent("pool");
   await d.mint(d.store.agents.get(agent)!.wallet as `0x${string}`, 50_000_000n);
 });
-after(() => d.stop());
+after(() => {
+  launcher.stop();
+  return d.stop();
+});
+
+/** A request signed with the pinned runner's key, or `forged` with its key id and another's signature, from `ip`. */
+async function asRunner(method: "GET" | "POST", path: string, { body, ip = "198.51.100.7", headers = {}, forged = false }: { body?: Buffer; ip?: string; headers?: Record<string, string>; forged?: boolean } = {}) {
+  const bytes = body ?? Buffer.alloc(0);
+  const key = forged ? loadRunnerKeys(newRunnerKeys().signPem, newRunnerKeys().sealPem).sign : machine.own.sign;
+  const { header } = authorize({ key, id: machine.own.id, method, path, body: bytes });
+  return d.request(path, { method, headers: { [AUTH_HEADER]: header, ...(method === "POST" ? { "content-length": String(bytes.length) } : {}), ...headers }, ...(method === "POST" ? { body: bytes } : {}) }, ip);
+}
+const beat = (extra: Parameters<typeof asRunner>[2] = {}) => asRunner("POST", "/v1/runner/beat", { body: Buffer.from(JSON.stringify({ version: "test", image: IMAGE, slots: 1, free: 1, accepting: true, why: null, rooms: [] })), ...extra });
+
+test("only a request the pinned runner signed skips the per-address limit: its key id alone, under a forged signature, does not", async () => {
+  // More signed beats from one address than its limit lets any caller send: every one is answered.
+  const statuses = new Set<number>();
+  for (let n = 0; n <= d.config.limits.ip.burst; n++) statuses.add((await beat()).status);
+  assert.deepEqual([...statuses], [200]);
+  // The same key id over a signature that does not verify is held to the limit like any caller, and logged by none.
+  const forged: number[] = [];
+  for (let n = 0; n <= d.config.limits.ip.burst && !forged.includes(429); n++) forged.push((await beat({ ip: "198.51.100.66", forged: true })).status);
+  assert.deepEqual([...new Set(forged)], [401, 429]);
+  assert.equal(forged.at(-1), 429);
+  assert.ok(launcher.refusals() >= forged.length - 1);
+  assert.deepEqual(machineLogs.filter((line) => /refused/.test(line)), []);
+  // A body too large to read before the limit is checked by its route, after it.
+  const big = await asRunner("POST", "/v1/runner/beat", { body: Buffer.alloc(100 << 10, 0x20), ip: "198.51.100.8" });
+  assert.equal(big.status, 400, "signed, read by the route, and not a beat");
+});
+
+test("a beat's answer carries the runner's address as the desk sees it, by its proxies' word, and null when it cannot tell", async () => {
+  const seen = async (extra: Parameters<typeof asRunner>[2]) => {
+    const answer = await beat(extra);
+    assert.equal(answer.status, 200);
+    return beatAnswerSchema.parse(await answer.json()).seen;
+  };
+  assert.equal(await seen({ ip: "198.51.100.7" }), "198.51.100.7");
+  assert.equal(await seen({ ip: "2001:db8::7" }), "2001:db8::7");
+  assert.equal(await seen({ ip: "10.2.3.4", headers: { "x-forwarded-for": "203.0.113.50" } }), "203.0.113.50", "named by a trusted proxy");
+  assert.equal(await seen({ ip: "198.51.100.9", headers: { "x-forwarded-for": "203.0.113.51" } }), "198.51.100.9", "a header from an address the desk does not trust is not believed");
+  assert.equal(await seen({ ip: "10.2.3.4" }), null, "the proxy's own address says nothing of the runner's");
+  assert.equal(await seen({ ip: "" }), null, "no address at all");
+});
 
 const runnerJob = (client: string, reviewer: string, runner: Record<string, unknown>) => ({ product: "job", client, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "10", deadline: now() + 7 * 86_400, reviewer, workroom: true, runner });
 const errorOf = async (res: Response) => [res.status, ((await res.json()) as { error?: string }).error ?? null] as const;
+
+test("a desk whose workrooms run on the test machine serves the routes for its test secrets", () => {
+  const served = new Set((d.app.routes as { method: string; path: string }[]).map((r) => `${r.method} ${r.path}`));
+  assert.deepEqual(["PUT /v1/quotes/:id/secrets/:name", "GET /v1/quotes/:id/secrets"].filter((r) => !served.has(r)), []);
+});
 
 test("the desk says what its test machine offers in /v1/config, and offers workrooms only while the machine is checked in", async () => {
   const config = async () => (await (await d.request("/v1/config")).json()) as { workroom: boolean; runner: Record<string, unknown> };

@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -25,7 +26,7 @@ import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import type { LauncherRoutes } from "./workroom/launcher.ts";
 import type { RunnerOffers } from "./quote.ts";
 import { mountSecrets as mountTestSecrets } from "./runner/secrets.ts";
-import { AUTH_HEADER, CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
+import { CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -303,8 +304,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
-    // A pinned runner polls often; its routes check its signature on every request instead.
-    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && runnerRoutes.exempt(c.req.header(AUTH_HEADER))) return next();
+    // A pinned runner polls often: a request its signature shows is the runner's skips the per-address limit.
+    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && (await runnerRoutes.exempt(c))) return next();
     const ip = callerOf(c);
     const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {
@@ -340,8 +341,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     app.put("/v1/quotes/:id/inputs/:name", none);
     app.get("/v1/quotes/:id/inputs", none);
   }
-  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too.
-  runnerRoutes?.mount(app);
+  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too. The runner learns the address
+  // the desk sees it at, by the rules every caller's is read by, so it can keep its workrooms off its own network.
+  runnerRoutes?.mount(app, (c) => {
+    const ip = requests.get(c)?.ip ?? "";
+    const family = isIP(ip);
+    // An address the desk cannot read, or one of its own proxies, says nothing of where the runner is.
+    if (!family || proxies?.check(ip, family === 6 ? "ipv6" : "ipv4")) return null;
+    return ip;
+  });
   app.post("/v1/ops/backup/verify", async (c) => {
     if (!ops.verifyBackup) throw new DeskError(503, "unavailable", "Restore checks are unavailable.");
     c.header("cache-control", "no-store");

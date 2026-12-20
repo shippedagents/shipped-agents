@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import type { Egress } from "../runner/wire.ts";
 import { roomFor } from "./pool.ts";
 import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
@@ -90,11 +90,13 @@ export interface Launcher {
 
 /**
  * Routes a launcher serves on the desk's API, mounted before the API's body limit, and which requests the per-address
- * rate limit leaves to the routes' own signature check.
+ * rate limit leaves to the routes' own signature check. `seen` is the address the desk sees a request come from, by its
+ * own rules for any caller, or null when it cannot tell.
  */
 export interface LauncherRoutes {
-  mount: (app: Hono) => void;
-  exempt: (header: string | undefined) => boolean;
+  mount: (app: Hono, seen?: (c: Context) => string | null) => void;
+  /** Whether a request is signed by a machine the launcher pins, checked in full before the rate limit is skipped for it. */
+  exempt: (c: Context) => Promise<boolean>;
 }
 
 const MIB = 1024 * 1024;

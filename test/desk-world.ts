@@ -25,7 +25,7 @@ import { createScreen } from "../src/screen.ts";
 import { stagedSkills } from "../src/skills/staged.ts";
 import { workroomFiles } from "../src/workroom/files.ts";
 import { testSecrets } from "../src/runner/secrets.ts";
-import { shellSettings } from "../src/workroom/launcher.ts";
+import { shellSettings, type LauncherRoutes } from "../src/workroom/launcher.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { keystore } from "../src/keystore.ts";
 import { books as openBooks } from "../src/ledger.ts";
@@ -71,7 +71,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck, bondPool = null, quick }: { runner?: { offers?: Partial<RunnerDesk["offers"]>; live?: () => boolean; proof?: RunnerDesk["proof"] }; facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
+export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner, keyCheck = formOnlyCheck, bondPool = null, quick }: { runner?: { offers?: Partial<RunnerDesk["offers"]>; live?: () => boolean; proof?: RunnerDesk["proof"]; routes?: LauncherRoutes }; facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; keyCheck?: KeyCheck; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -248,6 +248,7 @@ export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraW
   const app = createApi({
     files,
     runner: runnerDesk ? { ...runnerDesk.offers, steps: 300, live: runnerDesk.live } : null,
+    runnerRoutes: runner?.routes ?? null,
     modelKeys,
     config,
     chains,
