@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes, sign, timingSafeEqual, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
+import { CODE_HOSTS, HOSTS_MAX, SECRET_BYTES_MAX, SECRET_NAME, SITES_MAX } from "./names.ts";
 
 /**
  * The channel between the desk and the runner, the machine that runs workrooms away from the desk. The runner only ever
@@ -45,41 +46,9 @@ const instance = z.string().regex(/^[0-9a-f]{32}$/);
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const count = z.number().int().nonnegative();
 
-// Hosts a hire names.
+// Hosts a hire names, and its secrets' names: in ./names.ts, which a browser can load, and exported here as well.
 
-/** Public code hosts every runner workroom with network may reach, whatever the hire names. */
-export const CODE_HOSTS: readonly string[] = [
-  "github.com",
-  "codeload.github.com",
-  "objects.githubusercontent.com",
-  "raw.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "gitlab.com",
-  "codeberg.org",
-  "bitbucket.org",
-  "registry.npmjs.org",
-  "binaries.soliditylang.org",
-];
-export const SITES_MAX = 5;
-export const HOSTS_MAX = 20;
-export const SECRETS_MAX = 10;
-export const SECRET_BYTES_MAX = 4096;
-/** A secret's name, as the agent and the commands refer to it: an environment variable's name. */
-export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
-/** Names a secret may not take: the job's own environment, and the proxy's. */
-export const RESERVED_NAMES: ReadonlySet<string> = new Set(["PATH", "HOME", "TMPDIR", "LANG", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY", "PYTHONSAFEPATH", "PYTHONNOUSERSITE"]);
-/** Where a site says which wallets may have it tested: one wallet address per line. */
-export const PROOF_PATH = "/.well-known/shipped-agents.txt";
-
-const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
-const INTERNAL = /(^|\.)(localhost|local|internal|intranet|lan|home\.arpa|corp|test|example|invalid|onion)$/;
-
-/** Why a name may not go on a hire's list, or null when it may: a public DNS name in lowercase, never an address. */
-export function hostRefusal(name: string): string | null {
-  if (!HOST.test(name)) return `${JSON.stringify(name.slice(0, 80))} is not a host name in lowercase, such as app.example.com.`;
-  if (INTERNAL.test(name)) return `${name} is not a public internet host.`;
-  return null;
-}
+export { CODE_HOSTS, HOSTS_MAX, hostRefusal, PROOF_PATH, RESERVED_NAMES, SECRET_BYTES_MAX, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./names.ts";
 
 /** The hosts a workroom may reach: its sites, its hosts and the code hosts, each once. */
 export const reachable = (network: { sites: readonly string[]; hosts: readonly string[] }) => [...new Set([...network.sites, ...network.hosts, ...CODE_HOSTS])];

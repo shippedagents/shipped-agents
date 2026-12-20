@@ -25,6 +25,7 @@ import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } fr
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { checkEvidence } from "./runner/evidence-check.ts";
+import { SECRET_BYTES_MAX } from "./runner/names.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
@@ -89,7 +90,7 @@ export interface Hire {
 }
 
 export interface Progress {
-  step: "quoted" | "checked" | "signed" | "uploading" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
+  step: "quoted" | "checked" | "signed" | "uploading" | "secrets" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
   detail: string;
   hire?: Hire;
   task?: TaskView;
@@ -299,12 +300,55 @@ const units = (value: string, name: string) => {
   }
 };
 
+const andList = (names: readonly string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+const utf8 = new TextEncoder();
+
+/**
+ * What is wrong with the test secrets given for a hire whose terms name `named`, said by name and never by value: a
+ * name the terms do not list, a value that is empty or over the desk's limit, or no value for one of `needed`.
+ */
+function secretsProblem(named: readonly string[], given: Record<string, string>, needed: readonly string[]): string | null {
+  const extra = Object.keys(given).filter((name) => !named.includes(name)).map((name) => JSON.stringify(name.slice(0, 64)));
+  if (extra.length) return named.length ? `The hire names no test secret called ${andList(extra)}: it names ${andList(named)}.` : `The hire names no test secrets, and ${andList(extra)} ${extra.length === 1 ? "was" : "were"} given.`;
+  for (const [name, value] of Object.entries(given)) {
+    if (typeof value !== "string" || !value) return `The value given for ${name} is empty.`;
+    if (utf8.encode(value).byteLength > SECRET_BYTES_MAX) return `The value given for ${name} is over the ${SECRET_BYTES_MAX} bytes a test secret may be.`;
+  }
+  const missing = needed.filter((name) => given[name] === undefined);
+  if (missing.length) return `No value was given for ${andList(missing)}, which the hire names.`;
+  return null;
+}
+
+/** A runner hire's test machine in the words the client confirms before signing. */
+function machineLine({ sites, hosts, browser, secrets }: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] }) {
+  const own = [...sites, ...hosts];
+  const reach = own.length ? `It reaches ${andList(own)} and the public code hosts.` : "It reaches the public code hosts only.";
+  const pages = browser ? ` The agent has a browser on ${andList(sites)}.` : "";
+  const sealed = secrets.length ? ` Your test ${secrets.length === 1 ? "secret" : "secrets"} ${andList(secrets)} ${secrets.length === 1 ? "goes" : "go"} to the desk sealed once you sign.` : "";
+  return `Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. ${reach}${pages}${sealed}`;
+}
+
+/** The test secrets a request names: none for a seat, or a hire without a test machine. */
+const secretNames = (request: QuoteInput) => (request.product === "seat" ? [] : (request.runner?.secrets ?? []));
+
+/** Refuses a hire not yet signed whose test secrets are not exactly the ones its request names, before anything is signed. */
+function refuseSecrets(request: QuoteInput, given: Record<string, string>) {
+  const names = secretNames(request);
+  const problem = secretsProblem(names, given, names);
+  if (problem) throw new CheckFailed("secrets", `${problem} Nothing was signed.`);
+}
+
 export interface HireOptions {
   resume?: Hire;
   onProgress?: (p: Progress) => void;
   signal?: AbortSignal;
   /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
   files?: Record<string, Uint8Array | Blob>;
+  /**
+   * A runner hire's test secrets, a value for each name its request lists in `runner.secrets`: sent once the
+   * engagement is signed, and sealed by the desk. A value is never logged, kept with the hire or returned.
+   */
+  secrets?: Record<string, string>;
 }
 
 export interface PayOptions extends HireOptions {
@@ -540,6 +584,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (t.refund) lines.push(refundTerms(t.refund.feeFrom, formatTime(t.refund.from)));
     }
+    if (words.runner) lines.push(machineLine(words.runner));
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
@@ -635,11 +680,47 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
+   * Which of a runner quote's test secrets the desk holds, by name, asked with the signature made over the quote: a hire
+   * picked up again needs only the rest. The desk never answers a value.
+   */
+  async function heldSecrets(quoteId: string, signature: Hex, signal?: AbortSignal): Promise<{ name: string; received: boolean }[]> {
+    const answer = await api.get<{ secrets: { name: string; received: boolean }[] }>(`/v1/quotes/${id(quoteId, "quote")}/secrets`, { headers: { [SIGNATURE_HEADER]: signature }, ...(signal ? { signal } : {}) });
+    return answer.secrets;
+  }
+
+  /**
+   * Sends the runner quote's test secrets the desk does not hold yet, each with the signature made over the quote. Every
+   * value is checked first, so nothing is sent unless all of them can be, and a secret the desk holds already is not
+   * sent again. Progress and errors name a secret, never its value.
+   */
+  async function sendSecrets(view: QuoteView, given: Record<string, string>, { signature, signal, onProgress, hire }: { signature: Hex; signal?: AbortSignal; onProgress?: (p: Progress) => void; hire?: Hire }) {
+    const named = wordsOf(view).runner?.secrets ?? [];
+    const problem = secretsProblem(named, given, []);
+    if (problem) throw new CheckFailed("secrets", `${problem} Nothing was sent.`);
+    if (!named.length) return;
+    const held = new Set((await heldSecrets(view.quoteId, signature, signal)).filter((s) => s.received).map((s) => s.name));
+    const missing = named.filter((name) => !held.has(name));
+    const unvalued = missing.filter((name) => given[name] === undefined);
+    const them = unvalued.length === 1 ? "it" : "them";
+    if (unvalued.length) throw new CheckFailed("secrets", `The hire names ${andList(unvalued)}, the desk does not hold ${them} yet, and no value was given for ${them}. Nothing was sent.`);
+    for (const [n, name] of missing.entries()) {
+      onProgress?.({ step: "secrets", detail: `Sending ${name} (${n + 1} of ${missing.length}).`, hire });
+      const body = utf8.encode(given[name]!);
+      try {
+        await api.send("PUT", `/v1/quotes/${id(view.quoteId, "quote")}/secrets/${encodeURIComponent(name)}`, { bytes: body, headers: { [SIGNATURE_HEADER]: signature, "content-type": "text/plain; charset=utf-8" }, signal });
+      } finally {
+        body.fill(0);
+      }
+    }
+  }
+
+  /**
    * Hires an agent for a job: checks the brief, quotes, checks the quote, signs the engagement, accepts, waits for the
    * agent to open the Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass
    * the Hire from a progress event as `resume` to continue after a crash; nothing is signed or funded twice.
    */
-  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {}, secrets = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(request, secrets);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -652,6 +733,7 @@ export function createClient(options: ClientOptions = {}) {
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);
+      await sendSecrets(view, secrets, { signature, signal, onProgress, hire });
       if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
       const accepted = await api.post<AcceptedView>(`/v1/quotes/${view.quoteId}/accept`, { signature }, { signal });
       hire.taskId = accepted.task.id;
@@ -847,7 +929,8 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {}, secrets = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(request, secrets);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -863,6 +946,7 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed(hireStep(view, f, till));
     }
     const signature = await sign(hire, s, typedData, onProgress);
+    await sendSecrets(view, secrets, { signature, signal, onProgress, hire });
     if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
     await beforePay?.(hire);
     const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
@@ -2127,6 +2211,7 @@ export function createClient(options: ClientOptions = {}) {
     stageSkill,
     uploadInputs,
     heldInputs,
+    heldSecrets,
     quote,
     hireJob,
     commissionRun,
