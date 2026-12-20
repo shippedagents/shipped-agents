@@ -3,7 +3,8 @@ import { z } from "zod";
 
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
 export const DEFAULT_VFKIT = "/opt/homebrew/bin/vfkit";
-export const SLOTS_MAX = 2;
+/** One VM at a time, by the owner's decision: the Mac is also someone's computer. */
+export const SLOTS_MAX = 1;
 const MIB = 1 << 20;
 
 export const configSchema = z.strictObject({
@@ -20,18 +21,30 @@ export const configSchema = z.strictObject({
   memoryMiB: z.number().int().min(1_024).max(1 << 20).default(3_072),
   workDiskMiB: z.number().int().min(1_024).max(1 << 18).default(6_144),
   rootDiskMiB: z.number().int().min(1_024).max(1 << 18).default(4_096),
-  /** Below this much free disk the runner takes no work. */
+  /** Below this much free disk the runner takes no work. At least what its VMs' disks can grow to, and `hardFloorGiB`. */
   diskFloorGiB: z.number().int().min(10).max(10_000).default(20),
+  /** Below this much free disk the runner destroys its live VMs. */
+  hardFloorGiB: z.number().int().min(6).max(10_000).default(6),
   /**
-   * The kernel's memory pressure level at which the runner takes no work: 2, warning, where the Mac's own pressure guard
-   * starts stopping dev servers, or 4, critical, for a run someone watches.
+   * The kernel's memory pressure level at which the runner takes no work: 4, critical, by the owner's decision, or 2,
+   * warning, where the Mac's own pressure guard starts stopping dev servers, for a stricter machine.
    */
-  pressureLevel: z.union([z.literal(2), z.literal(4)]).default(2),
+  pressureLevel: z.union([z.literal(2), z.literal(4)]).default(4),
   vfkit: z.string().regex(/^\/\S+$/, "vfkit is an absolute path.").default(DEFAULT_VFKIT),
 });
 export type Config = z.infer<typeof configSchema>;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** Whether the desk is a plain http desk on this machine: the tests' and the rehearsal's scripted desk. */
+export function loopbackDesk(desk: string): boolean {
+  try {
+    const url = new URL(desk);
+    return url.protocol === "http:" && LOOPBACK.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Why the desk URL may not be used, or null: an https origin, with no path, query or credentials. `testDesk` lets a
@@ -46,7 +59,7 @@ export function deskRefusal(desk: string, testDesk = false): string | null {
   }
   if (url.username || url.password || url.search || url.hash || url.pathname !== "/") return "The desk is an origin alone, such as https://desk.shippedagents.com, with no path, query or credentials.";
   if (url.protocol === "https:") return null;
-  if (testDesk && url.protocol === "http:" && LOOPBACK.has(url.hostname)) return null;
+  if (testDesk && loopbackDesk(desk)) return null;
   return "The desk is reached over https only.";
 }
 
@@ -55,6 +68,17 @@ export function machineRefusal(config: Config, { cores, memory }: { cores: numbe
   if (config.cpus > Math.floor(cores / 2)) return `cpus is ${config.cpus}; this Mac has ${cores} cores, and a VM may take at most ${Math.floor(cores / 2)}.`;
   const most = Math.floor(memory / 4 / MIB);
   if (config.memoryMiB > most) return `memoryMiB is ${config.memoryMiB}; a VM may take at most a quarter of this Mac's memory, ${most} MiB.`;
+  return null;
+}
+
+/**
+ * Why the disk floors do not hold, or null: taking work needs room for every slot's two disks to fill up, and the hard
+ * floor still free after that, or a VM that fills its disks would be destroyed for it.
+ */
+export function diskRefusal(config: Config): string | null {
+  const disks = Math.ceil((config.slots * (config.workDiskMiB + config.rootDiskMiB)) / 1024);
+  const least = disks + config.hardFloorGiB;
+  if (config.diskFloorGiB < least) return `diskFloorGiB is ${config.diskFloorGiB}; it has to be at least ${least}: ${disks} GiB for ${config.slots === 1 ? "the VM's disks" : `${config.slots} VMs' disks`} and the ${config.hardFloorGiB} GiB hard floor.`;
   return null;
 }
 
@@ -71,7 +95,7 @@ export function loadConfig(path: string, machine: { cores: number; memory: numbe
     const issue = parsed.error.issues[0]!;
     throw new Error(`${path}: ${issue.path.join(".") || "the file"}: ${issue.message}`);
   }
-  const why = deskRefusal(parsed.data.desk, testDesk) ?? machineRefusal(parsed.data, machine);
+  const why = deskRefusal(parsed.data.desk, testDesk) ?? machineRefusal(parsed.data, machine) ?? diskRefusal(parsed.data);
   if (why) throw new Error(`${path}: ${why}`);
   return parsed.data;
 }

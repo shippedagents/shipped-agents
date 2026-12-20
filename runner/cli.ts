@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { hostRefusal } from "../src/runner/wire.ts";
 import { pause, wallClock } from "./clock.ts";
-import { loadConfig, saveConfig } from "./config.ts";
+import { loadConfig, loopbackDesk, saveConfig } from "./config.ts";
 import { deskClient } from "./desk.ts";
 import { systemPolicy } from "./egress.ts";
 import { BUNDLE_NAME, homeOf, LABEL, type Home } from "./home.ts";
@@ -13,6 +13,7 @@ import { addImage, imageCheck, verifyImage } from "./images.ts";
 import { loadKeys, makeKeys, KEY_FILES } from "./keys.ts";
 import { vfkitLauncher } from "./launcher.ts";
 import { logger, type Log } from "./log.ts";
+import { ownAddresses } from "./own.ts";
 import { caffeinate, gib, processStart, thisMac, vfkitVersion } from "./machine.ts";
 import { describe, installPlan, plistPath, plistText, runPlan, uninstallPlan } from "./plist.ts";
 import { runnerService, SWAP_MAX } from "./service.ts";
@@ -64,11 +65,19 @@ export function parseMaps(values: string[]): Map<string, { address: string; port
   return map;
 }
 
+/** Why `--map` may not be used, or null: only against a scripted desk on this machine, in a rehearsal. */
+export function mapRefusal(desk: string, env: NodeJS.ProcessEnv): string | null {
+  if (env.SHIPPED_RUNNER_TEST_DESK === "1" && loopbackDesk(desk)) return null;
+  return "--map is for a rehearsal against a scripted desk on this machine: it needs SHIPPED_RUNNER_TEST_DESK=1 and a desk at http://127.0.0.1. A runner with any other desk refuses it.";
+}
+
 async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io): Promise<number> {
   const config = loadConfig(home.config, thisMac, { testDesk: env.SHIPPED_RUNNER_TEST_DESK === "1" });
+  const refused = maps.length ? mapRefusal(config.desk, env) : null;
+  if (refused) throw new Error(refused);
+  const map = parseMaps(maps);
   const log = logger(home.logs, { echo: Boolean(process.stderr.isTTY) });
   const keys = loadKeys(home.keys);
-  const map = parseMaps(maps);
   for (const [host, to] of map) {
     log("warn", "rehearsal_map", { host, address: to.address, port: to.port });
     io.err(`REHEARSAL ONLY: ${host} is sent to ${to.address}:${to.port}. A runner that takes real work never runs with --map.`);
@@ -88,7 +97,7 @@ async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io)
     seal: keys.seal,
     desk: deskClient({ url: config.desk, key: keys.sign, id: keys.id, secret: keys.secret }),
     launcher: vfkitLauncher({ vfkit: config.vfkit, image: imageDir, cpus: config.cpus, memoryMiB: config.memoryMiB, workDiskMiB: config.workDiskMiB, rootDiskMiB: config.rootDiskMiB, processStart }),
-    policy: systemPolicy(map),
+    policy: systemPolicy(ownAddresses(), map),
     machine: thisMac,
     awake: caffeinate(),
     clock: wallClock,

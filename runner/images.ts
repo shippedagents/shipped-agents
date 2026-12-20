@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createZstdDecompress } from "node:zlib";
 
@@ -13,6 +14,23 @@ import { createZstdDecompress } from "node:zlib";
 
 export const IMAGE_FILES = ["rootfs.img", "vmlinux", "initrd.img", "image.json"] as const;
 export const SUMS = "SHA256SUMS";
+const MIB = 2 ** 20;
+/** The most each file may be, packed or not: a small packed file must not unpack until the disk is full. */
+export const IMAGE_CAPS: Record<(typeof IMAGE_FILES)[number], number> = { "rootfs.img": 8 * 1024 * MIB, vmlinux: 256 * MIB, "initrd.img": 512 * MIB, "image.json": MIB };
+
+const sizeOf = (bytes: number) => (bytes >= 1024 * MIB ? `${bytes / 1024 / MIB} GiB` : bytes >= MIB ? `${bytes / MIB} MiB` : `${bytes / 1024} KiB`);
+
+/** Passes bytes through until more than `max` came, then fails the pipeline. */
+function capped(name: string, max: number): Transform {
+  let size = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      size += chunk.length;
+      if (size > max) return done(new Error(`${name}.zst unpacks to more than ${sizeOf(max)}, the most an image's ${name} may be.`));
+      done(null, chunk);
+    },
+  });
+}
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export const imageIdOf = (sums: Uint8Array) => sha256(sums);
@@ -79,9 +97,10 @@ export function removeImage(dir: string) {
  * Installs the image in `src` under `images/<id>/`, read-only, and answers its id. Every file is hashed after it is
  * copied, so what is installed is what SHA256SUMS names, whatever happens to `src` meanwhile. Any file may come packed
  * as `<name>.zst`, as CI's artifact ships the large ones, and is unpacked on the way. Adding an image already installed
- * checks it again and changes nothing.
+ * checks it again and changes nothing. Each file is held to its size in `caps`, packed or not, and unpacking stops,
+ * leaving nothing behind, the moment one runs past it.
  */
-export async function addImage(src: string, images: string): Promise<{ id: string; added: boolean }> {
+export async function addImage(src: string, images: string, { caps = IMAGE_CAPS }: { caps?: typeof IMAGE_CAPS } = {}): Promise<{ id: string; added: boolean }> {
   const bytes = readFileSync(join(src, SUMS));
   const id = imageIdOf(bytes);
   const sums = parseSums(bytes.toString("utf8"));
@@ -99,10 +118,11 @@ export async function addImage(src: string, images: string): Promise<{ id: strin
       const packed = join(src, `${name}.zst`);
       if (!existsSync(join(src, name)) && existsSync(packed)) {
         if (sums.has(`${name}.zst`) && (await hashFile(packed)) !== sums.get(`${name}.zst`)) throw new Error(`${name}.zst does not match SHA256SUMS.`);
-        await pipeline(createReadStream(packed), createZstdDecompress(), createWriteStream(join(temp, name), { mode: 0o600 }));
+        await pipeline(createReadStream(packed), createZstdDecompress(), capped(name, caps[name]), createWriteStream(join(temp, name), { mode: 0o600 }));
         continue;
       }
       if (!existsSync(join(src, name))) throw new Error(`${src} has no ${name}.`);
+      if (statSync(join(src, name)).size > caps[name]) throw new Error(`${name} is larger than ${sizeOf(caps[name])}, the most an image's ${name} may be.`);
       copyFileSync(join(src, name), join(temp, name), constants.COPYFILE_FICLONE);
     }
     writeFileSync(join(temp, SUMS), bytes);
