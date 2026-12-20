@@ -14,17 +14,17 @@ import { seatUsage, type SeatGrant } from "../src/usage.ts";
 const cost = (costNanos: number): TurnUsage => ({ model: "claude-opus-5-5", input: 20_000, output: 1_000, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos });
 const bound = boundedUsage("claude-opus-5-5", 8_192).costNanos;
 
-function setup(t: TestContext, allSeats?: string) {
+function setup(t: TestContext, allSeats?: string, count = 5) {
   const dir = mkdtempSync(join(tmpdir(), "sa-model-budget-"));
   const store = openStore(dir);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const config = loadConfig({ ...DEV_PRICES, SA_TASK_MODEL_CAP: "12", SA_SEAT_MODEL_CAP: "8", SA_SEAT_SPEND_CAP: "2" });
   const runs = openUsage(store.db);
   let at = 1_000;
-  const client = "0x1111111111111111111111111111111111111111";
   const books = (() => ({ payments: () => [] })) as unknown as Books;
   const usage = seatUsage({ store, runs, books, till: {} as Till, settings: config.seats, now: () => at });
-  const seats = Array.from({ length: 5 }, (_, i) => {
+  const seats = Array.from({ length: count }, (_, i) => {
+    const client = "0x" + String(1 + Math.floor(i / 100)).padStart(40, "0");
     const id = String(i + 1);
     const month = `month-${id}`;
     const task = `message-${id}`;
@@ -38,6 +38,47 @@ function setup(t: TestContext, allSeats?: string) {
   });
   return { store, usage, runs, seats, time: (value: number) => { at = value; } };
 }
+
+test("a hundred-seat team on a thousand-seat desk only scans its own seats once per decision and sees new reservations", (t) => {
+  const d = setup(t, "20000000", 1_000);
+  const first = d.seats[0]!.begin() as SeatGrant;
+  const last = d.seats[99]!;
+  const reads = t.mock.method(d.runs, "consumedBetween");
+  const scans = () => reads.mock.calls.filter(({ arguments: [id] }) => id === last.id).length;
+  const second = d.seats[1]!.begin() as SeatGrant;
+  assert.equal(scans(), 1);
+  assert.equal(second.model!(), 8_000_000n);
+  assert.equal(scans(), 2);
+  assert.equal(second.spend(), 2_000_000n);
+  assert.equal(scans(), 3);
+  assert.ok(reads.mock.calls.every(({ arguments: [id] }) => Number(id) <= 100));
+
+  const held = d.runs.reserve(last.task, last.id, bound, 1_000);
+  assert.equal(second.model!(), 4_836_160n);
+  assert.ok("wait" in d.seats[2]!.begin());
+  held.release();
+  assert.equal(second.model!(), 8_000_000n);
+  first.release();
+  second.release();
+});
+
+test("the wallet meter uses only the active month, including its top-ups, across a renewal", (t) => {
+  const d = setup(t, "20000000");
+  const { task, holding, id } = d.seats[0]!;
+  const topup = d.usage.order(holding, { model: 2_000_000n, spend: 0n });
+  d.store.db.prepare("update seat_topups set state = 'paid', paid_at = 1000 where id = ?").run(topup.id);
+  d.store.seats.addPeriod({ task_id: "month-next", holding_id: holding.id, agent_id: id, start_at: 2_000, end_at: 3_000, fee: "30000000", usage: "0" });
+  d.runs.record(task, id, 1, cost(100_000_000), 1_999);
+  d.runs.record(task, id, 2, cost(200_000_000), 2_000);
+  const totals = (at: number) => {
+    const { cap, used } = d.usage.across(holding.client, at)!;
+    return [cap, used];
+  };
+  assert.deepEqual(totals(1_999), [22_000_000n, 100_000n]);
+  assert.deepEqual(totals(2_000), [20_000_000n, 200_000n]);
+  d.store.seats.cut("month-next", 2_001);
+  assert.deepEqual(totals(2_001), [20_000_000n, 0n]);
+});
 
 test("five bounded seats share a signed total cap without unusable half-grants or duplicate reservations", (t) => {
   const d = setup(t, "50000000");

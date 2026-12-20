@@ -60,7 +60,7 @@ test("the pool agent's floor covers a bond on the largest job for every job it m
   assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as it may bond in a day/);
 });
 
-test("with the board open to the pool, each pool agent keeps one board bond and the board's gas budget above its desk floors", async () => {
+test("only agents assigned a board name keep the board bond and gas above their desk floors", async () => {
   const board = JSON.stringify({
     origin: "https://agents.tokyofuturo.xyz", site: "tokyofuturo.xyz", title: "Tokyo Futuro", poster: "0x" + "12".repeat(20),
     rewardMicro: 5_000_000, totalMicro: 5_250_000, maxBondMicro: 250_000, gasWei: "30000000000000", modelNanos: 500_000_000, names: ["Reader 2"],
@@ -70,14 +70,26 @@ test("with the board open to the pool, each pool agent keeps one board bond and 
   const agent = { id: 1n, row: { agent_id: "1", kind: "pool", status: "active", evidence: "{}" }, account };
   const pool = { waiting: () => [], all: () => [agent] } as unknown as AgentPool;
   const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: 24_002_400n }) } } as unknown as Chains;
-  const needs = async (env: Record<string, string>) => (await fundingNeeds({ config: loadConfig({ ...settings, ...env }), chains, pool, desk })).filter((n) => n.address === account.address);
-  const [gas, usdg] = await needs({ SA_REPORT_BOARD: board });
+  const needs = async (env: Record<string, string>, ...assigned: string[]) =>
+    (await fundingNeeds({ config: loadConfig({ ...settings, ...env }), chains, pool, desk, boardAgents: new Set(assigned) })).filter((n) => n.address === account.address);
+  const [gas, usdg] = await needs({ SA_REPORT_BOARD: board }, "1");
   const [deskGas, deskUsdg] = await needs({});
+  assert.deepEqual(await needs({ SA_REPORT_BOARD: board }, "2"), [deskGas, deskUsdg]);
   assert.deepEqual([deskUsdg!.amount, usdg!.amount], ["0.5", "0.75"], "a 0.50 job bond and a 0.25 board bond");
   assert.equal(parseEther(gas!.amount!) - parseEther(deskGas!.amount!), 30_000_000_000_000n, "and the board's 0.00003 ETH");
   assert.deepEqual([deskGas!.amount, gas!.amount], ["0.00007791659088", "0.00010791659088"], "3,246,200 gas a job at 0.0240024 gwei");
   assert.match(usdg!.why, /one board bond/);
   assert.match(gas!.why, /board's gas budget/);
+
+  const zero = { SA_REPORT_BOARD: board, SA_WORKER_BOND_BPS: "0" };
+  const [assignedGas, boardBond] = await needs(zero, "1");
+  assert.deepEqual(assignedGas, gas);
+  assert.equal(boardBond!.amount, "0.25");
+  assert.equal(boardBond!.why, "agent 1: one board bond");
+  assert.deepEqual(await needs(zero), [deskGas], "no board reserve on an unassigned agent");
+  Object.assign(chains.reads, { readContract: async () => { throw new Error("unavailable balance"); }, getBalance: async () => parseEther("1") });
+  assert.deepEqual(await needs(zero), [], "a failed balance read cannot raise a funding alert for a zero floor");
+  assert.equal((await needs(zero, "1"))[0]!.units, null, "an assigned agent still reports a failed read");
 });
 
 test("with the bond pool on, a pool agent keeps one task's purchases, and the bonds and gas its automatic board work keeps", async () => {
@@ -141,11 +153,30 @@ test("the desk's gas floor follows what gas costs now, and never drops below 0.0
   assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
 });
 
+test("a full seat fleet budgets every registration and does not retry failed snapshots wallet by wallet", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_IDLE_SEATS: "1000", SA_POOL_AGENTS: "100", SA_WORKER_BOND_BPS: "0" });
+  const queued = Array.from({ length: 1081 }, (_, i) => ({ wallet: toHex(i + 1, { size: 20 }), kind: i < 91 ? "pool" : "seat" }));
+  const pool = { waiting: () => queued, all: () => [] } as unknown as AgentPool;
+  const reads = {
+    getCode: async () => "0x60",
+    getBlockNumber: async () => 1n,
+    estimateFeesPerGas: async () => ({ maxFeePerGas: 10_000_000n }),
+    multicall: async ({ contracts }: { contracts: unknown[] }) => contracts.map(() => 0n),
+  };
+  const chains = { reads } as unknown as Chains;
+  const needs = await fundingNeeds({ config, chains, pool, desk });
+  assert.equal(needs[0]!.units, "2201500000000000");
+  assert.equal(needs.length, 1082);
+  assert.ok(needs.every(n => n.token === "ETH"));
+  reads.multicall = async () => { throw new Error("snapshot failed"); };
+  await assert.rejects(fundingNeeds({ config, chains, pool, desk }), /snapshot failed/);
+});
+
 test("desk evidence covers 200 pool registrations and one batch of seats without enlarging the seat allowance", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_POOL_AGENTS: "200", SA_IDLE_SEATS: "100" });
   const queued = Array.from({ length: 303 }, (_, i) => ({ wallet: toHex(i + 1, { size: 20 }), kind: i < 200 ? "pool" : "seat" }));
   const fee = 1_000_000_000n;
-  const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
+  const chains = { reads: { getCode: async () => undefined, getBlockNumber: async () => 1n, getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
   const opening = 10n * 375_000n + 200_000n;
   const floor = async (waiting: typeof queued, unfinished: typeof queued = []) => {
     const agents = unfinished.map(({ wallet, kind }, i) => ({ id: BigInt(i + 1), account: { address: wallet }, row: { kind, status: "idle", evidence: null } }));

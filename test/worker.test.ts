@@ -882,6 +882,28 @@ test("a pass waits for at most four of one agent's closings however many are due
   assert.equal(w.store.tasks.inState("awaiting_funds").length, 0);
 });
 
+test("a job without a bond uses the payment block to enforce its funding deadline", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  stampOf = (n) => (n <= 0x0cn ? now - 300 : now);
+  try {
+    for (const [block, expected] of [[0x08n, "working"], [0x0dn, "refunded"]] as const) {
+      const w = await world();
+      const conceded: string[] = [];
+      agentIn(w, "1", { get: async () => ({ state: "in_progress", escrow: "10000000", deadline: now + 86_400 }), concede: async (id: string) => void conceded.push(id) });
+      fundings.set("72", [{ block, amount: 10_000_000n }]);
+      deeds.set("72", { status: 1, ruling: 0, remainderBps: 0, balance: 10_000_000n });
+      const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "72", deadline: now + 86_400, bond: 0n, fundBy: now - 120 });
+      await workerIn(w, { run: async () => assert.fail("no worker started") }, { workers: 0 }).worker.tick();
+      assert.equal(w.store.tasks.get(id)!.state, expected);
+      assert.deepEqual(conceded, expected === "refunded" ? ["72"] : []);
+    }
+  } finally {
+    stampOf = () => Math.floor(Date.now() / 1000);
+    fundings.delete("72");
+    deeds.delete("72");
+  }
+});
+
 test("a funded job waiting for a busy agent is given up once SA_FUND_BY_GRACE_SECONDS has passed after its fund-by time, not before", async () => {
   const now = Math.floor(Date.now() / 1000);
   stampOf = (n) => (n <= 0x0cn ? now - 300 : now);
