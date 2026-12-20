@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statfsSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -7,7 +7,7 @@ import { bytesToHex, hexToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
 import { archive } from "../src/backup.ts";
-import { backupCheck, verifyBackupReceipt } from "../src/backup-check.ts";
+import { backupCheck, backupScratch, readBackup, verifyBackupReceipt } from "../src/backup-check.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { sha256Hex } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
@@ -104,6 +104,63 @@ test("rejects mismatches, bad foreign keys and missing wallet keys without chang
   assert.deepEqual(readdirSync(scratch), []);
 });
 
+const MiB = 1024 * 1024;
+
+test("scratch space follows the archive size and counts sealed bytes already on tmpfs once", () => {
+  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, bavail: 64 * MiB / 4096 };
+  assert.equal(backupScratch(17 * MiB, 0, fs), "/tmp");
+  assert.throws(() => backupScratch(20 * MiB, 0, fs), { code: "unavailable" });
+  assert.throws(() => backupScratch(1, 0, { ...fs, type: 0 }), { code: "unavailable" });
+  const free = { ...fs, bavail: (2 * 128 + 8) * MiB / 4096 };
+  assert.equal(backupScratch(128 * MiB, 128 * MiB, free), "/tmp");
+  assert.throws(() => backupScratch(128 * MiB, 128 * MiB, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
+});
+
+test("a chunked backup larger than 16 MiB passes local framing and the full attested restore", async (t) => {
+  const { snapshot, request, check, dataDir, scratch } = await fixture(t);
+  writeFileSync(join(dataDir, "history"), Buffer.alloc(17 * MiB, 11));
+  const bytes = await snapshot();
+  assert.ok(bytes.length > 17 * MiB);
+  const local = join(scratch, "copy");
+  writeFileSync(local, bytes);
+  const digest = sha256Hex(await readBackup(local)).slice(2);
+  assert.equal(digest, sha256Hex(bytes).slice(2));
+  truncateSync(local, 128 * MiB + 1);
+  await assert.rejects(readBackup(local), { code: "too_large" });
+  rmSync(local);
+  const { headers } = await request(bytes, digest);
+  let at = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      if (at >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(at, at + 65535));
+      at += 65535;
+    },
+  });
+  const proof = await check(new Request(desk + path, { method: "POST", headers, body, duplex: "half" } as RequestInit));
+  await verifyBackupReceipt(proof, digest, headers.get("x-wallet-nonce")!, pins, accepted);
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("a false length, bad digest or oversized stream cannot reach the sealer", async (t) => {
+  const { snapshot, request, check, scratch, enclave } = await fixture(t);
+  const bytes = await snapshot();
+  const open = t.mock.method(enclave.sealer, "open");
+  const short = await request(bytes);
+  short.headers.set("content-length", "1");
+  await assert.rejects(check(short), { code: "bad_backup" });
+  await assert.rejects(check(await request(bytes, "a".repeat(64))), { code: "bad_backup" });
+  const { headers } = await request(bytes);
+  const chunk = new Uint8Array(MiB);
+  let chunks = 129;
+  const body = new ReadableStream({ pull: (controller) => chunks-- > 0 ? controller.enqueue(chunk) : controller.close() });
+  await assert.rejects(check(new Request(desk + path, { method: "POST", headers, body, duplex: "half" } as RequestInit)), { code: "too_large" });
+  assert.equal(open.mock.callCount(), 0);
+  assert.deepEqual(readdirSync(scratch), []);
+  await check(await request(bytes));
+  assert.ok(open.mock.callCount() > 0);
+});
+
 test("a stale pending registration or interrupted rotation cannot pass on wallet addresses alone", async (t) => {
   const { snapshot, request, check, store } = await fixture(t);
   const before = await snapshot();
@@ -183,7 +240,7 @@ test("refuses unsigned, oversized, encoded, concurrent and unattested checks", a
   encoded.headers.set("content-encoding", "gzip");
   await assert.rejects(check(encoded), { code: "bad_request" });
   const oversized = await request(bytes);
-  oversized.headers.set("content-length", String(16 * 1024 * 1024 + 1));
+  oversized.headers.set("content-length", String(128 * 1024 * 1024 + 1));
   await assert.rejects(check(oversized), { code: "too_large" });
   const first = await request(bytes);
   const second = await request(bytes);
