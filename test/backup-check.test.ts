@@ -60,6 +60,18 @@ test("a backup never holds a client's model key", async (t) => {
   assert.deepEqual(files.filter((name) => name.startsWith("model-keys")), []);
 });
 
+test("a restore check opens all keys for a thousand seats and a hundred workers", async (t) => {
+  const { check, request, snapshot, store, dataDir, enclave } = await fixture(t);
+  const keys = keystore(dataDir, enclave.sealer);
+  for (let i = 0; i < 1098; i++) {
+    const name = `pending-${i}`;
+    store.pending.add(name, keys.create(name).address, i < 999 ? "seat" : "pool");
+  }
+  const proof = await check(await request(await snapshot()));
+  assert.equal(proof.statement.wallets, 1102);
+  assert.ok(proof.statement.files >= 1102);
+});
+
 test("a restore check authenticates the copy, compares its wallets and binds the quote to the request and release", async (t) => {
   const { check, request, snapshot, scratch, store, accounts } = await fixture(t);
   const bytes = await snapshot();
@@ -107,11 +119,12 @@ test("rejects mismatches, bad foreign keys and missing wallet keys without chang
 const MiB = 1024 * 1024;
 
 test("scratch space follows the archive size and counts sealed bytes already on tmpfs once", () => {
-  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, bavail: 64 * MiB / 4096 };
+  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, ffree: 20_000, bavail: 128 * MiB / 4096 };
   assert.equal(backupScratch(17 * MiB, 0, fs), "/tmp");
   assert.throws(() => backupScratch(20 * MiB, 0, fs), { code: "unavailable" });
   assert.throws(() => backupScratch(1, 0, { ...fs, type: 0 }), { code: "unavailable" });
-  const free = { ...fs, bavail: (2 * 128 + 8) * MiB / 4096 };
+  assert.throws(() => backupScratch(1, 0, { ...fs, ffree: 100 }), { code: "unavailable" });
+  const free = { ...fs, bavail: (2 * 128 + 64 + 8) * MiB / 4096 };
   assert.equal(backupScratch(128 * MiB, 128 * MiB, free), "/tmp");
   assert.throws(() => backupScratch(128 * MiB, 128 * MiB, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
 });

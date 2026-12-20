@@ -187,6 +187,15 @@ test("saved hires: a quote is kept for resume, found again by its task, and drop
 const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, notice: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });
 const terms = { product: "job", deadline: NOW + 3_600, review: { reviewer: other, reviewerFee: "0", window: 86_400, workerBond: "1000000" }, price: { amount: "10000000", asset: "", symbol: "USDG", decimals: 6 }, visibility: "parties", client, seatDays: null } as never;
 
+test("refunded hires describe only the bond in the signed terms", () => {
+  const signed = (workerBond: string) => ({ ...(terms as object), review: { reviewer: other, reviewerFee: "0", window: 86_400, workerBond } }) as never;
+  for (const outcome of ["rejected", "invalid", "silence"] as const) {
+    const refunded = task({ state: "refunded", outcome, delivery: "step-one" });
+    assert.doesNotMatch(phaseOf(refunded, { terms: signed("0"), viewer: "client" }).line, /bond/);
+    assert.match(phaseOf(refunded, { terms: signed("1000000"), viewer: "client" }).line, /bond/);
+  }
+});
+
 test("task phases: who acts next, the strip, and what a stop says about the money", () => {
   assert.equal(viewerOf(task({}), terms, client), "client");
   assert.equal(viewerOf(task({}), terms, other.toLowerCase()), "reviewer");

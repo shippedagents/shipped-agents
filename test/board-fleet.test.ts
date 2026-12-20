@@ -193,6 +193,7 @@ test("new agents sign in once each, under the next free name, while the desk tak
   assert.equal(state.paused, null, "the desk is open");
   await board.run({ action: "enroll", agentId: "7" });
   assert.equal(board.holds?.("8"), false);
+  assert.deepEqual(board.assigned?.(), new Set(["7"]));
   const first = await board.run({ action: "enroll", agentId: "8" }) as { enrolled: number; name: string };
   assert.deepEqual([first.name, first.enrolled], ["Reader 2", state.now]);
   state.now += 60;
@@ -202,6 +203,7 @@ test("new agents sign in once each, under the next free name, while the desk tak
   assert.equal(second.name, "Reader 3");
   assert.deepEqual(state.calls, ["8:login:Reader 2", "9:login:Reader 3"]);
   assert.ok(board.holds?.("8") && board.holds?.("9"));
+  assert.deepEqual(board.assigned?.(), new Set(["7", "8", "9"]));
   const status = await open().run({ action: "status" }) as { free: string[]; agents: { agentId: string; name: string | null; enrolled: number | null }[] };
   assert.deepEqual(status.free, []);
   assert.deepEqual(status.agents.filter((a) => a.name).map((a) => [a.agentId, a.name, a.enrolled]), [["7", "Reader", SIGNED_IN], ["8", "Reader 2", first.enrolled], ["9", "Reader 3", second.enrolled]],
@@ -330,6 +332,7 @@ test("a sign-in cut short keeps its name, and a later release with other terms a
   await assert.rejects(board.run({ action: "enroll", agentId: "8" }), /Board operation stopped/);
   state.failLogin = false;
   const restarted = open();
+  assert.deepEqual(restarted.assigned?.(), new Set(["7", "8"]));
   await restarted.run({ action: "enroll", agentId: "9" });
   const retried = await restarted.run({ action: "enroll", agentId: "8" }) as { enrolled: number };
   assert.ok(retried.enrolled);

@@ -2258,11 +2258,12 @@ the measured events, compares the release pins and checks Intel's collateral bef
 success. A failed check leaves the original desk running.
 
 The desk accepts one check at a time. Send the original sealed bytes within 90 seconds.
-The archive and restored files each have a 128 MiB limit, with up to 1,024 files and
+The archive and restored files each have a 128 MiB limit, with up to 8,192 files and
 16 path components per file. The desk streams the sealed bytes into a private, unlinked
 file on `/tmp` and verifies the signed digest before opening the archive. Keep `/tmp` on
-tmpfs with free space for three times the sealed size plus 8 MiB. This covers the upload,
-restored files and a journal or key migration. For the largest archive, allow 392 MiB free.
+tmpfs with at least 16,392 free inodes and space for three times the sealed size,
+8 MiB of working space and 16,384 blocks for file rounding. With 4 KiB blocks,
+allow 456 MiB free for the largest archive.
 A 512 MiB mount gives room for other temporary files. Smaller archives only require their
 own space. Use the updated operator CLI and desk together for copies larger than 16 MiB.
 Take a fresh backup after enrollment, claiming the enrollment receipt, a board job update,

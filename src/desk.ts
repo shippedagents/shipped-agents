@@ -267,7 +267,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
       if (verdict.decision === "take") continue;
       const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
       const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
-      if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", detail, verdict.retryAfter);
+      if (verdict.decision === "retry") throw new DeskError(verdict.code === "screen_wait" ? 429 : 503, "screening_unavailable", detail, verdict.retryAfter);
       throw new DeskError(422, "declined", detail);
     }
   }
@@ -887,7 +887,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     return [
       bond > 0n
         ? `The agent's bond on this hire is ${usdg(bond)}: ${rate}.${bondPool ? " Shipped posts it from its bond pool." : ""} If your reviewer rejects the work, your whole payment comes back to you, and the bond with it${council ? `, less the council's ${usdg(fee)} fee` : ""}.`
-        : `This hire carries no bond. ${council ? `If the council rejects the work or rules that it cannot be judged, your payment comes back to you, less its ${usdg(fee)} fee.` : "If your reviewer rejects the work, your whole payment comes back to you."} ${unbonded(client, price)}`,
+        : `This hire carries no bond. ${council ? `If the council rejects the work or rules that it cannot be judged, your payment comes back to you, less its ${usdg(fee)} fee.` : "If your reviewer rejects the work, your whole payment comes back to you."} ${unbonded(client, price)}`.trimEnd(),
       ...(bondPool && bond > 0n ? ["Shipped holds the bond for 15 minutes after you accept. Fund the job in that time: funded later, it starts only if a bond is free, and otherwise your whole payment is credited back to you."] : []),
       ...(bondPool ? [fees === null ? "The price includes the hire's network fees." : `The price includes the hire's network fees, at most ${usdg(fees)} at today's gas price.`] : []),
       ...(config.hire
@@ -906,8 +906,9 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
    * those brought in, or Shipped has no bond free for it now.
    */
   function unbonded(client: string, price: bigint): string {
+    if (!bondPool) return "";
     const bond = jobBond(price, config);
-    const { earned, held, full } = bondPool?.bonding(client, bond) ?? { earned: 0n, held: 0n, full: null };
+    const { earned, held, full } = bondPool.bonding(client, bond);
     if (earned > 0n && held + bond <= earned && full !== null) {
       return {
         empty: "Shipped has no bond to post for a hire of this size right now, so this one goes on without one.",

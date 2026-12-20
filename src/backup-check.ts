@@ -19,7 +19,7 @@ import { backupBlobs, header } from "./seal.ts";
 
 const MiB = 1024 * 1024;
 export const BACKUP_CHECK_MIB = 128;
-const limit = { bytes: BACKUP_CHECK_MIB * MiB, files: 1024 };
+const limit = { bytes: BACKUP_CHECK_MIB * MiB, files: 8_192 };
 const hex = z.string().regex(/^0x([0-9a-f]{2})+$/);
 const statement = z.strictObject({
   format: z.literal("shipped-agents/backup-check/v1"),
@@ -79,8 +79,9 @@ export async function readBackup(path: string) {
 
 // The sealed upload, restored files and a journal or reseal copy, with room for file rounding.
 export function backupScratch(bytes: number, stored = 0, fs = statfsSync("/tmp")) {
-  if (fs.type !== 0x01021994 || fs.bavail * fs.bsize < 3 * bytes + 8 * MiB - stored) {
-    throw new DeskError(503, "unavailable", "The restore check needs free tmpfs space in /tmp for three copies of the archive plus 8 MiB.");
+  const rounding = 2 * limit.files * fs.bsize;
+  if (fs.type !== 0x01021994 || fs.ffree < 2 * limit.files + 8 || fs.bavail * fs.bsize < 3 * bytes + rounding + 8 * MiB - stored) {
+    throw new DeskError(503, "unavailable", "The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space.");
   }
   return "/tmp";
 }
