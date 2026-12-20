@@ -43,7 +43,7 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   const keys = loadKeys(home.keys);
   const desk = await scriptedDesk({ pinned: keys.pinned, secret: keys.secret, image: "ab".repeat(32) });
   cleanups.push(() => void desk.close());
-  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url })}\n`, { mode: 0o600 });
+  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url, cpus: 1, memoryMiB: 1024 })}\n`, { mode: 0o600 });
   writeFileSync(SECRET, "this user's own file\n", { mode: 0o644 });
   sudo("/bin/sh", "-c", `printf 'readable by everyone\\n' > ${SHARED} && chmod 644 ${SHARED}`);
   cleanups.push(() => void spawnSync("/usr/bin/sudo", ["rm", "-f", SHARED]));

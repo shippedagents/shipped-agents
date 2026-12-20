@@ -176,7 +176,7 @@ test("serve takes --map only with a scripted desk on this machine and SHIPPED_RU
   const root = join(dir, "h");
   mkdirSync(root, { recursive: true });
   const run = async (desk: string, extra: Record<string, string>) => {
-    writeFileSync(join(root, "config.json"), JSON.stringify({ desk }));
+    writeFileSync(join(root, "config.json"), JSON.stringify({ desk, cpus: 1, memoryMiB: 1024 }));
     const err: string[] = [];
     const code = await main(["serve", "--map", "app.example.com=127.0.0.1:8443"], { out: () => {}, err: (line) => err.push(line) }, { SHIPPED_RUNNER_HOME: root, SHIPPED_RUNNER_LOGS: join(dir, "logs"), ...extra });
     return { code, err: err.join("\n") };

@@ -236,7 +236,7 @@ install_file "$vfkit" "$PREFIX/vfkit" 755
 install_file "$node" "$PREFIX/node" 755
 install_file "$bundle" "$PREFIX/shipped-runner.mjs" 644
 if [ "$dry" = 0 ]; then
-  codesign -d --entitlements - "$PREFIX/vfkit" 2>/dev/null | grep -q "$ENTITLEMENT" || die "The copy of vfkit lost its $ENTITLEMENT entitlement."
+  grep -q "$ENTITLEMENT" <<<"$(codesign -d --entitlements - "$PREFIX/vfkit" 2>/dev/null)" || die "The copy of vfkit lost its $ENTITLEMENT entitlement."
   as_runner "$PREFIX/node" -e 0 || die "$PREFIX/node does not run as $RUNNER_USER. Pass a node that runs on its own, such as the one from nodejs.org."
 fi
 # Printed by the bundle being installed, for the paths the daemon has; the same text from the copy or the original.
