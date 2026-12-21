@@ -193,6 +193,14 @@ test("the signed Grok Bot request uses sealed seat secrets and returns the recei
   assert.match(String(failure.error), /HTTP 503/);
   assert.equal(posts, 2);
   for (const secret of [key, url]) assert.ok(!JSON.stringify([receipt, failure]).includes(secret));
+
+  const pending = await api.message(agentId, "/grok bot game beta.example.com");
+  await api.secrets.put(agentId, "shipped-grok", "BOT_URL", url + "-other");
+  await worker.tick();
+  const stopped = await api.result(agentId, pending.taskId);
+  assert.equal(stopped.state, "failed");
+  assert.match(String(stopped.error), /credentials changed/);
+  assert.equal(posts, 2);
 });
 
 test("one gate holds a seat message's run to the least of its seat's room, its share across the wallet's seats and its session's ceiling, from now, through a retry, two seats at once and an end while it launches, and a session's message steers its own run only", async () => {

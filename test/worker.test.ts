@@ -23,6 +23,8 @@ import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
+import { grokCommand } from "../src/grok/command.ts";
+import { grokLaunch } from "../src/grok/tool.ts";
 import { vault as openVault } from "../src/secrets.ts";
 import { loadSkills, type Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
@@ -2225,7 +2227,8 @@ function seatIn(w: World, agentId: string, holder: Address = client, privateSeat
   }
   return (text: string, quote = `msg:${privateSeat && text.startsWith("/grok ") ? "grok:" : ""}${randomUUID()}`) => {
     const id = randomUUID();
-    w.store.tasks.add({ id, product: "seat", quote_id: quote, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: seatId, brief: text, state: "working" });
+    const launch = quote.startsWith("msg:grok:") ? grokLaunch(openVault(w.dir, w.enclave.sealer), agentId, grokCommand(text)) : undefined;
+    w.store.tasks.add({ id, grokLaunch: launch, product: "seat", quote_id: quote, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: seatId, brief: text, state: "working" });
     return id;
   };
 }
@@ -2866,6 +2869,14 @@ test("Grok refuses invalid sites, missing credentials, bad proof and uncertain r
   openTranscript(join(w.dir, "transcripts", `${interrupted}.jsonl`)).add({ type: "tool_call", id: interrupted, name: "grok_qa", input: {} });
   await worker.tick();
   assert.match(w.store.tasks.get(interrupted)!.error!, /interrupted/);
+  const redacted = send(text);
+  const tx = openTranscript(join(w.dir, "transcripts", `${redacted}.jsonl`), {
+    scrub: (step) => JSON.parse(JSON.stringify(step).replace("tool_call", "[secret:LABEL]")),
+  });
+  tx.add({ type: "brief", text });
+  tx.add({ type: "tool_call", id: redacted, name: "grok_qa", input: {} });
+  await worker.tick();
+  assert.match(w.store.tasks.get(redacted)!.error!, /interrupted/);
   assert.equal(calls.length, 0);
   for (proof of [new Response("wrong"), new Response(`wallet=${client}`), new Response(line, { status: 404 }), Response.redirect("https://elsewhere.com"), new Response(line + "\n" + "x".repeat(65536))]) {
     await refuses(text, /serve the proof line/);
@@ -2931,6 +2942,19 @@ test("Grok Build keeps each launch with its seat and checks key rotation before 
   const { driver, runs } = keeping();
   const { worker } = workerIn(w, driver, { vault, net });
   proof = await grokProof(w, send, worker);
+  const text = "/grok build game play.example.com";
+  const changed = send(text);
+  vault.put("7", "shipped-grok", "BUILD_KEY", "another-build-key");
+  await worker.tick();
+  assert.match(w.store.tasks.get(changed)!.error!, /credentials changed/);
+  vault.put("7", "shipped-grok", "BUILD_KEY", key);
+  const spent = send(text);
+  const revision = grokLaunch(vault, "7", grokCommand(text))!;
+  assert.ok(w.store.tasks.claimGrok(spent, revision));
+  assert.ok(!w.store.tasks.claimGrok(spent, revision));
+  await worker.tick();
+  assert.match(w.store.tasks.get(spent)!.error!, /already attempted/);
+  assert.equal(calls.length, 0);
   const launch = send("/grok build game play.example.com qa mac");
   await worker.tick();
   assert.match(w.store.tasks.get(launch)!.deliverable!, /RUNNING/);

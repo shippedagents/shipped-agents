@@ -397,7 +397,7 @@ export async function boot(config: Config, options: BootOptions) {
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
   const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config, modelKeys?.client(4)), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), jobSkill: seatSkills.jobSkill, products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config, modelKeys?.client(2))), modelKeys, clientKeys: clientKeys.keys, keyed, keyCheck: clientKeys.check, bondPool });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
-  seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, modelKeys: clientKeys, limits, log });
+  seats = createSeats({ config, store, vault, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, modelKeys: clientKeys, limits, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(

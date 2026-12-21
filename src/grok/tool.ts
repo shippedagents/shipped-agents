@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { shown } from "../hostile.ts";
 import type { Net } from "../net.ts";
-import { SecretError } from "../secrets.ts";
+import { SecretError, type Vault } from "../secrets.ts";
 import type { Store, TaskRow } from "../store.ts";
 import { ToolError, type Delivery } from "../tools.ts";
 import type { Transcript } from "../transcript.ts";
@@ -57,7 +57,14 @@ async function trigger(net: Net, url: string, key: string, text: string) {
   return { status: "accepted" } as const;
 }
 
+export function grokLaunch(vault: Vault, agentId: string, command: Command | null): string | undefined {
+  if (!command || (command.type !== "build" && command.type !== "bot")) return;
+  const names = command.type === "build" ? ["BUILD_KEY"] : ["BOT_URL", "BOT_KEY"];
+  return JSON.stringify(names.map(name => vault.revision(agentId, GROK_SCOPE, name)));
+}
+
 interface Context {
+  vault: Vault;
   task: TaskRow;
   store: Store;
   tx: Transcript;
@@ -107,8 +114,12 @@ async function dispatch(ctx: Context, command: Command, holding: string, agentId
   if (url && !webhook.test(url)) throw new ToolError("bad_webhook", "Store the HTTPS webhook from the Grok Bot routine in BOT_URL.");
   const keyName = url ? "BOT_KEY" : "BUILD_KEY";
   const key = secret(keyName);
+  const revision = grokLaunch(ctx.vault, task.agent_id, command);
+  if (!revision || !ctx.store.tasks.claimGrok(task.id, revision)) {
+    throw new ToolError("stopped", "Grok credentials changed or a launch was already attempted. Check Grok before signing again.");
+  }
   await proveSite(net, command.site, holding);
-  if (stopped() || secret(keyName) !== key || (url && secret("BOT_URL") !== url)) throw new ToolError("stopped", "The task stopped or the credentials changed before the Grok request.");
+  if (stopped() || grokLaunch(ctx.vault, task.agent_id, command) !== revision) throw new ToolError("stopped", "The task stopped or the credentials changed before the Grok request.");
   const text = qa(command.site, command.flow);
   const result = command.type === "bot"
     ? await trigger(net, url!, key, text)
@@ -157,15 +168,16 @@ function report(receipt: Receipt): Delivery {
 export async function runGrok(ctx: Context): Promise<Delivery | string> {
   const { task, tx } = ctx;
   const call = { id: task.id, name: "grok_qa" };
-  const previous = tx.lines().findLast((l) => (l.type === "tool_call" || l.type === "tool_result") && l.name === call.name);
+  const lines = tx.lines();
+  const previous = lines.findLast((l) => (l.type === "tool_call" || l.type === "tool_result") && l.name === call.name);
   if (previous?.type === "tool_result") return previous.ok ? report(previous.output as Receipt) : (previous.output as { detail: string }).detail;
-  if (previous) return "The desk was interrupted. Check Grok before sending another request.";
+  if (lines.length > 1 || (lines.length === 1 && lines[0]!.type !== "brief")) return "The desk was interrupted. Check Grok before sending another request.";
   if (ctx.stopped()) return "The task stopped before the Grok request.";
   const holding = current(ctx);
   if (!holding) return "Grok QA needs an active seat and a current paid month.";
   const command = grokCommand(task.brief ?? "");
   if (!command) return "Use /grok prove <host>, /grok bot <visit|game> <host>, /grok build <visit|game> <host> [environment], or /grok <status|cancel> <launch task ID>.";
-  if (!tx.lines().length) tx.add({ type: "brief", text: task.brief! });
+  if (!lines.length) tx.add({ type: "brief", text: task.brief! });
   const agentId = command.type === "build" ? `bc-${randomUUID()}` : undefined;
   tx.add({ type: "tool_call", ...call, input: agentId ? { agentId } : {} });
   let receipt: Receipt;

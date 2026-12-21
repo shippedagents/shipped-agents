@@ -1483,9 +1483,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const least = shortestRun(reportChecks);
     if (!saved && reportChecked(task, terms) && limits.cutoff - limits.startedAt < least) return `The run could not start with the ${Math.ceil(least / 60)} minutes it needs before its deadline: ${MIN_RUN / 60} to work and ${Math.ceil((least - MIN_RUN) / 60)} to check its report before it is taken.`;
     if (task.product === "seat" && isGrok(task.brief)) {
-      if (!privateHire(terms) || !secrets || !task.parent || !task.quote_id.startsWith("msg:grok:")) return "Grok QA needs an individually signed message on a private seat.";
+      if (!privateHire(terms) || !vault || !secrets || !task.parent || !task.quote_id.startsWith("msg:grok:")) return "Grok QA needs an individually signed message on a private seat.";
       const stopped = () => shutdown.signal.aborted || now() >= limits.cutoff || store.tasks.get(id)?.state !== "working";
-      const result = await runGrok({ task, store, tx, net: net(), resolve: secrets.resolve, stopped, now, transcriptOf });
+      const result = await runGrok({ task, store, vault, tx, net: net(), resolve: secrets.resolve, stopped, now, transcriptOf });
       if (typeof result === "string") return String(redact(result));
       if (store.tasks.get(id)?.state === "working") slot.put(redact(result) as Delivery);
       return "The task stopped before the Grok receipt could be delivered.";

@@ -8,6 +8,8 @@ import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import { grokCommand, isGrok } from "./grok/command.ts";
+import { grokLaunch } from "./grok/tool.ts";
+import type { Vault } from "./secrets.ts";
 import { ownKeyMonth, type Holdings, type Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Limiter } from "./limits.ts";
@@ -133,6 +135,7 @@ export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.star
 export interface SeatsDeps {
   config: Config;
   store: Store;
+  vault: Vault;
   reads: Pick<PublicClient, "verifyMessage" | "getCode">;
   holdings: Holdings;
   usage: SeatUsage;
@@ -150,7 +153,7 @@ export interface SeatsDeps {
   now?: () => number;
 }
 
-export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+export function createSeats({ config, store, vault, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_schedules (
@@ -221,12 +224,12 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   }
 
   /** Queues an instruction for the seat as a task the worker runs. `key` makes it idempotent. */
-  function enqueue(h: HoldingRow, period: PeriodRow, key: string, text: string): { taskId: string; created: boolean } {
+  function enqueue(h: HoldingRow, period: PeriodRow, key: string, text: string, launch?: string): { taskId: string; created: boolean } {
     const prior = store.tasks.forQuote(key);
     if (prior) return { taskId: prior.id, created: false };
     const id = randomUUID();
     try {
-      store.tasks.add({ id, product: "seat", quote_id: key, engagement_id: store.tasks.get(period.task_id)!.engagement_id, agent_id: h.agent_id, client: getAddress(h.client as Address), job_id: null, payment_key: null, signature: null, parent: period.task_id, brief: text, state: "working" });
+      store.tasks.add({ id, product: "seat", quote_id: key, engagement_id: store.tasks.get(period.task_id)!.engagement_id, agent_id: h.agent_id, client: getAddress(h.client as Address), job_id: null, payment_key: null, signature: null, parent: period.task_id, brief: text, state: "working", grokLaunch: launch });
     } catch (error) {
       if (/UNIQUE/.test((error as Error).message)) return { taskId: store.tasks.forQuote(key)!.id, created: false };
       throw error;
@@ -427,14 +430,15 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         if (grok) throw new DeskError(401, "bad_signature", "Sign the full Grok request with the grok.qa action and externalCharges set to true. Use a client that supports Grok QA.");
         throw new DeskError(401, "bad_signature", `The signature is not the seat client's over this message, desk and time. The signed message names this desk on its second line, "Desk ${config.publicUrl}". If your client signs without it, update it.`);
       }
-      if (grok && !grokCommand(body.text)) throw new DeskError(400, "bad_request", "Give a valid /grok prove, bot, build, status or cancel command.");
+      const command = grok ? grokCommand(body.text) : null;
+      if (grok && !command) throw new DeskError(400, "bad_request", "Give a valid /grok prove, bot, build, status or cancel command.");
       if (grok && !privateHire(monthTerms(period))) throw new DeskError(400, "bad_request", "Grok QA needs a private seat.");
       // Only a signature covering external charges can authorize the worker to dispatch Grok.
       const key = `${grok ? "msg:grok:" : "msg:"}${signedKey(holder, message)}`;
       const sent = store.tasks.forQuote(key);
       if (sent) return c.json({ error: "replayed", detail: `That message was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
       const warnings = admit(h, period);
-      const { taskId } = enqueue(h, period, key, body.text);
+      const { taskId } = enqueue(h, period, key, body.text, grokLaunch(vault, agentId, command));
       return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);
     });
 
