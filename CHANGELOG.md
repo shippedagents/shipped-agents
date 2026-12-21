@@ -532,6 +532,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Version 0.5.0 of the client and CLI signs Grok commands separately so holders see the request and its
+  external charges before signing. Earlier clients can still send ordinary messages. The desk refuses
+  ordinary signatures for Grok commands. The MCP server directs the holder to the console or CLI for these requests.
 - The npm packages are at 0.3.0. Version 0.2.0 does not know `SA_PINNED`, the sealed pinned settings, so its
   `settings_measured` check fails on a desk whose compose admits it. 0.3.0 also checks a pinned agent's `signs` and the
   invited price in a private job's terms before signing, asks for report-ready emails, and shows a payment the desk could
