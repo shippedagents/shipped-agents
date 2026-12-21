@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Desks can limit metered hires across restarts and cap the model cost of each run. Customers can
+  check remaining availability and find idle specialists through the roster, CLI and MCP.
+
 - A client can sign one USDG ceiling for a lead agent, a specialist and permitted data purchases. The
   report includes the specialist's signed evidence, the bill, both payouts and the refund. Operators
   can limit metered commissions to a pilot wallet without closing fixed-price work.
@@ -719,6 +722,9 @@ All notable changes to this project are recorded here. The format follows
   and the `figure_taken` and `figure_unknown` codes are gone.
 
 ### Fixed
+
+- Brief review separates a reserved specialist fee from API purchases. Specialists can read only
+  the approved sources, and the lead retains model allowance to deliver the final report.
 
 - A release file that turns on report-ready emails (`SA_CLIENT_NOTICES=1`) renders: the renderer now loads its settings
   with the mail key and webhook secret present, as the desk receives them encrypted, when the file names mail's provider

@@ -77,7 +77,9 @@ const invokeTool = (run: Run, name: string, input: unknown) => invoke(run.tools.
 const ended = (stop: "delivered" | "deadline" | "end_turn") => ({ stop, text: "", refusal: null });
 
 test("one customer authorization funds two distinct agents and a paid data source", async (t) => {
-  const d = await deskWorld({ env: { ...env, SA_TASK_MODEL_CAP: "100", SA_MAX_TOKENS_PER_TURN: "4096" } });
+  const d = await deskWorld({ env: {
+    ...env, SA_MODEL: "claude-sonnet-5-5", SA_TASK_MODEL_CAP: "12.5", SA_MAX_TOKENS_PER_TURN: "8192", SA_RUN_MODEL_CAP: "1",
+  } });
   t.after(() => d.stop());
   const asset = { symbol: "USDG", address: USDG, decimals: 6, domain: USDG_DOMAIN, dollar: true };
   d.chains.registry = chainRegistry({ SA_CHAINS: JSON.stringify([{ id: 31337, slug: "anvil", name: "Anvil", assets: [asset] }]) });
@@ -117,6 +119,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     const driver: Driver = {
       async run(run) {
         if (run.prompt === specialist.brief) {
+          assert.ok(run.limits?.budget && run.limits.budget.remaining() <= 1_000_000_000);
           attempts++;
           checks.push(run.tools.map((tool) => tool.name), run.research, run.mcp);
           at += 100;
@@ -301,7 +304,18 @@ test("one customer authorization funds two distinct agents and a paid data sourc
       },
     };
     const sent: string[] = [];
-    const driver = loopDriver(api, { ...modelSettings(d.config.env), model: d.config.model.name, effort: d.config.model.effort });
+    const loop = loopDriver(api, { ...modelSettings(d.config.env), model: d.config.model.name, effort: d.config.model.effort });
+    let reserved = 0;
+    const driver: Driver = {
+      run(run) {
+        if (run.prompt === assignment.brief) {
+          const budget = run.limits!.budget!;
+          reserved = 1_000_000_000 - d.runUsage.consumedFor(task.id) - budget.remaining();
+          assert.equal(budget.reserve(budget.remaining() + 1), null);
+        }
+        return loop.run(run);
+      },
+    };
     const worker = createWorker({
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave, driver,
       pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: d.desk.hooks,
@@ -317,6 +331,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     const row = d.store.tasks.get(task.id)!;
     assert.equal(row.state, "delivered", row.error ?? "");
     assert.deepEqual(sent, [url]);
+    assert.ok(reserved > 0, "the lead keeps room for delivery before the specialist makes its first call");
     assert.equal(prompts.length, 5);
     assert.ok(prompts[0]!.includes("hire_agent"));
     assert.ok(prompts[0]!.includes("Cite the specialist"));

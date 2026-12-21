@@ -128,3 +128,15 @@ test("specialist planning checks the published offer, distinct workers and stand
     await assert.rejects(planHire(disabled.client, { ...task, specialist }), { code: "specialist_unavailable" });
   }
 });
+
+test("a full metered desk can still take fixed-price runs", async () => {
+  const { desk, client } = setup();
+  let remaining = 1;
+  desk.tamper.config = config => ({ ...config, takesWork: true, runMeter: { ...desk.config.runMeter, remaining } });
+  assert.equal((await planHire(client, task)).meter?.remaining, 1);
+  remaining = 0;
+  const plan = await planHire(client, task);
+  assert.equal(plan.meter?.remaining, 0);
+  assert.match(plan.blockers.join(" "), /No metered runs remain/);
+  assert.deepEqual((await planHire(client, { product: "run" })).blockers, []);
+});

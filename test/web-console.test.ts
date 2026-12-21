@@ -298,6 +298,8 @@ test("a run's limit survives a link, saved draft and requote, and never falls ba
   assert.equal(dueNow(b, config, null).units, null);
   assert.ok(problemsOf(b, ctx).terms.minutes);
   assert.deepEqual(problemsOf(b, { ...ctx, config: metered }).terms, {});
+  const full = { ...metered, runMeter: { ...metered.runMeter, remaining: 0 } };
+  assert.match(problemsOf(b, { ...ctx, config: full }).terms.minutes!, /No metered runs remain/);
   const asked = requestOf(b, client);
   assert.ok(asked.product === "run" && asked.minutes === 10);
   for (const minutes of ["", "0", "6", "121", "10.5", "1e1"]) {

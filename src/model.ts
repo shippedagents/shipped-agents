@@ -8,7 +8,7 @@ import { ANTHROPIC_API, ClientKeyError, ClientKeyWait, keyFailure, limitedOnClie
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
-import { boundedUsageOf, contextOf, deliveryNanos, FRAMING, loopedPast, MIN_OUTPUT, nextInput, NOTES, Overrun, past, priceOf, promptBytes, requestBound, SEARCH_NANOS, STANDARD_REQUEST, textBytes, Unmetered, usageOf, workingNanos, worstUsage, type TurnUsage } from "./prices.ts";
+import { boundedUsageOf, contextOf, deliveryNanos, FRAMING, loopedPast, MIN_OUTPUT, nextInput, NOTES, Overrun, past, priceOf, promptBytes, requestBound, RESULTS_FLOOR, SEARCH_NANOS, STANDARD_REQUEST, textBytes, Unmetered, usageOf, workingNanos, worstUsage, type TurnUsage } from "./prices.ts";
 import { gated, modelGate, NotSent, rateLimits, watched, type ModelGate } from "./model-gate.ts";
 import { modelSettings } from "./model-settings.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
@@ -261,7 +261,7 @@ let calls = 0;
  * of the desk's own model calls while no key can pay for it has no result yet: it goes up, and is made again, under the
  * same entry in the record, when the run goes on.
  */
-export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcript, id = `call-${++calls}`): Promise<{ ok: boolean; output: unknown }> {
+export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcript, id = `call-${++calls}`, deliveryReserve?: number): Promise<{ ok: boolean; output: unknown }> {
   const entry = transcript.lines().findLast((l) => (l.type === "tool_call" || l.type === "tool_result") && l.id === id);
   if (entry?.type !== "tool_call") transcript.add({ type: "tool_call", id, name: spec.name, input });
   const parsed = spec.input.safeParse(input);
@@ -269,7 +269,7 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
   if (!parsed.success) result = { ok: false, output: { error: "bad_input", detail: `${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}. Fix the input and call again.` } };
   else {
     try {
-      result = { ok: true, output: await spec.run(parsed.data as never, { id }) };
+      result = { ok: true, output: await spec.run(parsed.data as never, { id, deliveryReserve }) };
     } catch (error) {
       if (keysOut(error)) throw error;
       const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
@@ -765,22 +765,28 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
      * its first final turn. No limit without a total, on the last final turn, or once delivered: no request follows
      * that needs the room.
      */
-    function resultsRoom(uses: { id: string }[]): number {
-      if (!budget || budget.total === undefined || delivered() || (final() && state.finalTurns >= FINAL_TURNS)) return Infinity;
+    function resultsRoom(uses: { id: string; name: string }[]) {
+      const unlimited = { bytes: Infinity, deliveryReserve: 0 };
+      if (!budget || budget.total === undefined || delivered() || (final() && state.finalTurns >= FINAL_TURNS)) return unlimited;
       const room = budget.remaining();
-      if (!priceOf(settings.model) || !Number.isSafeInteger(room)) return Infinity;
+      if (!priceOf(settings.model) || !Number.isSafeInteger(room)) return unlimited;
       const { params, output, input } = nextOf(state, settings, limits?.outputTokens);
-      // The results' blocks and a notice the runtime may add come first.
-      const reads = (bytes: number) => input + messageBytes([{ role: "user", content: uses.map((use) => ({ type: "tool_result", tool_use_id: use.id, content: "", is_error: false })) }]) + NOTES + bytes;
-      const fits = (bytes: number) => (final() ? requestBound(settings.model, params, reads(bytes)).holdNanos : deliveryNanos(settings.model, params, reads(bytes), output)) <= room;
-      if (!fits(0)) return 0;
-      let [lo, hi] = [0, 4_000_000];
+      const blocks = messageBytes([{ role: "user", content: uses.map((use) => ({ type: "tool_result", tool_use_id: use.id, content: "", is_error: false })) }]);
+      const cost = (bytes: number) => {
+        const reads = input + blocks + NOTES + bytes;
+        return final() ? requestBound(settings.model, params, reads).holdNanos : deliveryNanos(settings.model, params, reads, output);
+      };
+      if (cost(0) > room) return { bytes: 0, deliveryReserve: room };
+      // Size this round before lending any allowance. The specialist can use only what remains
+      // after the full round of results and the lead's final requests have been priced.
+      const hiring = uses.some((use) => use.name === "hire_agent");
+      let [lo, hi] = [0, hiring ? RESULTS_FLOOR : 4_000_000];
       while (lo < hi) {
         const mid = Math.ceil((lo + hi) / 2);
-        if (fits(mid)) lo = mid;
+        if (cost(mid) <= room) lo = mid;
         else hi = mid - 1;
       }
-      return lo;
+      return { bytes: lo, deliveryReserve: hiring ? cost(lo) : 0 };
     }
 
     function goFinal(why: string) {
@@ -855,7 +861,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (uses.length === 0) return false;
       // Under a model budget the round's results share the room its delivery leaves: each call gets an even part of what
       // is left when it returns, and is cut to it.
-      let left = resultsRoom(uses);
+      const { bytes, deliveryReserve } = resultsRoom(uses);
+      let left = bytes;
       for (const [n, use] of uses.entries()) {
         const room = left / (uses.length - n);
         if (!state.results[use.id] && state.started.includes(use.id)) {
@@ -865,7 +872,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
           state.started.push(use.id);
           save();
           try {
-            state.results[use.id] = await execute(use, room);
+            state.results[use.id] = await execute(use, room, deliveryReserve);
           } catch (error) {
             // Held for a desk key: not done and not lost, so the run starts with this call when it goes on.
             if (keysOut(error)) {
@@ -893,7 +900,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       return delivered();
     }
 
-    async function execute(use: { id: string; name: string; input: unknown }, room: number) {
+    async function execute(use: { id: string; name: string; input: unknown }, room: number, deliveryReserve: number) {
       const spec = specs.get(use.name);
       const refuse = (error: string, detail: string) => {
         run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: false, output: { error, detail } });
@@ -903,7 +910,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (!spec) return refuse("unknown_tool", `There is no tool called ${use.name} in this task. Use one of the tools you were given.`);
       if (delivered() && use.name !== "deliver") return refuse("delivered", "This task is delivered. Stop now.");
       if (final() && use.name !== "deliver") return refuse("budget_exhausted", ONLY_DELIVER);
-      const { ok, output } = await invoke(spec, use.input, run.transcript, use.id);
+      const { ok, output } = await invoke(spec, use.input, run.transcript, use.id, deliveryReserve);
       return reply(output, !ok, use.name, room);
     }
 
@@ -1140,7 +1147,7 @@ export interface Step {
  * holds its requests as it would the model's; a request reads and writes nothing, so it costs nothing. Used in tests and
  * rehearsals.
  */
-export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), { model = DEFAULT_MODEL, final = "Done." }: { model?: string; final?: string } = {}): Driver {
+export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), { model = DEFAULT_MODEL, maxTokens = 64_000, final = "Done." }: { model?: string; maxTokens?: number; final?: string } = {}): Driver {
   const api: MessagesApi = {
     stream(params) {
       const first = params.messages[0];
@@ -1153,5 +1160,5 @@ export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), { 
       return { finalMessage: async () => message };
     },
   };
-  return { run: loopDriver(api, { model, effort: "high", maxTokens: 64_000, compactAt: 150_000 }).run };
+  return { run: loopDriver(api, { model, effort: "high", maxTokens, compactAt: 150_000 }).run };
 }

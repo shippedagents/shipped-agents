@@ -20,6 +20,7 @@ import type { Product } from "./marks.ts";
 import { openSpecialists, specialistKey } from "./specialist.ts";
 import { apiSpent } from "./specialist-proof.ts";
 import { activeTime, runBill, runCeiling, runSeconds } from "./meter.ts";
+import { runBudget } from "./metered-limit.ts";
 import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
 import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
@@ -1093,8 +1094,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // to deliver come that much earlier.
     const checked = reportChecked(task, terms);
     const reserve = checked ? checksReserve(reportChecks) : 0;
-    // A job's budget follows its parts; a run's or a seat's is the cap.
-    const ceiling = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
+    const current = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
+    const ceiling = terms.meter ? runBudget(store, task.id, current) : current;
     const remaining = () => {
       const child = terms.meter?.specialist ? usage.consumedFor(specialistKey(task.id)) : 0;
       const taskRoom = Math.max(0, ceiling! - child - (part ? partUsed(task.id, part.part, part.tried) : usage.consumedFor(task.id)));
@@ -1527,6 +1528,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const code = holdToRecord(delivery, lines, { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) });
       const note = (outcome: "passed" | "found" | "not_run", why: string | null, model: string | null = null, coverage: "full" | "part" | "none" = outcome === "not_run" ? "none" : "full"): ReadingNote => ({ readings: runs.readings(task.id), model, outcome, why, coverage });
       if (!settings.reading.on || !reader) return { problems: code, notes: [], reading: note("not_run", NOT_READING) };
+      if (limits.budget) return { problems: code, notes: [], reading: note("not_run", "the run's model allowance excludes separate report readings") };
       const hash = deliveryHash(delivery);
       const stored = runs.reading<Stored>(task.id, hash);
       let done: Stored | null = stored?.state === "done" ? stored.result : null;
@@ -1694,7 +1696,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
         // at or after the final call, as the report renders it.
-        ...(findings ? { hold: holdReport, lines: () => tx.lines(), ...(settings.edit.on && reader ? { edit: editPass } : {}) } : {}),
+        ...(findings ? { hold: holdReport, lines: () => tx.lines(), ...(settings.edit.on && reader && !limits.budget ? { edit: editPass } : {}) } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),

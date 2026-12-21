@@ -303,6 +303,7 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
         {(task || meter || run.minutes !== undefined) && (
           <fieldset class="stack-sm">
             <legend>{task ? "Time and API limits" : "How to pay for the run"}</legend>
+            {meter?.remaining !== undefined && <p>{meter.remaining === 0 ? "No metered runs remain." : `${meter.remaining} metered ${meter.remaining === 1 ? "run" : "runs"} left. A quote does not reserve one.`}</p>}
             {task ? (
               <p>{meter?.tasks ? `${usdg(meter.perMinute)} per started minute. Queue time and report checks are free. The receipt shows time used, the charge and any refund.` : "This desk does not take one-off tasks."}</p>
             ) : <div class="choices" data-cols="2">
@@ -313,7 +314,7 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
               </label>
               {meter && (
                 <label class="choice">
-                  <input type="radio" name="c-pricing" checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
+                  <input type="radio" name="c-pricing" disabled={meter.remaining === 0} checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
                   <strong>By the minute</strong>
                   <span class="muted">{usdg(meter.perMinute)} per started minute. Queue time and the desk’s report checks are free.</span>
                 </label>

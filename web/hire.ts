@@ -222,6 +222,7 @@ export function checkRun(form: RunForm, { client, runMeter, skills = [], lead, p
   if (task && runMeter?.tasks !== true) errors.product = "This desk does not take one-off tasks. Choose a different engagement.";
   if (task || form.minutes !== undefined) {
     if (!runMeter) errors.minutes = task ? errors.product : "Minute pricing is unavailable. Switch to the fixed price to continue.";
+    else if (runMeter.remaining === 0) errors.minutes = "No metered runs remain. Choose a fixed-price run or another engagement.";
     else if (!form.minutes || !/^[1-9]\d{0,3}$/.test(form.minutes) || Number(form.minutes) < runMeter.minMinutes || Number(form.minutes) > runMeter.maxMinutes) errors.minutes = `Choose a whole number from ${runMeter.minMinutes} to ${runMeter.maxMinutes}.`;
   }
   const url = form.docsUrl.trim();

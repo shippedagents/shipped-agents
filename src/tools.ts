@@ -205,6 +205,8 @@ export interface ToolContext {
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
 export interface Call {
   id: string;
+  /** Model allowance the lead still needs for delivery, in nanodollars. */
+  deliveryReserve?: number;
 }
 
 export interface ToolSpec {

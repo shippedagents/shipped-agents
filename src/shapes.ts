@@ -284,6 +284,7 @@ export const configSchema = z.strictObject({
   treasury: nullable(text),
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   runMeter: z.strictObject({
+    remaining: z.int().nonnegative().optional().describe("Remaining metered admissions, when limited. A quote does not reserve a place."),
     pilot: z.literal(true).optional().describe("Only the designated pilot wallet can commission and pay for metered work."),
     perMinute: units, minMinutes: z.number().int().positive(), maxMinutes: z.number().int().positive(),
     tasks: z.literal(true).optional().describe("Supports one-off tasks with mode set to task, a minute ceiling and no docs URL."),

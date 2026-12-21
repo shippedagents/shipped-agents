@@ -520,6 +520,12 @@
                       "description": "Prepay a time limit and get unused minutes back on delivery.",
                       "type": "object",
                       "properties": {
+                        "remaining": {
+                          "description": "Remaining metered admissions, when limited. A quote does not reserve a place.",
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
                         "pilot": {
                           "description": "Only the designated pilot wallet can commission and pay for metered work.",
                           "type": "boolean",
