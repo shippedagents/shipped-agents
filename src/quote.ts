@@ -460,12 +460,22 @@ export const SCREEN_READS = 10_000;
 /** The same for a hire worked by subagents, so a hundred parts with briefs of their own take a handful of reviews. */
 export const SCREEN_READS_PARTS = 40_000;
 
+export type ScreenTerms = Terms & { forSpecialist?: { agentId: string; fee: string } };
+
 /**
  * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
  * pieces the screen reads whole, each the hire's brief and as many whole parts as fit beside it.
  */
-export function screenPieces(terms: Terms): Terms[] {
-  if (terms.specialistBrief) return [terms, { ...terms, brief: terms.specialistBrief, skills: [], catalog: [] }];
+export function screenPieces(terms: Terms): ScreenTerms[] {
+  if (terms.specialistBrief) {
+    const { specialistBrief, meter, ...whole } = terms;
+    if (!meter?.specialist) throw new Error("Missing specialist reservation.");
+    const { agentId, fee } = meter.specialist;
+    return [terms, {
+      ...whole, brief: specialistBrief, skills: [], catalog: [], forSpecialist: { agentId, fee },
+      meter: { minutes: meter.minutes, perMinute: meter.perMinute, apiBudget: "0" },
+    }];
+  }
   if (!terms.parts?.length) return [terms];
   const { parts: _, ...whole } = terms;
   return briefPieces(terms).map((brief) => ({ ...whole, brief }));

@@ -12,7 +12,7 @@ import { CHAIN_ID, IDENTITY_REGISTRY, USDG, chainOf } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { silent } from "../src/log.ts";
-import { scriptedDriver } from "../src/model.ts";
+import { modelSettings, scriptedDriver } from "../src/model.ts";
 import { identityAbi } from "../src/registry.ts";
 import { boot } from "../src/server.ts";
 import { paymentView } from "../src/settlement.ts";
@@ -21,7 +21,7 @@ import { freeForkPort } from "./anvil.ts";
 const skip = process.env.SA_FORK_TEST !== "1" && "set SA_FORK_TEST=1 to run shared-budget settlement on a Robinhood Chain fork";
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 
-test("one USDG authorization pays two registered agents and returns change after safe blocks on a Robinhood Chain fork", { skip }, async (t) => {
+for (const mode of ["pilot", "limited"]) test(`one USDG authorization pays two registered agents and returns change after safe blocks on a Robinhood Chain fork (${mode})`, { skip }, async (t) => {
   const port = await freeForkPort(1);
   // Anvil otherwise recommends a 1 gwei tip, well above the measured Robinhood pilot ceiling.
   const fork = await startFork(anvilBin().path, forkEndpoints(), port, {
@@ -55,13 +55,16 @@ test("one USDG authorization pays two registered agents and returns change after
   const config = loadConfig({
     SA_DATA_DIR: dataDir, SA_DEV: "1", SA_CHAIN_ID: "4663", SA_RPC_URL: rpc, SA_PAY_CHAINS: "4663", SA_CAPS: "[]",
     SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test",
-    SA_IDLE_SEATS: "0", SA_POOL_AGENTS: "2", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_RUN_PILOT: buyer.address,
+    SA_IDLE_SEATS: "0", SA_POOL_AGENTS: "2", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent",
+    ...(mode === "pilot" ? { SA_RUN_PILOT: buyer.address } : {
+      SA_RUN_LIMIT: "1", SA_RUN_MODEL_CAP: "1", SA_TASK_MODEL_CAP: "12.5", SA_MAX_TOKENS_PER_TURN: "8192", SA_MODEL: "claude-sonnet-5-5",
+    }),
   });
   const assignment = "Independently verify the difference between 150 and 105 units.";
   const answer = { summary: "The difference is 45 units.", body: "Subtracting 105 from 150 leaves 45 units." };
   const driver = scriptedDriver((prompt) => prompt === assignment
     ? [{ tool: "deliver", input: answer }]
-    : [{ tool: "hire_agent", input: {} }, { tool: "deliver", input: { ...answer, stuck: [] } }]);
+    : [{ tool: "hire_agent", input: {} }, { tool: "deliver", input: { ...answer, stuck: [] } }], { model: config.model.name, maxTokens: modelSettings(config.env).maxTokens });
   const app = await boot(config, {
     driver, scripted: true, logger: silent,
     screen: () => async () => ({ decision: "take", code: "taken", reason: "Fork test.", retryAfter: null }),
@@ -94,6 +97,7 @@ test("one USDG authorization pays two registered agents and returns change after
   assert.deepEqual(await balances(), [0n, 0n, 1_000_000n, 0n, 0n]);
   const fetchDesk: typeof fetch = async (input, init) => app.app.fetch(new Request(input, init), { incoming: { socket: { remoteAddress: "203.0.113.9" } } });
   const client = createClient({ desk: config.publicUrl, chainId: CHAIN_ID, rpc, wallet: buyer, fetch: fetchDesk, limit: "1" });
+  if (mode === "limited") assert.equal((await client.config()).runMeter?.remaining, 1);
   const { task, hire } = await client.commissionRun({
     product: "run", mode: "task", agent: lead.row.agent_id, client: buyer.address, minutes: 8,
     brief: "Calculate the difference between 150 and 105 units and ask the specialist to verify it.",
@@ -132,13 +136,18 @@ test("one USDG authorization pays two registered agents and returns change after
   await assert.rejects(client.quote({
     product: "run", mode: "task", agent: lead.row.agent_id, client: buyer.address, minutes: 8,
     brief: "Double-check the reported difference between 150 and 105 units.",
-  }), { code: "pilot_used" });
-  const reservations = app.store.db.prepare("select phase, wei, gas.tx from pilot_gas join gas using(wallet, nonce)").all() as { phase: string; wei: number; tx: `0x${string}` }[];
-  assert.deepEqual(reservations.map((row) => row.phase).sort(), ["funding", "payout", "payout", "payout", "release", "release", "work"]);
-  assert.ok(reservations.reduce((sum, row) => sum + row.wei, 0) <= 80_000_000_000_000);
-  for (const row of reservations) {
-    const sent = await reads.getTransaction({ hash: row.tx });
-    assert.ok(sent.gas * (sent.maxFeePerGas ?? sent.gasPrice!) <= BigInt(row.wei));
+  }), { code: mode === "pilot" ? "pilot_used" : "run_limit" });
+  if (mode === "limited") {
+    const current = await client.config();
+    assert.equal(current.runMeter?.remaining, 0);
+  } else {
+    const reservations = app.store.db.prepare("select phase, wei, gas.tx from pilot_gas join gas using(wallet, nonce)").all() as { phase: string; wei: number; tx: `0x${string}` }[];
+    assert.deepEqual(reservations.map((row) => row.phase).sort(), ["funding", "payout", "payout", "payout", "release", "release", "work"]);
+    assert.ok(reservations.reduce((sum, row) => sum + row.wei, 0) <= 80_000_000_000_000);
+    for (const row of reservations) {
+      const sent = await reads.getTransaction({ hash: row.tx });
+      assert.ok(sent.gas * (sent.maxFeePerGas ?? sent.gasPrice!) <= BigInt(row.wei));
+    }
   }
   const report = await client.report(task.id, { allowUnattested: true, termsHash: hire.quote.termsHash });
   assert.ok(report.verdict.ok, JSON.stringify(report.verdict));

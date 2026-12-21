@@ -298,6 +298,8 @@ test("a run's limit survives a link, saved draft and requote, and never falls ba
   assert.equal(dueNow(b, config, null).units, null);
   assert.ok(problemsOf(b, ctx).terms.minutes);
   assert.deepEqual(problemsOf(b, { ...ctx, config: metered }).terms, {});
+  const full = { ...metered, runMeter: { ...metered.runMeter, remaining: 0 } };
+  assert.match(problemsOf(b, { ...ctx, config: full }).terms.minutes!, /No metered runs remain/);
   const asked = requestOf(b, client);
   assert.ok(asked.product === "run" && asked.minutes === 10);
   for (const minutes of ["", "0", "6", "121", "10.5", "1e1"]) {
@@ -374,7 +376,7 @@ test("task links cannot bypass opt-in, pricing or the desk's API limits", () => 
 
 test("specialist terms survive draft checks and quotes while links omit both briefs", () => {
   const meter = { tasks: true as const, specialists: true as const, payout: "agent" as const, minMinutes: 5, maxMinutes: 60, perMinute: "100000", apiMax: "100000" };
-  const enabled = { ...ctx, config: { ...config, runMeter: meter }, pool: ["11", "12"] };
+  const enabled = { ...ctx, config: { ...config, runMeter: meter }, pool: [{ agentId: "11" }, { agentId: "12" }] };
   const specialist = { agent: "12", fee: "0.5", brief: "Independently verify the three quoted prices and cite each source." };
   const b: Build = { ...emptyBuild(), product: "run", agent: "11", brief, skills: ["tide-prices"],
     run: { mode: "task", docsUrl: "", payees: "", visibility: "parties", minutes: "10", apiBudget: "0.04", specialist } };
@@ -414,7 +416,7 @@ test("specialist terms survive draft checks and quotes while links omit both bri
 
 test("specialists require opt-in, a distinct free pool agent, approved work and a positive fee", () => {
   const rate = { tasks: true as const, minMinutes: 5, maxMinutes: 60, perMinute: "100000" };
-  const enabled = { ...ctx, config: { ...config, workroom: true, runMeter: { ...rate, specialists: true as const, payout: "agent" as const } }, pool: ["11", "12"] };
+  const enabled = { ...ctx, config: { ...config, workroom: true, runMeter: { ...rate, specialists: true as const, payout: "agent" as const } }, pool: [{ agentId: "11", specialistFree: false }, { agentId: "12", specialistFree: true }] };
   const specialist = { agent: "12", fee: "0.000001", brief: "Independently verify the source and date for every price." };
   const b: Build = { ...emptyBuild(), product: "run", brief, run: { ...emptyBuild().run, mode: "task", minutes: "10", specialist } };
   assert.equal(readyToQuote(problemsOf(b, enabled)), true);
@@ -427,8 +429,10 @@ test("specialists require opt-in, a distinct free pool agent, approved work and 
   assert.ok(problemsOf({ ...b, agent: "12" }, enabled).terms.specialist);
   assert.ok(problemsOf({ ...b, agent: "13" }, enabled).terms.specialist);
   assert.ok(problemsOf({ ...b, workroom: true }, enabled).brief.workroom);
-  for (const pool of [null, [], ["12"], ["11", "13"]]) assert.ok(problemsOf(b, { ...enabled, pool }).terms.specialist);
+  for (const pool of [null, [], [{ agentId: "12" }], [{ agentId: "11" }, { agentId: "13" }]]) assert.ok(problemsOf(b, { ...enabled, pool }).terms.specialist);
   const changed = (patch: Partial<typeof specialist>) => ({ ...b, run: { ...b.run, specialist: { ...specialist, ...patch } } });
+  assert.ok(problemsOf(changed({ agent: "11" }), enabled).terms.specialist);
+  assert.equal(readyToQuote(problemsOf({ ...b, agent: "11" }, enabled)), true);
   for (const agent of ["", "0", "012", "1.5", "1".repeat(21)]) assert.ok(problemsOf(changed({ agent }), enabled).terms.specialist);
   for (const brief of ["x".repeat(19), "  short  ", "x".repeat(1501)]) assert.ok(problemsOf(changed({ brief }), enabled).terms.specialistBrief);
   for (const fee of ["", "0", "0.000000", "-1", "1e1", "1.0000001", "9".repeat(13)]) {

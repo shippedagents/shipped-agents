@@ -203,7 +203,7 @@ test("a job near its model budget is warned at four fifths of the room above one
   assert.equal(told.findIndex((t) => /This task has almost used its model budget\..*Only deliver is accepted from here on/s.test(t)), 6);
   assert.deepEqual(run.requests.map((r) => r.max_tokens), [
     // Working turns shrink so that the delivery after each keeps its room: the first fits at its full output.
-    64_000, 52_803, 39_069, 25_303, 11_430, 7_578,
+    64_000, 52_808, 39_075, 25_310, 11_438, 7_578,
     // Both final turns run at their full output, the first one written to its limit.
     64_000, 64_000,
   ]);
@@ -217,7 +217,7 @@ test("a budget that does not say its size, such as a seat's shared room, keeps w
   const run = setup(Array.from({ length: 10 }, () => turn), { limits: limits({ budget: room.budget, inputTokens: 100_000_000, outputTokens: 10_000_000 }), now: () => 2_000 });
   assert.equal((await run.go({ onTurn: room.record })).stop, "allowance");
   assert.equal(run.requests.length, 7, "0.41 USD a turn: every request while its smallest output fits");
-  assert.deepEqual(run.requests.map((r) => r.max_tokens), [64_000, 64_000, 64_000, 64_000, 60_496, 39_871, 19_199], "each asks for what the room holds, nothing kept back for a delivery");
+  assert.deepEqual(run.requests.map((r) => r.max_tokens), [64_000, 64_000, 64_000, 64_000, 60_504, 39_881, 19_210], "each asks for what the room holds, nothing kept back for a delivery");
   assert.ok(run.requests.every((r) => !systemTexts(r).some((t) => /almost used|Four fifths/.test(t))));
 });
 

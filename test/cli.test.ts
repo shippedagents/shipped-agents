@@ -83,6 +83,24 @@ function terminal(key: Hex | null, { answers = [] as string[], interactive = fal
 
 const taskIn = (text: string) => /Task\s+([0-9a-f-]{36})/.exec(text)![1]!;
 
+test("agents --available finds a free specialist with a single unsigned roster request", async () => {
+  const desk = fakeDesk();
+  const agents = [
+    { agentId: "1", takes: ["run"], free: true, specialistFree: false },
+    { agentId: "2", takes: ["run"], free: true, specialistFree: true },
+    { agentId: "3", takes: ["seat"], free: true },
+    { agentId: "4", takes: ["run"], free: false },
+  ];
+  desk.tamper.intercept = req => new URL(req.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const cli = terminal(null, { fetch: desk.fetch });
+  assert.equal(await cli.run(["agents", "--available", "specialist", "--json"]), EXIT.ok, cli.text());
+  assert.deepEqual(JSON.parse(cli.text()), [agents[1]]);
+  assert.equal(await cli.run(["agents", "2", "--available", "job"]), EXIT.usage);
+  assert.equal(await cli.run(["agents", "--available", "unknown"]), EXIT.usage);
+  assert.equal(desk.requests.length, 1);
+  assert.deepEqual(cli.asked, []);
+});
+
 test("a desk address that is wrong says what is wrong with it, where it came from and how to name another", async () => {
   let calls = 0;
   const failing = (code: string) => (async () => {

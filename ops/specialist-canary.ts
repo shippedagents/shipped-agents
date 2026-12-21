@@ -16,7 +16,7 @@ const help = `node ops/specialist-canary.ts [--pins FILE] [--lead ID] [--special
   Eight minutes at up to 0.1 USDG plus a 0.2 USDG specialist fee. No paid APIs.
   To check an existing public delivery without paying again, use --verify TASK_ID --terms-hash HASH.`;
 const source = "https://www.rfc-editor.org/rfc/rfc2606.txt";
-const brief = "Prepare a short guide for documentation writers. First hire the approved specialist once using hire_agent with no arguments. Check their evidence and list all four reserved top-level domains with leading dots. Explain which to use for documentation and cite the RFC URL. Omit names, addresses and wallet information.";
+const brief = `Write a short guide for documentation writers to the four reserved top-level domains in RFC 2606. Start with the source check from the specialist included in this commission. Use the desk's built-in hire_agent tool once with no arguments to obtain it. The specialist fee is already reserved separately in the signed hire. Make no API purchases or other payments. Check the evidence, list each domain with its leading dot, explain which one to use in documentation and cite ${source}. Omit names, addresses and wallet information.`;
 const assignment = `Read ${source} using http_request. In your body, cite section 2 and its URL, list all four reserved top-level domains with their leading dots, and explain each intended use. Omit personal and contact information.`;
 const minutes = 8;
 const fee = "0.2";

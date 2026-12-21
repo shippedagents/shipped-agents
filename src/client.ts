@@ -371,12 +371,15 @@ export function createClient(options: ClientOptions = {}) {
   };
   const chain = (): PublicClient => (reads ??= createPublicClient({ transport: chainTransport() }) as PublicClient);
 
-  async function facts(): Promise<Facts> {
+  async function facts(refresh = false): Promise<Facts> {
+    const cached = config;
     config ??= api.get<DeskConfig>("/v1/config").catch((error: unknown) => {
       config = null;
       throw error;
     });
-    const c = await config;
+    const c = refresh && cached && (await cached).runMeter?.remaining !== undefined
+      ? await api.get<DeskConfig>("/v1/config")
+      : await config;
     // Every message signed to read or act names the desk it is for; a desk that names another could pass them on to it.
     const named = deskName(c.publicUrl);
     if (!sameDesk(named, options.publicUrl ?? desk)) {
@@ -2162,7 +2165,7 @@ export function createClient(options: ClientOptions = {}) {
 
   return {
     desk,
-    config: async () => (await facts()).config,
+    config: async () => (await facts(true)).config,
     address: async () => (await wallet()).address,
     /** USDG, in base units, this client has signed to pay or fund so far. */
     spent: () => spent,

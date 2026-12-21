@@ -1105,9 +1105,23 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
 
 async function agents(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, {});
+  const { values, positionals } = parse(argv, { available: { type: "string" } });
   if (values.help || positionals.length > 1) return help(io, "agents", values.help ? EXIT.ok : EXIT.usage);
+  const role = values.available;
+  if (role !== undefined && (positionals.length || !["job", "run", "seat", "specialist"].includes(role))) {
+    throw new Usage("Use agents --available job, run, seat or specialist without an agent ID.");
+  }
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  if (role) {
+    const { agents } = await client.roster();
+    const available = agents.filter((a) => a.free && (role === "specialist"
+      ? a.takes.includes("run") && a.specialistFree !== false
+      : a.takes.some((product) => product === role)));
+    if (values.json) json(io, available);
+    else if (!available.length) io.out("No matching agents are available.");
+    else for (const agent of available) io.out(`${shown(agent.agentId)}  ${shown(agent.name)}`);
+    return EXIT.ok;
+  }
   if (positionals[0]) {
     const record = await client.agent(positionals[0]);
     if (values.json) json(io, record);
@@ -1600,9 +1614,13 @@ Example:
   agents: {
     summary: "List the desk's agents and their public records.",
     usage: `Usage: ${CLI} agents [agentId]
+       ${CLI} agents --available <job|run|seat|specialist>
+
+Use --available to search the current roster in one request. A quote confirms availability.
+Specialist hires also require runMeter.specialists on the desk.
 
 Example:
-  ${CLI} agents 12`,
+  ${CLI} agents --available specialist --json`,
     run: agents,
   },
   list: {

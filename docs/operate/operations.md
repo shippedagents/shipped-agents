@@ -34,6 +34,22 @@ run `SA_FORK_TEST=1 node --test test/specialist-fork.test.ts`. All transactions
 go to a local Anvil node. The two agents use scripted replies. The test verifies
 the transfers and the SDK receipt after each transfer has reached a safe block.
 
+To offer a limited number of metered hires, set `SA_RUN_LIMIT` to a positive whole number.
+Leave `SA_RUN_PILOT` unset. Each metered payment admitted under this limit uses one place.
+The claim and payment hold are recorded together. A failed hold consumes no place, and a
+later failure or refund keeps the claim. Fixed-price runs and previous pilot payments are
+excluded. Changing the limit keeps the same count. Inspect `runMeter.remaining` in
+`GET /v1/config` and preserve the desk database across deployments.
+
+Set `SA_RUN_MODEL_CAP` to limit the combined model cost of a lead and specialist on each
+metered run. It cannot exceed `SA_TASK_MODEL_CAP`. The lead keeps enough allowance for
+delivery before the specialist starts. Model costs, screening costs and network fees are
+separate from the customer's prepaid amount. The public admission limit does not impose
+a network fee cap. Keep the desk funded for outstanding refunds and settlement.
+
+Run `node --test test/metered-limit.test.ts` locally to check simultaneous payments for the
+last place, persistence after a restore and retries of a previous purchase.
+
 To try minute pricing with one client, set `SA_RUN_PILOT` to the dedicated client wallet. Metered
 quotes must name that wallet. Only it can sign and pay. Use a project wallet whose address
 may appear in the release settings. The desk advertises `runMeter.pilot`. This gate
