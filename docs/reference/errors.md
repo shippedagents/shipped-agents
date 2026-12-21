@@ -222,7 +222,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
 | `not_pinned` | Agent … has no pinned holding: SA_PINNED_HOLDINGS does not name it. (and 1 more) | `/v1/ops/holdings` |
 | `trading_off` | This desk does not take trading mandates. | `/v1/seats` |
-| `unavailable` | No manual OTC seller is enabled. (and 4 more) | `/v1/ops` |
+| `unavailable` | No manual OTC seller is enabled. (and 5 more) | `/v1/ops` |
 | `unknown_bundle` | No bundle has that id. Ask for one first. | `/v1/bundles/{bundleId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `unknown_topup` | This seat has no top-up with that id. Ask for one first. (and 2 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
@@ -242,7 +242,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `already_done` | Agent …'s holding was marked done while the buy was planned. Nothing was sent. (and 2 more) | `/v1/ops/holdings` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `bad_payment` | The worker or payment no longer matches the signed run. Nothing was charged. Ask for a new quote. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
-| `board_hold` | Only a job that needs the operator can be closed. (and 31 more) | `/v1/ops/board-auto`; `POST /v1/ops/board`; `POST /v1/ops/otc`; `/v1/ops` |
+| `board_hold` | Only a job that needs the operator can be closed. (and 39 more) | `/v1/ops/board-auto`; `POST /v1/ops/buyer`; `POST /v1/ops/board`; `POST /v1/ops/otc`; `POST /v1/ops/stock`; `/v1/ops` |
 | `bond_changed` | This hire no longer carries the bond its quote names. Nothing was …. Ask for a new quote, which says what it carries. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `busy` | Another restore check is in progress. (and 10 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops`; `/v1/ops/holdings` |
@@ -303,6 +303,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `quote_paid` | This quote is paid, so nothing more is staged for it. Upload the folder from the seat console's Skills tab once the seat is recorded. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `readers_disagree` | The chain readers do not agree at block …. Nothing was sent. Try again shortly. | `/v1/ops/holdings` |
+| `release_gas` | Pause the desk before renewing proofs. (and 3 more) | `/v1/ops`; `POST /v1/ops/renew-proofs` on a measured fleet release |
 | `releasing` | This seat is already being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `renewal_not_open` | This seat runs until …. Renewal opens … days before that. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -400,6 +401,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `paused` | This desk is not taking new work at the moment. Nothing was recorded or charged. Try again later: /v1/config shows paused false once it takes work again. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `pilot_gas` | The pilot fee allowance is unavailable. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
+| `release_gas` | Check the release measurement, runtime record, nonce and fee allowance before signing. | `POST /v1/ops/renew-proofs` on a measured fleet release |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
 | `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |

@@ -13,6 +13,9 @@ import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
 import { refundsOpen } from "./refunds.ts";
+import type { ReleaseGas } from "./release-gas.ts";
+import type { ReleaseStart } from "./release-start.ts";
+import { recoverRuntime } from "./release-proof.ts";
 import { OPEN_STATES } from "./revisions.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
@@ -112,6 +115,8 @@ interface PoolDeps {
   enclave: Enclave;
   store: Store;
   desk: PrivateKeyAccount;
+  release?: Pick<ReleaseGas, "lookup">;
+  renewal?: Pick<ReleaseStart, "enabled">;
   transport?: Transport;
   log?: Logger;
   dedicated?: { agentId: string; wallet: Address; reserve?: bigint };
@@ -124,7 +129,7 @@ interface PoolDeps {
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
+export function agentPool({ config, chains, keys, enclave, store, desk, release: budget, renewal, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
@@ -164,11 +169,16 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const binding = await reader.bindingOf(agentId);
     const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
     if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
-    const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
+    const pending = release && budget?.lookup(agentId.toString());
+    const served = pending ? pending.evidence : await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     const hash = evidenceHashOf(served);
     // A lost receipt leaves it uncertain which document the registry holds.
     recorded.delete(agentId.toString());
-    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString(), release }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
+    const uri = evidenceUri(config, agentId);
+    const receipt = pending
+      ? await recoverRuntime(store.db, chains.urls, pending, { agentId, binding, desk: desk.address, registry, measurement: enclave.composeHash, uri })
+      : await spending({ purpose: "evidence", agentId: agentId.toString(), release, evidence: served, evidenceHash: hash },
+          () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, uri, hash));
     store.tx(() => {
       store.agents.setEvidence(agentId.toString(), served);
       store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
@@ -326,6 +336,14 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     dedicated,
     boardReady,
     ready,
+    // A restart can leave an outstanding allowance while normal evidence refresh is still held.
+    expiredForCleanup(row: AgentRow) {
+      if (row.kind !== "pool" || row.status !== "idle" || !row.evidence || reserved(row)
+        || specialistBusy(row.agent_id) || rotating(row.agent_id)) return false;
+      const doc = JSON.parse(row.evidence);
+      return doc.composeHash === enclave.composeHash && Number.isSafeInteger(doc.createdAt) && doc.createdAt > 0
+        && evidenceState(row.evidence, enclave.composeHash) === "expired";
+    },
     rotate,
     /** Whether the agent's wallet is being rotated, which keeps it from new work. */
     rotating,
@@ -360,6 +378,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
      * seats within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
      */
     async keep(): Promise<void> {
+      if (renewal && !renewal.enabled()) return;
       await each(store.agents.list().filter((row) => row.status !== "retired"), AT_ONCE, async (row) => {
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");

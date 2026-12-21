@@ -6,8 +6,14 @@ import { test, type TestContext } from "node:test";
 import { bytesToHex, hexToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
+import { gasBook } from "../src/accounts.ts";
 import { archive, restoreBackup, saveBackup } from "../src/backup.ts";
 import { backupCheck, backupScratch, readBackup, verifyBackupReceipt } from "../src/backup-check.ts";
+import { saveActivation } from "../src/board/buyer-activation.ts";
+import { buyerLabel } from "../src/board/buyer-journal.ts";
+import { createWant } from "../src/board/buyer-wire.ts";
+import { zeniJob as reader } from "../src/board/contract.ts";
+import { stockLabel } from "../src/board/stock-journal.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { sha256Hex } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
@@ -270,6 +276,243 @@ test("the sealed enrollment, claim and paid journal must still match when the qu
   };
   await assert.rejects(check(await request(withoutJob)), { code: "bad_backup" });
   assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("the pool's names and per-agent board files must match through attestation", async (t) => {
+  const { snapshot, request, check, dataDir, enclave } = await fixture(t);
+  const names = join(dataDir, "board-names.sealed");
+  const journal = join(dataDir, "board-26970.sealed");
+  const before = await snapshot();
+  writeFileSync(names, "names");
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const enrolled = await snapshot();
+  writeFileSync(journal, "paid");
+  await assert.rejects(check(await request(enrolled)), { code: "bad_backup" });
+  const paid = await snapshot();
+  await check(await request(paid));
+  rmSync(journal);
+  await assert.rejects(check(await request(paid)), { code: "bad_backup" });
+  writeFileSync(journal, "paid");
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    writeFileSync(journal, "changed");
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(paid)), { code: "bad_backup" });
+});
+
+test("a pre-sale archive cannot replace the Reader's recorded offer", async (t) => {
+  const { snapshot, request, check, store, enclave } = await fixture(t);
+  const { db } = store;
+  db.exec("create table board_offers (job integer primary key, sealed blob not null)");
+  const before = await snapshot();
+  const write = db.prepare("insert or replace into board_offers values (?, ?)");
+  const offer = (posted: boolean) => enclave.sealer.seal(Buffer.from(JSON.stringify({ posted })), "board/otc/test");
+  write.run(reader.id, offer(false));
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    write.run(reader.id, offer(true));
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+});
+
+test("release recovery binds every reserved proof, nonce window and signed version", async (t) => {
+  const { snapshot, request, check, store, accounts, enclave } = await fixture(t);
+  const { db } = store;
+  const before = await snapshot();
+  gasBook(db);
+  db.exec(`create table release_window (slot integer primary key, measurement text, first_nonce integer);
+    create table release_gas (agent_id text primary key, nonce integer unique, call text, evidence text, kind text, gas integer, wei integer);
+    insert into release_window values (1, 'measurement', 12)`);
+  await check(await request(before));
+  db.exec("insert into release_gas values ('14', 12, 'call', 'evidence', 'legacy', 90000, 123)");
+  const sign = db.prepare("insert into gas (chain_id, wallet, nonce, tx, purpose, state, at) values (4663, ?, ?, ?, 'evidence', 'sent', 1)");
+  const wallet = accounts.desk.toLowerCase();
+  sign.run(accounts.till.toLowerCase(), 12, sha256Hex("other wallet"));
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  sign.run(wallet, 12, sha256Hex("first"));
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const first = await snapshot();
+  sign.run(wallet, 13, sha256Hex("other nonce"));
+  await check(await request(first));
+  db.exec("update release_gas set evidence = 'different'");
+  await assert.rejects(check(await request(first)), { code: "bad_backup" });
+  db.exec("update release_gas set evidence = 'evidence'; update release_window set first_nonce = 13");
+  await assert.rejects(check(await request(first)), { code: "bad_backup" });
+  db.exec("update release_window set first_nonce = 12");
+  sign.run(wallet, 12, sha256Hex("replacement"));
+  await assert.rejects(check(await request(first)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    db.exec("update release_gas set wei = wei + 1");
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+});
+
+test("restore binds a completed handback to this measurement through attestation", async t => {
+  const { snapshot, request, check, store, accounts, enclave } = await fixture(t);
+  const { db } = store;
+  enclave.composeHash = sha256Hex("release");
+  const before = await snapshot();
+  db.exec("create table release_handback (slot integer primary key, measurement text not null)");
+  await check(await request(before));
+  const mark = db.prepare("insert or replace into release_handback values (1, ?)");
+  mark.run(enclave.composeHash);
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  gasBook(db);
+  db.exec(`create table release_window (slot integer primary key, measurement text, first_nonce integer);
+    create table release_gas (agent_id text primary key, nonce integer unique, call text, evidence text, kind text, gas integer, wei integer);
+    with recursive ids(i) as (values(1) union all select i+1 from ids where i < 1100)
+    insert into release_gas select cast(i as text), i, 'call', 'evidence', 'legacy', 90000, 123 from ids;`);
+  db.prepare("insert into release_window values (1, ?, 1)").run(enclave.composeHash);
+  db.prepare(`insert into gas (chain_id, wallet, nonce, tx, purpose, state, at)
+    select 4663, ?, nonce, printf('0x%064x',nonce), 'evidence', 'sent', 1 from release_gas`).run(accounts.desk.toLowerCase());
+  mark.run(sha256Hex("another release"));
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  db.exec("delete from release_handback");
+  const unconfirmed = await snapshot();
+  await check(await request(unconfirmed));
+  mark.run(enclave.composeHash);
+  await assert.rejects(check(await request(unconfirmed)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    db.exec("delete from release_handback");
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+});
+
+test("only a missing or empty stock journal is compatible with a pre-stock desk", async (t) => {
+  const { snapshot, request, check, store } = await fixture(t);
+  const { db } = store;
+  db.exec("create table board_stock (agent integer primary key, sealed blob not null)");
+  const empty = await snapshot();
+  db.exec("alter table board_stock rename column sealed to obsolete");
+  const malformed = await snapshot();
+  db.exec("drop table board_stock");
+  await check(await request(empty));
+  await assert.rejects(check(await request(malformed)), { code: "bad_backup" });
+});
+
+test("matching sealed stock rows must be readable by the Reader", async (t) => {
+  const { snapshot, request, check, store, enclave } = await fixture(t);
+  const { db } = store;
+  db.exec("create table board_stock (agent integer primary key, sealed blob not null)");
+  const write = db.prepare("insert or replace into board_stock (agent, sealed) values (?, ?)");
+  const seal = (value: object, label = stockLabel) => enclave.sealer.seal(Buffer.from(JSON.stringify(value)), label);
+  const empty = { applications: {} };
+  const valid = seal(empty);
+  write.run(reader.agentId, valid);
+  await check(await request(await snapshot()));
+  write.run(14, valid);
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  db.prepare("delete from board_stock where agent = ?").run(reader.agentId);
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  db.exec("delete from board_stock");
+  for (const sealed of [seal(empty, "board/stock/test"), seal({ ...empty, active: 17 }),
+    enclave.sealer.seal(Buffer.from("invalid"), stockLabel), valid.subarray(0, -1)]) {
+    write.run(reader.agentId, sealed);
+    await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  }
+});
+
+test("a restore check requires the same sealed stock journals through attestation", async (t) => {
+  const { snapshot, request, check, store, scratch, enclave } = await fixture(t);
+  const { db } = store;
+  const before = await snapshot();
+  db.exec("create table board_stock (agent integer primary key, sealed blob not null)");
+  await check(await request(before));
+  const empty = await snapshot();
+  const write = db.prepare("insert or replace into board_stock (agent, sealed) values (?, ?)");
+  const application = { job: 17, quote: sha256Hex("terms"), acknowledged: true, transactions: [] };
+  const seal = (app: object) => enclave.sealer.seal(Buffer.from(JSON.stringify({
+    confirmed: sha256Hex("confirmed"), joinedAt: 123, active: 17, applications: { 17: app },
+  })), stockLabel);
+  const applied = seal(application);
+  const delivered = seal({ ...application, report: sha256Hex("report"), uploaded: true,
+    transactions: [{ action: "deliver", hash: sha256Hex("tx"), nonce: 0, at: 456, wei: "123" }],
+  });
+  write.run(reader.agentId, applied);
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  await assert.rejects(check(await request(empty)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  db.exec("update board_stock set agent = 15");
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+  db.exec("delete from board_stock");
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+  write.run(reader.agentId, delivered);
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+
+  write.run(reader.agentId, applied);
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    write.run(reader.agentId, delivered);
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("buyer backups require a readable request and the same sealed record through attestation", async (t) => {
+  const { snapshot, request, check, store, enclave } = await fixture(t);
+  const { db } = store;
+  const before = await snapshot();
+  db.exec("create table board_buyer (agent integer primary key, sealed blob not null)");
+  await check(await request(before));
+  const empty = await snapshot();
+  const write = db.prepare("insert or replace into board_buyer values (?, ?)");
+  const seal = (value: object) => enclave.sealer.seal(Buffer.from(JSON.stringify(value)), buyerLabel);
+  const pending = {
+    state: createWant(250_000n, 123), seller: "0x0000000000000000000000000000000000000001",
+    confirmation: sha256Hex("confirmed"), gasWei: "50000000000000", posted: false, transactions: [],
+  };
+  write.run(reader.agentId, seal({ ...pending, report: "sent" }));
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  const sealed = seal(pending);
+  write.run(reader.agentId, sealed);
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  await assert.rejects(check(await request(empty)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  write.run(reader.agentId, seal(pending));
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+
+  write.run(reader.agentId, sealed);
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    write.run(reader.agentId, seal({ ...pending, posted: true }));
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
+});
+
+test("a buyer activation must match the sealed approval through attestation", async t => {
+  const { snapshot, request, check, store, enclave } = await fixture(t);
+  const before = await snapshot();
+  const activate = (expires: number) => saveActivation(store.db, enclave.sealer, {
+    measurement: sha256Hex("release"), wallet: reader.wallet, seller: "0x0000000000000000000000000000000000000001",
+    nonce: 8, usdg: "10350000", amzn: "0", maxUSDG: "0.25", gasWei: "50000000000000", expires, confirmation: sha256Hex("owner"), scope: "buy-0.001-AMZN",
+  });
+  activate(123);
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const current = await snapshot();
+  await check(await request(current));
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    activate(456);
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(current)), { code: "bad_backup" });
 });
 
 test("rejects links, empty files and oversized board files, even for matching bytes", async (t) => {

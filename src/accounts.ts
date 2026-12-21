@@ -114,6 +114,7 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       try {
         run("insert into gas (chain_id, tx, wallet, nonce, purpose, task_id, agent_id, state, at) values (?, ?, ?, ?, ?, ?, ?, 'sent', ?) on conflict do nothing", chainId, hash.toLowerCase(), wallet.toLowerCase(), nonce, use?.purpose ?? "other", use?.taskId ?? null, use?.agentId ?? null, clock());
       } catch (error) {
+        if (use?.release && use.evidence) throw error;
         log.warn("gas: a signed transaction was not booked", { tx: hash, error });
       }
     },
