@@ -15,6 +15,7 @@ import { checkRun } from "./runreport.ts";
 import { envelopeOf, type Deliverable } from "./envelope.ts";
 import { verifiesSpecialist } from "./specialist-proof.ts";
 import { matchesRunBill, runSeconds } from "./meter.ts";
+import { admitRun, runCount, runLimitReached } from "./metered-limit.ts";
 import { DeskError } from "./errors.ts";
 import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -401,11 +402,12 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     return parsed.data;
   }
 
-  function checkPilot(wallet: string) {
+  function checkMeter(wallet: string) {
     if (config.runPilot && !isAddressEqual(config.runPilot, getAddress(wallet))) {
       throw new DeskError(403, "not_invited", "Only the pilot wallet can request and pay for metered work. Fixed-price runs are still available.");
     }
     pilot?.available();
+    if (config.runLimit !== undefined && runCount(store) >= config.runLimit) throw runLimitReached();
   }
 
   /** What refuses a quote before anything is looked up for it, the client's key included. */
@@ -417,7 +419,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
     // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
     if (!renewing) invited(request.client);
-    if (request.product === "run" && request.minutes !== undefined) checkPilot(request.client);
+    if (request.product === "run" && request.minutes !== undefined) checkMeter(request.client);
     if (!admitted) admitQuote(request.client, caller);
   }
 
@@ -637,7 +639,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     if (termsOfRow(row).review?.reviewer === "council" && !config.councilReadsStepOne) throw new DeskError(400, "council_unavailable", COUNCIL_UNAVAILABLE);
     refuseWallet(client, "client", route);
     if (!renewal(row)) invited(client);
-    if (row.product === "run" && publicTermsOf(row).meter) checkPilot(client);
+    if (row.product === "run" && publicTermsOf(row).meter) checkMeter(client);
     admit(client);
     // A job under the hire minimum is taken only when its signed terms carry the invitation, the invited route is still
     // on and its client is still on the list.
@@ -648,11 +650,16 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     if (unsent) throw new DeskError(409, "inputs_missing", unsent);
   }
 
-  /**
-   * The catalog skills a quote names, each at its version and hash, are what the agent loads; one no longer offered
-   * at that version stops the hire before anything is recorded or charged, so the client reviews what is listed now.
-   */
   function stillOffered(terms: Terms) {
+    const meter = terms.meter;
+    const offer = config.runMeter;
+    if (terms.product === "run" && meter && (
+      !offer || meter.perMinute !== offer.perMinute || meter.minutes < offer.minMinutes || meter.minutes > offer.maxMinutes ||
+      meter.payout !== offer.payout || (meter.specialist && !offer.specialists) ||
+      (terms.mode === "task" && (!offer.tasks || BigInt(meter.apiBudget ?? "0") > BigInt(offer.apiMax ?? "0")))
+    )) {
+      throw new DeskError(409, "meter_changed", "The desk no longer offers the metered terms on this quote. Nothing was charged. Ask for a new quote.");
+    }
     for (const pin of terms.catalog ?? []) {
       const at = catalog?.skillAt(pin.id, pin.version);
       if (at && at.hash.toLowerCase() === pin.hash.toLowerCase()) continue;
@@ -1085,19 +1092,20 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     // A paid hire is gated by its payer as well as its client, before the payment settles.
     if (!renewal(row)) invited(parsed.data.authorization.from);
     if (row.product === "run" && publicTermsOf(row).meter) {
-      checkPilot(parsed.data.authorization.from);
+      checkMeter(parsed.data.authorization.from);
       if (config.runPilot && !pilot) throw new DeskError(503, "pilot_gas", "The pilot fee allowance is unavailable.");
       await pilot?.checkFunds();
     }
     const block = await reads.getBlockNumber();
     const id = randomUUID();
+    const payment = paymentIdOf(parsed.data.authorization);
     const renewing = renewal(row);
     const seat = row.product === "seat" && !renewing;
     store.tx(() => {
       if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
       const agent = usable(row.agent_id);
       const terms = row.product === "run" ? publicTermsOf(row) : null;
-      if (terms?.meter) pilot?.admit(id, paymentIdOf(parsed.data.authorization));
+      if (terms?.meter) pilot?.admit(id, payment);
       const direct = terms?.meter?.payout === "agent";
       const specialist = terms?.meter?.specialist;
       if (specialist && (!direct || terms.mode !== "task" || specialist.agentId === row.agent_id || specialistFor(specialist.agentId).account.address !== specialist.wallet)) {
@@ -1114,8 +1122,9 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
       const stale = renewing ? renewalFits(row) : null;
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
       takeUp(row.client);
-      store.tasks.add({ id, product: row.product, quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: paymentIdOf(parsed.data.authorization), signature, parent: null, brief: null, state: "paying" });
       try {
+        if (terms?.meter && config.runLimit !== undefined) admitRun(store, config.runLimit, id, payment, taskModelNanos(config, terms));
+        store.tasks.add({ id, product: row.product, quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: payment, signature, parent: null, brief: null, state: "paying" });
         till.hold({ taskId: id, quoteId, payload: parsed.data, block, ...(direct ? { agentWallet: terms.agentWallet, specialist } : {}) });
       } catch (error) {
         if (/UNIQUE/.test((error as Error).message)) throw new DeskError(409, "payment_used", "That payment authorization was already used. Nothing more was charged. Pay again from your wallet.");

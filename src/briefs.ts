@@ -60,7 +60,12 @@ export function draftsOf(request: DraftRequest, { prices, runMeter, workerBondBp
       const price = taskPrice(request, { prices, runMeter });
       const meter = runMeterFor(request, runMeter);
       const lead: Draft = { product: "run", title: runTitle(request), brief, docsUrl: docsUrl ?? null, ...(request.mode ? { mode: request.mode, skills: request.skills ?? [] } : {}), own: [price], ...(meter ? { meter } : {}) };
-      return specialist ? [lead, { ...lead, brief: specialist.brief, skills: [] }] : [lead];
+      if (!specialist || !meter) return [lead];
+      const reserved = { agentId: specialist.agent, fee: usdgToUnits(specialist.fee, "specialist.fee").toString() };
+      return [
+        { ...lead, meter: { ...meter, specialist: reserved } },
+        { ...lead, brief: specialist.brief, skills: [], forSpecialist: reserved, meter: { minutes: meter.minutes, perMinute: meter.perMinute, apiBudget: "0" } },
+      ];
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
       throw error;

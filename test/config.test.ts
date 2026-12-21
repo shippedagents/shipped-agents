@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configWith, DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, publicView, taskModelNanos } from "../src/config.ts";
 import { emailSettings } from "../src/email.ts";
 import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
@@ -199,4 +199,26 @@ test("SA_SIGN_DOMAINS lists the domains agents sign typed data under and the mes
     assert.throws(domains([{ ...domain, types: { Letter: text } }]), { message: `SA_SIGN_DOMAINS domain 1: types.Letter is not Letter's EIP-712 type string: ${why}.` }, String(text));
   }
   assert.throws(domains([domain, { ...domain, salt: salt.toUpperCase().replace("0X", "0x"), types: { Note: "Note(string body)" } }]), { message: "SA_SIGN_DOMAINS domain 2 is listed already: list every message type of a domain in its one entry." });
+});
+
+test("metered runs may have a smaller model allowance and their own admission limit", () => {
+  const options = {
+    SA_MODEL: "claude-sonnet-5-5", SA_MAX_TOKENS_PER_TURN: "8192", SA_TASK_MODEL_CAP: "12.5",
+    SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_LIMIT: "10", SA_RUN_MODEL_CAP: "1", SA_RUN_PAYOUT: "agent", SA_CAPS: "[]",
+  };
+  const config = load(options)();
+  assert.equal(config.runLimit, 10);
+  assert.equal(config.runMeter?.apiMax, undefined);
+  const fixed = { product: "run", price: { amount: "25000000" } };
+  assert.equal(taskModelNanos(config, fixed), 12_500_000_000);
+  assert.equal(taskModelNanos(config, { ...fixed, meter: { minutes: 8 } }), 1_000_000_000);
+  for (const limit of ["0", "", "-1", "1.5", "9007199254740992"]) {
+    assert.throws(load({ ...options, SA_RUN_LIMIT: limit }), /SA_RUN_LIMIT/);
+  }
+  assert.throws(load({ SA_RUN_LIMIT: "10" }), /SA_PRICE_RUN_MINUTE/);
+  assert.throws(load({ ...options, SA_RUN_PILOT: USDG }), /SA_RUN_PILOT/);
+  assert.throws(load({ SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_MODEL_CAP: "1" }), /SA_TASK_MODEL_CAP/);
+  for (const cap of ["0", "0.01", "12.500001"]) {
+    assert.throws(load({ ...options, SA_RUN_MODEL_CAP: cap }), /SA_RUN_MODEL_CAP/);
+  }
 });

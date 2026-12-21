@@ -5,7 +5,7 @@
 import { formatUnits, type Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
-import { AGENT_ID, checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, offersSpecialists, openFor, runRequest, seatRequest, specialistFee, spread, taskApiMax, taskFields, type Errors, type JobForm, type RunForm } from "./hire.ts";
+import { AGENT_ID, checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, offersSpecialists, openFor, runRequest, seatRequest, specialistFee, spread, taskApiMax, taskFields, type Errors, type JobForm, type RunForm, type RunPool } from "./hire.ts";
 import { dateTime, jobMinimum, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
@@ -285,7 +285,7 @@ export interface Context {
   /** Chosen catalog skills that ask for secrets, which only a seat holds. */
   keyed?: readonly string[];
   /** Free pool agents, while choosing a lead and a specialist. Null while reading the roster. */
-  pool?: readonly string[] | null;
+  pool?: RunPool | null;
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */

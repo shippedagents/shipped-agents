@@ -1,5 +1,5 @@
 import type { SkillRecord } from "./skills/seat.ts";
-import type { AgentRow, Store } from "./store.ts";
+import { LIVE, type AgentRow, type Store } from "./store.ts";
 import type { RosterEntry } from "./shapes.ts";
 
 /** What each kind of agent takes on: the pool agent jobs and runs, a seat agent one client's month at a time. */
@@ -137,23 +137,30 @@ export function runRecords({ db }: Pick<Store, "db">, only?: string) {
 /** Every agent of the desk but those retired, by id. */
 export function roster({ store, skills, ready }: { store: Store; ready: AgentReady; skills: (agentId: string) => SkillRecord }): RosterEntry[] {
   const runs = runRecords(store);
+  // A lead can queue more work, but a specialist must have no live assignment.
+  const active = store.db.prepare(`select distinct agent_id from tasks where state in (${LIVE.map(() => "?").join(",")})`);
+  const busy = new Set(active.all(...LIVE).map(row => row.agent_id));
   const count = (sql: string, agentId: string) => (store.db.prepare(sql).get(agentId) as { n: number }).n;
   return store.agents
     .list()
     .filter((row) => row.status !== "retired")
-    .map((row) => ({
-      agentId: row.agent_id,
-      name: agentName(row.agent_id),
-      takes: row.kind === "pool" && ready(row, "run") && !ready(row, "job") ? ["run"] : TAKES[row.kind],
-      free: freeFor(row, row.kind === "pool" ? "run" : "seat", ready),
-      skills: held(row) ? [] : skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
-      record: {
-        since: row.created_at,
-        ...(row.kind === "pool" && runs.has(row.agent_id) ? { runs: runs.get(row.agent_id) } : {}),
-        jobsAccepted: count("select count(*) as n from tasks where agent_id = ? and product = 'job' and state = 'paid'", row.agent_id),
-        jobsRefunded: count("select count(*) as n from tasks where agent_id = ? and product = 'job' and state = 'refunded'", row.agent_id),
-        runsDelivered: count("select count(*) as n from tasks where agent_id = ? and product = 'run' and state = 'delivered'", row.agent_id),
-        seatMonths: count("select count(*) as n from seat_periods where agent_id = ?", row.agent_id),
-      },
-    }));
+    .map((row) => {
+      const free = freeFor(row, row.kind === "pool" ? "run" : "seat", ready);
+      return {
+        agentId: row.agent_id,
+        name: agentName(row.agent_id),
+        takes: row.kind === "pool" && free && !ready(row, "job") ? ["run"] : TAKES[row.kind],
+        free,
+        ...(row.kind === "pool" ? { specialistFree: free && !busy.has(row.agent_id) } : {}),
+        skills: held(row) ? [] : skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
+        record: {
+          since: row.created_at,
+          ...(row.kind === "pool" && runs.has(row.agent_id) ? { runs: runs.get(row.agent_id) } : {}),
+          jobsAccepted: count("select count(*) as n from tasks where agent_id = ? and product = 'job' and state = 'paid'", row.agent_id),
+          jobsRefunded: count("select count(*) as n from tasks where agent_id = ? and product = 'job' and state = 'refunded'", row.agent_id),
+          runsDelivered: count("select count(*) as n from tasks where agent_id = ? and product = 'run' and state = 'delivered'", row.agent_id),
+          seatMonths: count("select count(*) as n from seat_periods where agent_id = ?", row.agent_id),
+        },
+      };
+    });
 }

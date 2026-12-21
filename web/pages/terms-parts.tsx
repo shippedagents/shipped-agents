@@ -228,7 +228,7 @@ function SpecialistFields({ build, update, err, pool }: StepProps & { pool: Rost
   const put = (patch: Partial<NonNullable<typeof specialist>>) => {
     if (specialist) update({ run: { ...run, specialist: { ...specialist, ...patch } } });
   };
-  const choices = pool?.filter((a) => a.agentId !== build.agent) ?? [];
+  const choices = pool?.filter((a) => a.agentId !== build.agent && a.specialistFree !== false) ?? [];
   const selected = choices.find((a) => a.agentId === specialist?.agent);
   const total = dueNow(build, config, null).units;
   const fee = specialist && specialistFee(specialist.fee);
@@ -252,7 +252,7 @@ function SpecialistFields({ build, update, err, pool }: StepProps & { pool: Rost
             </select>
           </Field>
           {pool === null && offered && <p role="status">Reading available agents…</p>}
-          {pool && pool.length < 2 && <p class="field-hint">Two free agents are required. Remove the specialist or try again later.</p>}
+          {pool && (pool.length < 2 || !choices.length) && <p class="field-hint">You need a lead and a separate specialist with no active assignments. Remove the specialist or try again later.</p>}
           {selected && <AgentRecord agent={selected} />}
           <Field id="c-specialistBrief" label="Specialist brief" hint="Write the exact task this agent may receive. Include what to check and what to return." count={{ n: specialist.brief.trim().length, max: LIMITS.brief[1] }} error={err("specialistBrief")}>
             <textarea rows={4} {...described("c-specialistBrief", { hint: true, error: err("specialistBrief") })} value={specialist.brief} maxLength={LIMITS.brief[1]} onInput={(e) => put({ brief: e.currentTarget.value })} />
@@ -303,6 +303,7 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
         {(task || meter || run.minutes !== undefined) && (
           <fieldset class="stack-sm">
             <legend>{task ? "Time and API limits" : "How to pay for the run"}</legend>
+            {meter?.remaining !== undefined && <p>{meter.remaining === 0 ? "No metered runs remain." : `${meter.remaining} metered ${meter.remaining === 1 ? "run" : "runs"} left. A quote does not reserve one.`}</p>}
             {task ? (
               <p>{meter?.tasks ? `${usdg(meter.perMinute)} per started minute. Queue time and report checks are free. The receipt shows time used, the charge and any refund.` : "This desk does not take one-off tasks."}</p>
             ) : <div class="choices" data-cols="2">
@@ -313,7 +314,7 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
               </label>
               {meter && (
                 <label class="choice">
-                  <input type="radio" name="c-pricing" checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
+                  <input type="radio" name="c-pricing" disabled={meter.remaining === 0} checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
                   <strong>By the minute</strong>
                   <span class="muted">{usdg(meter.perMinute)} per started minute. Queue time and the desk’s report checks are free.</span>
                 </label>

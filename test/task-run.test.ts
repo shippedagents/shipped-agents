@@ -127,7 +127,7 @@ test("one-off task settlement", async (t) => {
       return;
     }
     assert.equal(row.state, "delivered", row.error ?? "");
-    assert.ok(tools.includes("http_request"));
+    assert.ok(!tools.includes("http_request"));
     assert.ok(!tools.some((name) => /transfer|sign_|card_/.test(name)));
     assert.deepEqual(checkReport(row.report!, envelopeOf(row.report!)), []);
     assert.equal(JSON.parse(row.report!).deliverable.meter.charge, "200000");

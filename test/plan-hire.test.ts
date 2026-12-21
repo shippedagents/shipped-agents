@@ -81,6 +81,19 @@ test("the specialist ceiling includes the API allowance and fee once and never p
   assert.equal(desk.requests.filter(r => new URL(r.url).pathname === "/v1/agents").length, 2);
 });
 
+test("an agent with a live assignment can still lead but cannot be the planned specialist", async () => {
+  const { desk, client } = setup();
+  const agents = ["1", "2"].map(agentId => ({ agentId, free: true, takes: ["run"], specialistFree: agentId === "2" }));
+  desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const plan = (agent: string) => planHire(client, { ...task, specialist: { agent, fee: "0.2" } });
+  const blocked = await plan("1");
+  assert.equal(blocked.available, 1);
+  assert.deepEqual(blocked.blockers, ["The selected specialist is unavailable."]);
+  const ready = await plan("2");
+  assert.equal(ready.available, 1);
+  assert.deepEqual(ready.blockers, []);
+});
+
 test("a task plan includes just the selected workers' track records from its availability check", async () => {
   const { desk, client } = setup();
   const lead = { open: 1, timed: 2, medianStartSeconds: 9, medianDeliverySeconds: 65, paidLeads: 2, leadPaid: "900000", paidSpecialistCalls: 0, specialistPaid: "0" };
@@ -114,4 +127,16 @@ test("specialist planning checks the published offer, distinct workers and stand
     disabled.desk.tamper.config = config => ({ ...config, runMeter: { ...disabled.desk.config.runMeter, ...change } });
     await assert.rejects(planHire(disabled.client, { ...task, specialist }), { code: "specialist_unavailable" });
   }
+});
+
+test("a full metered desk can still take fixed-price runs", async () => {
+  const { desk, client } = setup();
+  let remaining = 1;
+  desk.tamper.config = config => ({ ...config, takesWork: true, runMeter: { ...desk.config.runMeter, remaining } });
+  assert.equal((await planHire(client, task)).meter?.remaining, 1);
+  remaining = 0;
+  const plan = await planHire(client, task);
+  assert.equal(plan.meter?.remaining, 0);
+  assert.match(plan.blockers.join(" "), /No metered runs remain/);
+  assert.deepEqual((await planHire(client, { product: "run" })).blockers, []);
 });
