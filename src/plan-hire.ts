@@ -81,16 +81,20 @@ export async function planHire(client: Pick<ShippedAgents, "config" | "roster" |
     available = (await client.capacity()).agents;
   } else {
     const { agents } = await client.roster();
-    const free = new Set<string>();
+    const free = new Map<string, RosterEntry>();
     const lead = query.get("agent");
     for (const a of agents) {
       if (!a.takes.includes(product)) continue;
-      if (a.free) free.add(a.agentId);
+      if (a.free) free.set(a.agentId, a);
       if (!a.record?.runs) continue;
       if (a.agentId === lead) trackRecords.lead = a.record.runs;
       if (a.agentId === specialistPlan?.agentId) trackRecords.specialist = a.record.runs;
     }
-    if (specialistPlan && !free.delete(specialistPlan.agentId)) blockers.push("The selected specialist is unavailable.");
+    if (specialistPlan) {
+      const chosen = free.get(specialistPlan.agentId);
+      if (!chosen || chosen.specialistFree === false) blockers.push("The selected specialist is unavailable.");
+      free.delete(specialistPlan.agentId);
+    }
     available = lead ? Number(free.has(lead)) : free.size;
   }
   if (config.paused) blockers.push("The desk has paused new hires.");

@@ -29938,6 +29938,10 @@
                             "type": "boolean",
                             "description": "Whether it can be quoted for what it takes now: a seat agent nobody holds or is paying for, or the pool agent while it takes work."
                           },
+                          "specialistFree": {
+                            "description": "Whether this pool agent is free of live assignments and can be chosen as a specialist where runMeter.specialists is enabled.",
+                            "type": "boolean"
+                          },
                           "skills": {
                             "type": "array",
                             "items": {

@@ -137,7 +137,7 @@ function BuildSheet({ renew, fragment, fields }: ConsoleProps & { fields: HireFi
     return () => { live = false; };
   }, [anon, choosing]);
   // Once a quote names both agents, its own reservation can change their roster availability.
-  const available = useMemo(() => choosing && !hire ? pool?.map((a) => a.agentId) ?? null : undefined, [choosing, pool, hire]);
+  const available = choosing && !hire ? pool : undefined;
   const skilled = takesSkills(build);
   const catalog = useCatalog(skilled);
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);

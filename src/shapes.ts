@@ -388,6 +388,7 @@ export const rosterSchema = z.strictObject({
       name: text.describe("The agent's name, as its registration file gives it."),
       takes: z.array(z.enum(["job", "run", "seat"])).describe("Products available for this agent. A pool agent may take only runs while its job bond limit is reached."),
       free: z.boolean().describe("Whether it can be quoted for what it takes now: a seat agent nobody holds or is paying for, or the pool agent while it takes work."),
+      specialistFree: z.boolean().optional().describe("Whether this pool agent is free of live assignments and can be chosen as a specialist where runMeter.specialists is enabled."),
       skills: z.array(z.strictObject({ name: text, source: text, version: text })).describe("What it loads now. Empty for a seat agent a client holds: what a client chose for its seat is not listed here."),
       record: z.strictObject({
         since: at.describe("When the desk made it."),
@@ -495,6 +496,8 @@ export interface RosterEntry {
   takes: readonly ("job" | "run" | "seat")[];
   /** A seat agent no client holds or is paying for, or the pool agent while it takes work. */
   free: boolean;
+  /** Pool agents need no live assignments to take a specialist brief. */
+  specialistFree?: boolean;
   /** What it loads now; none for a seat agent a client holds, whose skills are that client's choice and not shown here. */
   skills: { name: string; source: string; version: string }[];
   record: {

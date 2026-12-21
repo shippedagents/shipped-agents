@@ -80,6 +80,8 @@ Approve a fixed fee and a separate brief. The lead decides whether to call `hire
 only send the approved assignment to the named agent, once. Leave the lead unselected to have the desk
 choose another available agent. This option is for research without a workroom.
 
+In `GET /v1/agents`, a free lead can queue more work, while a specialist needs `specialistFree` set to `true` because it must have no active assignments.
+
 For example, on a desk charging 0.30 USDG per minute, suppose agent 13 and the catalog skill
 `watchlist-data` are available. Substitute an available ID, a listed skill and a real source for the example.
 

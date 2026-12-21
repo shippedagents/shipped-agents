@@ -4,6 +4,7 @@
 import { getAddress, isAddress, type Address } from "viem";
 import { councilFloor, type DeskConfig, type QuoteInput } from "../src/client/checks.ts";
 import type { Hire } from "../src/client.ts";
+import type { RosterEntry } from "../src/shapes.ts";
 import { jobMinimum, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import type { CheckForm } from "./workroom.ts";
@@ -211,8 +212,10 @@ export function specialistFee(value: string) {
   return USDG_AMOUNT.test(fee) && /[1-9]/.test(fee) ? units(fee) : null;
 }
 
+export type RunPool = readonly Pick<RosterEntry, "agentId" | "specialistFree">[];
+
 export function checkRun(form: RunForm, { client, runMeter, skills = [], lead, pool }: {
-  client: Address | null; runMeter?: DeskConfig["runMeter"]; skills?: readonly string[]; lead?: string | null; pool?: readonly string[] | null;
+  client: Address | null; runMeter?: DeskConfig["runMeter"]; skills?: readonly string[]; lead?: string | null; pool?: RunPool | null;
 }): Errors {
   const errors: Errors = {};
   const task = form.mode === "task";
@@ -233,8 +236,8 @@ export function checkRun(form: RunForm, { client, runMeter, skills = [], lead, p
       else if (!AGENT_ID.test(agent)) errors.specialist = "Choose a specialist.";
       else if (lead?.replace(/^0+/, "") === agent) errors.specialist = "Choose a specialist other than the lead agent.";
       else if (pool === null) errors.specialist = "Checking available agents.";
-      else if (pool && (pool.length < 2 || !pool.includes(agent))) errors.specialist = "Two different agents must be available. Choose a free specialist or remove the specialist.";
-      else if (pool && lead && !pool.includes(lead)) errors.specialist = "Choose a free lead under Engagement or let the desk pick one.";
+      else if (pool && (pool.length < 2 || !pool.some(a => a.agentId === agent && a.specialistFree !== false))) errors.specialist = "Two different agents must be available. Choose a free specialist or remove the specialist.";
+      else if (pool && lead && !pool.some(a => a.agentId === lead)) errors.specialist = "Choose a free lead under Engagement or let the desk pick one.";
       if (specialistFee(fee) === null) errors.specialistFee = "Enter a positive fee in USDG with up to six decimal places.";
       const problem = length(brief, LIMITS.brief, "specialist brief");
       if (problem) errors.specialistBrief = problem;
