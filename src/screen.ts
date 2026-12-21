@@ -315,22 +315,38 @@ export function describePolicy(policy: Policy) {
 
 /** A task still has a USDG budget when the desk has no payable assets. */
 function amountsIn(sentence: string, policy: Policy) {
-  const found: { amount: bigint; rule: AssetRule | null; dollars: boolean }[] = [];
+  const found: { amount: bigint; rule: AssetRule | null; dollars: boolean; match: RegExpExecArray }[] = [];
   const dollar = dollarRule(policy);
   // "$5 USDG" is read once, by the next pattern.
-  for (const m of sentence.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?)(?![\d,.])(?!\s?(usd|usdg|usdc|usdt|dollars?)\b)/gi)) {
+  for (const m of sentence.matchAll(/\$\s?(\d+(?:,\d+)*(?:\.\d+)?)(?!\d|[,.]\d)(?!\s?(usd|usdg|usdc|usdt|dollars?)\b)/gi)) {
     const amount = units(m[1]!, dollar?.decimals ?? USDG_DECIMALS);
-    if (amount !== null) found.push({ amount, rule: dollar, dollars: true });
+    if (amount !== null) found.push({ amount, rule: dollar, dollars: true, match: m });
   }
-  for (const m of sentence.matchAll(/(\d[\d,]*(?:\.\d+)?)\s?([a-z]{2,6})\b/gi)) {
+  for (const m of sentence.matchAll(/(?:\$\s?)?(\d+(?:,\d+)*(?:\.\d+)?)\s?(dollars|[a-z]{2,6})\b/gi)) {
     const symbol = m[2]!;
     const dollars = DOLLAR_UNIT.test(symbol);
     const rule = dollars ? dollar : (policy.rules.find((r) => r.symbol.toLowerCase() === symbol.toLowerCase()) ?? null);
     if (!rule && !dollars) continue;
     const amount = units(m[1]!, rule?.decimals ?? USDG_DECIMALS);
-    if (amount !== null) found.push({ amount, rule, dollars });
+    if (amount !== null) found.push({ amount, rule, dollars, match: m });
   }
   return found;
+}
+
+// A single sentence can name the desk's fee and a separate purchase at the very same price.
+function prepaid(terms: Checked, asked: bigint, match: RegExpExecArray) {
+  const price = terms.own?.some((own) => scaled(own, USDG_DECIMALS) === asked);
+  if (terms.mode !== "task") return price;
+  const fee = terms.meter?.specialist?.fee ?? terms.forSpecialist?.fee;
+  if (!price && (!fee || scaled(BigInt(fee), USDG_DECIMALS) !== asked)) return false;
+  const before = match.input.slice(0, match.index).trimEnd();
+  const after = match.input.slice(match.index + match[0].length).trimStart();
+  const payer = /\b(?:we|i|desk|client) (?:will )?pays?$/i;
+  if (price) return payer.test(before) && /^(?:$|[.,;!?]|(?:and|for (?:this|the) (?:hire|task|run|commission|report))\b)/i.test(after);
+  if (payer.test(before)) return /^(?:to (?:the )?specialist|(?:reserved )?specialist fee)\b/i.test(after);
+  if (/\bspecialist(?:['’]s)?(?: fee)? (?:is|was|will be) paid$/i.test(before)) return true;
+  const recipient = / (?:(?:the|a) )?(?:reserved |approved )?specialist(?:['’]s)?(?: fee(?: of)?)?$/i;
+  return payer.test(before.replace(recipient, ""));
 }
 
 /**
@@ -379,20 +395,14 @@ function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
     if (ticker) return decline("outside_policy", `The agent pays only in ${listOf(symbols)}, and this brief needs ${ticker}.`);
   }
 
-  const fee = terms.meter?.specialist?.fee ?? terms.forSpecialist?.fee;
   const apiBudget = terms.mode === "task" ? BigInt(terms.meter?.apiBudget ?? "0") : null;
   let tight = false;
   for (const sentence of sentences(brief)) {
     if (!MONEY.test(sentence) || traded?.test(sentence)) continue;
-    const purchase = PAYMENT.test(sentence.replace(/\b(?:we|i|desk|client) (?:will )?pay\b/gi, "")) || /\bspend\b/i.test(sentence);
-    for (const { amount, rule, dollars } of amountsIn(sentence, ctx.policy)) {
+    for (const { amount, rule, dollars, match } of amountsIn(sentence, ctx.policy)) {
       const asked = scaled(amount, rule?.decimals ?? USDG_DECIMALS);
       const inDollars = dollars || (rule && getAddress(rule.asset) === USDG);
-      // An external purchase can cost exactly as much as the hire or its specialist.
-      if (inDollars && (apiBudget === null || !purchase)) {
-        if (terms.own?.some((own) => scaled(own, USDG_DECIMALS) === asked)) continue;
-        if (fee && scaled(BigInt(fee), USDG_DECIMALS) === asked && /\bspecialist(?:['’]s)? fee\b/i.test(sentence)) continue;
-      }
+      if (inDollars && prepaid(terms, asked, match)) continue;
       if (inDollars && apiBudget !== null && asked > scaled(apiBudget, USDG_DECIMALS)) {
         return decline("over_caps", `This task allows at most ${human(apiBudget, USDG_DECIMALS)} USDG for API purchases.`, "short");
       }
