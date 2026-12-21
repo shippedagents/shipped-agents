@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { bytesToHex, hexToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
-import { archive, saveBackup } from "../src/backup.ts";
+import { archive, restoreBackup, saveBackup } from "../src/backup.ts";
 import { backupCheck, backupScratch, readBackup, verifyBackupReceipt } from "../src/backup-check.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { sha256Hex } from "../src/evidence.ts";
@@ -15,6 +15,7 @@ import { silent } from "../src/log.ts";
 import { modelKeys } from "../src/modelkeys.ts";
 import { opsMain } from "../src/operator.ts";
 import { restore } from "../src/seal.ts";
+import { vault } from "../src/secrets.ts";
 import { openStore } from "../src/store.ts";
 import { decode, encode } from "./simulator/attestation.ts";
 import { pinsFor, tdxAttest } from "./record-world.ts";
@@ -52,12 +53,31 @@ async function fixture(t: TestContext) {
   return { check, request, snapshot, store, dataDir, scratch, accounts, enclave, key };
 }
 
-test("a backup never holds a client's model key", async (t) => {
+test("backups omit client model keys and Grok credentials but retain ordinary seat secrets", async (t) => {
   const { snapshot, dataDir, scratch, enclave } = await fixture(t);
   modelKeys(dataDir, enclave.sealer).put({ kind: "seat", id: "14" }, `sk-ant-api03-${"k".repeat(90)}`);
+  const secrets = vault(dataDir, enclave.sealer);
+  secrets.put("14", "shipped-grok", "BUILD_KEY", "example-build-key");
+  secrets.put("14", "shipped-grok", "BOT_KEY", "example-bot-key");
+  secrets.put("14", "other", "BUILD_KEY", "unrelated-key");
   const { files } = await restore([await snapshot()], join(scratch, "copy"), enclave.sealer);
   assert.ok(files.some((name) => name.startsWith("keys/")), "the desk's own keys are in it");
   assert.deepEqual(files.filter((name) => name.startsWith("model-keys")), []);
+  assert.deepEqual(files.filter(name => name.startsWith("secrets/")), ["secrets/14/other/BUILD_KEY.sealed"]);
+  assert.equal(secrets.reveal("14", "shipped-grok", "BUILD_KEY"), "example-build-key");
+});
+
+test("a restored snapshot cannot repeat a Grok launch sent by the original desk", async (t) => {
+  const { snapshot, scratch, enclave, store } = await fixture(t);
+  store.tasks.add({ id: "launch", product: "seat", quote_id: "msg:grok:once", engagement_id: "1", agent_id: "14", client: "holder", job_id: null, payment_key: null, signature: null, parent: "seat", brief: "/grok build game play.example.com", state: "working", grokLaunch: "revision" });
+  const saved = await snapshot();
+  assert.ok(store.tasks.claimGrok("launch", "revision"));
+  const dir = join(scratch, "copy");
+  await restoreBackup([saved], dir, enclave, silent);
+  const restored = openStore(dir);
+  t.after(() => restored.close());
+  assert.equal(restored.tasks.get("launch")!.state, "working");
+  assert.equal(restored.tasks.claimGrok("launch", "revision"), false);
 });
 
 test("a restore check opens all keys for a thousand seats and a hundred workers", async (t) => {

@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Private seat holders can [test a site with Grok](docs/hire/seat-skills.md#test-a-site-with-grok).
+  Verify the host, sign a guest test for Grok Bot or Build, then check or stop a Build run from the seat.
+  Grok may charge separately.
 - Desks can limit metered hires across restarts and cap the model cost of each run. Customers can
   check remaining availability and find idle specialists through the roster, CLI and MCP.
 

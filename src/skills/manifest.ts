@@ -1,4 +1,5 @@
 import { getAddress, isAddress, zeroAddress, type Address, type Hex } from "viem";
+import { GROK_SCOPE } from "../grok/command.ts";
 import { sameDomain, type DomainRef } from "../typed-data.ts";
 import type { Rule } from "./rules.ts";
 
@@ -14,7 +15,7 @@ export const MAX_MCP_TOOLS = 50;
 export const MAX_SIGN = 5;
 export const MAX_REQUESTS = 10_000;
 
-/** Every tool the runtime gives the model. A skill's MCP tools cannot take these names. */
+/** Tools reserved by the runtime, including directly signed commands. A skill's MCP tools cannot take these names. */
 export const RUNTIME_TOOLS = [
   "pay_transfer",
   "http_request",
@@ -39,6 +40,7 @@ export const RUNTIME_TOOLS = [
   "web_search",
   "web_fetch",
   "shell",
+  "grok_qa",
   "trade_markets",
   "trade_account",
   "trade_order",
@@ -134,6 +136,7 @@ export function skillNameProblem(name: string, what = "name"): string | null {
   if (name.length === 0) return `${what} is empty.`;
   if (name.length > 64) return `${what} is at most 64 characters.`;
   if (!SKILL_NAME.test(name)) return `${what} "${name}" is not a skill name. Use lowercase letters, digits and single hyphens, such as price-lookup.`;
+  if (name === GROK_SCOPE) return `${GROK_SCOPE} is reserved for the seat's Grok credentials.`;
   const word = RESERVED_WORDS.find((w) => name.split("-").includes(w));
   if (word) return `${what} cannot contain the word ${word}.`;
   return null;

@@ -11,6 +11,7 @@ import { createClient, describeState, DeskRefusal, keyless, ShippedError, type H
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
+import { isGrok } from "./grok/command.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
 import { checkPriors, preparePriors, PRIORS_ID, priorsAutoRepay, priorsOwnerInviteUrl, priorsRequest, type PriorsRequest } from "./priors.ts";
@@ -618,11 +619,14 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "seat_message",
     {
       title: "Instruct a seat",
-      description: "Send an instruction to a seat this wallet holds. The agent works on it as a task of its own; seat_results shows what came of it.",
+      description: "Send an instruction to a seat this wallet holds. The agent works on it as a task of its own. Read the result with seat_results. Send /grok requests through the seat console or CLI because Grok can charge separately.",
       inputSchema: z.object({ agentId, text: z.string().min(1).max(10_000) }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    ({ agentId, text }: { agentId: string; text: string }) => client.seat.message(agentId, text),
+    async ({ agentId, text }: { agentId: string; text: string }) => {
+      if (isGrok(text)) throw new ShippedError("signature_required", "Sign Grok requests in the seat console or CLI. Grok charges are outside this server's USDG limit.");
+      return client.seat.message(agentId, text);
+    },
   );
 
   tool(

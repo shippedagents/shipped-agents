@@ -1,5 +1,6 @@
 export { Fragment, jsx, jsxs } from "preact/jsx-runtime";
 export { useEffect, useRef, useState } from "preact/hooks";
+export { GROK_SCOPE } from "../../src/grok/command.ts";
 export { shown } from "../../src/hostile.ts";
 export { hostOf } from "../../src/markdown.ts";
 export { A, useApp } from "../app.tsx";

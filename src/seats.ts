@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { getAddress, keccak256, stringToBytes, type Address, type PublicClient } from "viem";
 import { z } from "zod";
@@ -7,6 +7,9 @@ import { holderOf, READ_WINDOW, verifier } from "./access.ts";
 import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
+import { grokCommand, isGrok } from "./grok/command.ts";
+import { grokLaunch } from "./grok/tool.ts";
+import type { Vault } from "./secrets.ts";
 import { ownKeyMonth, type Holdings, type Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Limiter } from "./limits.ts";
@@ -14,7 +17,8 @@ import { keyProblem, modelKeyBody, takeKeyCheck, type KeyCheck, type ModelKeys }
 import type { Notebook } from "./notes.ts";
 import { plural } from "./plural.ts";
 import { usdgText } from "./client/checks.ts";
-import { seatBill, termsOf as termsOfRow } from "./quote.ts";
+import { contentHash } from "./client/messages.ts";
+import { privateHire, seatBill, termsOf as termsOfRow } from "./quote.ts";
 import { schedulePlan } from "./schedule-request.ts";
 import { DAYS, nextDue, scheduleProblem } from "./schedule.ts";
 import { runBegun, type Holding } from "./runs.ts";
@@ -45,8 +49,7 @@ const RECENT = 3;
 
 export { seatMessage };
 
-/** The hash a message is signed over: sha256 of its text, as 0x and 64 hex characters. */
-export const messageHash = (text: string) => `0x${createHash("sha256").update(text).digest("hex")}`;
+export const messageHash = contentHash.message;
 
 const signature = z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Expected a hex signature.");
 const at = z.number().int("Give at as whole unix seconds.");
@@ -132,6 +135,7 @@ export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.star
 export interface SeatsDeps {
   config: Config;
   store: Store;
+  vault: Vault;
   reads: Pick<PublicClient, "verifyMessage" | "getCode">;
   holdings: Holdings;
   usage: SeatUsage;
@@ -149,7 +153,7 @@ export interface SeatsDeps {
   now?: () => number;
 }
 
-export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+export function createSeats({ config, store, vault, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_schedules (
@@ -197,13 +201,15 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const keyMissing = (h: HoldingRow, period: PeriodRow) => ownKeyMonth(store, period) && !modelKeys?.keys.reveal({ kind: "seat", id: h.agent_id });
   const KEY_MISSING = (agentId: string) => `Seat ${agentId} runs on your own model key this month, and it holds none now. Store a key with PUT ${config.publicUrl}/v1/seats/${agentId}/model-key, then send the message again.`;
 
+  const monthTerms = (p: PeriodRow) => termsOfRow(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!);
+
   /** The month, current or paid ahead, that runs on the client's own key, and its model; refused when there is none. */
   function keyedMonth(h: HoldingRow): { model: string } {
     if (!modelKeys) throw new DeskError(409, "not_on_own_key", "This desk does not run hires on clients' own model keys.");
     const at = now();
     const months = store.seats.periods(h.id).filter((p) => p.end_at > at && p.ended_at === null);
     for (const p of months) {
-      const model = termsOfRow(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!).model;
+      const model = monthTerms(p).model;
       if (model) return { model: model.name };
     }
     throw new DeskError(409, "not_on_own_key", `Seat ${h.agent_id} runs on the desk's key. A seat moves to your own key with a renewal that sends modelKey.`);
@@ -218,12 +224,12 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   }
 
   /** Queues an instruction for the seat as a task the worker runs. `key` makes it idempotent. */
-  function enqueue(h: HoldingRow, period: PeriodRow, key: string, text: string): { taskId: string; created: boolean } {
+  function enqueue(h: HoldingRow, period: PeriodRow, key: string, text: string, launch?: string): { taskId: string; created: boolean } {
     const prior = store.tasks.forQuote(key);
     if (prior) return { taskId: prior.id, created: false };
     const id = randomUUID();
     try {
-      store.tasks.add({ id, product: "seat", quote_id: key, engagement_id: store.tasks.get(period.task_id)!.engagement_id, agent_id: h.agent_id, client: getAddress(h.client as Address), job_id: null, payment_key: null, signature: null, parent: period.task_id, brief: text, state: "working" });
+      store.tasks.add({ id, product: "seat", quote_id: key, engagement_id: store.tasks.get(period.task_id)!.engagement_id, agent_id: h.agent_id, client: getAddress(h.client as Address), job_id: null, payment_key: null, signature: null, parent: period.task_id, brief: text, state: "working", grokLaunch: launch });
     } catch (error) {
       if (/UNIQUE/.test((error as Error).message)) return { taskId: store.tasks.forQuote(key)!.id, created: false };
       throw error;
@@ -401,6 +407,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         // Another wallet's seat refuses the session before saying anything of its month.
         held(wallet, holding(agentId));
         const { holding: h, period } = current(agentId);
+        if (isGrok(body.text)) throw new DeskError(401, "signature_required", "Sign each Grok request separately with the wallet that holds this seat.");
         // A key of the client's own makes a retried send the same message; without one, each send is a message of its own.
         // The key names the session, never "msg:": a message on a session is not a signed one, so it adds no mail contact.
         const key = `${SESSION_KEY}${hash}:${agentId}:${body.key ?? randomUUID()}`;
@@ -416,16 +423,22 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const { holding: h, period } = current(agentId);
       if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
       const holder = getAddress(h.client as Address);
-      const message = seatMessage(agentId, config.publicUrl, body.at, messageHash(body.text));
+      const grok = isGrok(body.text);
+      const hash = grok ? contentHash.grok(body.text) : messageHash(body.text);
+      const message = seatMessage(agentId, config.publicUrl, body.at, hash);
       if (!(await verifier(reads)({ address: holder, message, signature: body.signature as `0x${string}` }))) {
+        if (grok) throw new DeskError(401, "bad_signature", "Sign the full Grok request with the grok.qa action and externalCharges set to true. Use a client that supports Grok QA.");
         throw new DeskError(401, "bad_signature", `The signature is not the seat client's over this message, desk and time. The signed message names this desk on its second line, "Desk ${config.publicUrl}". If your client signs without it, update it.`);
       }
-      // What was signed is the message's id, so a replay in any spelling of the signature is refused by the unique key, and answered with the task.
-      const key = `msg:${signedKey(holder, message)}`;
+      const command = grok ? grokCommand(body.text) : null;
+      if (grok && !command) throw new DeskError(400, "bad_request", "Give a valid /grok prove, bot, build, status or cancel command.");
+      if (grok && !privateHire(monthTerms(period))) throw new DeskError(400, "bad_request", "Grok QA needs a private seat.");
+      // Only a signature covering external charges can authorize the worker to dispatch Grok.
+      const key = `${grok ? "msg:grok:" : "msg:"}${signedKey(holder, message)}`;
       const sent = store.tasks.forQuote(key);
       if (sent) return c.json({ error: "replayed", detail: `That message was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
       const warnings = admit(h, period);
-      const { taskId } = enqueue(h, period, key, body.text);
+      const { taskId } = enqueue(h, period, key, body.text, grokLaunch(vault, agentId, command));
       return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);
     });
 

@@ -1072,7 +1072,7 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/messages`
 
-Instruct a seat you hold. Send { text, key? } with X-Client-Session to skip signing each message, or omit the header and sign the seat message over sha256 of the text. Reuse a key only to retry the same send on the same seat and session. A seat can have five messages from sessions waiting to start.
+Instruct a seat you hold. Send { text, key? } with X-Client-Session to skip signing each message, or omit the header and sign the seat message over sha256 of the text. Grok commands require a private seat and an individual signature over hashJson({ action: "grok.qa", text, externalCharges: true }). Reuse a key only to retry the same send on the same seat and session. A seat can have five messages from sessions waiting to start.
 
 Use **session** or a signature in the body.
 
@@ -1101,7 +1101,7 @@ Answers:
 
 - `202` Queued as a task. Warnings say when an allowance is nearly used. Fields: `taskId`, `status`, `warnings`.
 - `400` A field needs changing; detail names it.
-- `401` The signature is invalid or stale, or the session is unknown, expired or ended.
+- `401` A Grok command requires a signature, the signature is invalid or stale, or the session is unknown, expired or ended.
 - `403` The session's wallet does not hold this seat.
 - `404` No client holds that seat.
 - `409` That message was already sent (taskId names its task), or the month's allowance is used: top up to continue. Fields: `error`, `detail`, `taskId`.

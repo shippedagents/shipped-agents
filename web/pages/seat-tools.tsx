@@ -2,7 +2,7 @@ import { scheduleProblem } from "../../src/schedule.ts";
 import { cadence, DAY_NAMES, DAYS, upcoming, type Plan } from "../schedule.ts";
 import type { Listing } from "../types.ts";
 import type { Report } from "../skills.ts";
-import { A, bundleOf, Button, dateTime, described, Field, Findings, FolderPick, hostOf, href, Notice, plural, ProblemNotice, short, shown, Skeleton, usdg, useApp, useEffect, useNow, useRef, useSeat, useSeatData, useState } from "./seat-host.ts";
+import { A, bundleOf, Button, dateTime, described, Field, Findings, FolderPick, GROK_SCOPE, hostOf, href, Notice, plural, ProblemNotice, short, shown, Skeleton, usdg, useApp, useEffect, useNow, useRef, useSeat, useSeatData, useState } from "./seat-host.ts";
 
 interface SkillEntry {
   name: string;
@@ -177,13 +177,13 @@ export function SecretsTab() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<string | null>(null);
-  const { anon } = useApp();
 
   useEffect(() => {
     read((r) => r.seat.skills.list(agentId)).then((s) => {
       const list = (s.skills as SkillEntry[]).filter((k) => k.source !== "built-in");
       setSkills(list);
-      if (list[0] && !skill) setSkill(list[0].name);
+      const first = list[0]?.name;
+      if (first) setSkill((prev) => prev || first);
     }, setError);
   }, [agentId]);
 
@@ -217,13 +217,19 @@ export function SecretsTab() {
     setValue("");
     document.getElementById("secret-value")?.focus();
   };
+  const grok = skill === GROK_SCOPE;
+  const changeSkill = (next: string) => {
+    setSkill(next);
+    setName("");
+    setValue("");
+  };
   const nameError = name && !SECRET_NAME.test(name) ? "Capital letters, digits and underscores, starting with a letter, such as ACME_API_KEY." : null;
   const active = seat.state === "active";
 
   return (
     <>
       {seat.modelKey && <ModelKeyPanel key={seat.agentId} info={seat.modelKey} />}
-      <p class="muted">A secret is a key a skill needs, such as an API key. The value is sent once and sealed on the desk, and this page can never show it again. Tools put it into requests by name; the agent's model never sees it.</p>
+      <p class="muted">The desk seals secrets. The model and this page cannot read them back.</p>
       {done && (
         <Notice tone="gold" role="status">
           <p>{done}</p>
@@ -231,10 +237,10 @@ export function SecretsTab() {
       )}
       {error !== null && <ProblemNotice error={error} />}
       <section class="stack">
-        <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Stored</h3>
+        <h3>Stored</h3>
         {secrets === null ? (
           <div class="stack-sm">
-            <p class="field-hint">Listing the names signs a message with your wallet. Values are never listed.</p>
+            <p class="field-hint">Sign with your wallet to list names only.</p>
             <div>
               <Button busy={busy === "list"} disabled={busy !== null} onClick={list}>
                 Sign and show the names
@@ -277,40 +283,35 @@ export function SecretsTab() {
         )}
       </section>
       <form class="stack section" onSubmit={put}>
-        <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Set a secret</h3>
-        {skills !== null && skills.length === 0 ? (
-          <div class="empty">
-            <p>A secret belongs to one of the seat's skills, and this seat has none besides the built-in tools.</p>
-            <div class="btn-row">
-              <A href={href.seat(agentId, "skills")} class="btn btn-sm">
-                Add a skill
-              </A>
-            </div>
-          </div>
-        ) : (
-          <>
-            <Field id="secret-skill" label="Skill" hint="Only requests made under this skill can send the secret.">
-              <select id="secret-skill" value={skill} onChange={(e) => setSkill(e.currentTarget.value)}>
-                {(skills ?? []).map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field id="secret-name" label="Name" hint="As the skill's shipped.json lists it under secrets." error={nameError}>
-              <input type="text" class="mono" {...described("secret-name", { hint: true, error: nameError })} value={name} onInput={(e) => setName(e.currentTarget.value.toUpperCase())} placeholder="ACME_API_KEY" autoComplete="off" spellcheck={false} />
-            </Field>
-            <Field id="secret-value" label="Value" hint="Sent once with your signature. Setting it again replaces it.">
-              <input type="password" class="mono" id="secret-value" value={value} onInput={(e) => setValue(e.currentTarget.value)} autoComplete="new-password" spellcheck={false} maxLength={8192} />
-            </Field>
-            <div>
-              <Button kind="solid" type="submit" busy={busy === "put"} disabled={!active || busy !== null || !skill || !name || Boolean(nameError) || !value}>
-                Sign and store
-              </Button>
-            </div>
-          </>
-        )}
+        <h3>Set a secret</h3>
+        {skills?.length === 0 && <A href={href.seat(agentId, "skills")}>Add a skill</A>}
+        <Field id="secret-skill" label="Skill">
+          <select id="secret-skill" value={skill} onChange={(e) => changeSkill(e.currentTarget.value)}>
+            {!skill && <option value="">Choose a skill</option>}
+            {(skills ?? []).map((s) => (
+              <option key={s.name} value={s.name}>
+                {s.name}
+              </option>
+            ))}
+            <option value={GROK_SCOPE}>Grok QA</option>
+          </select>
+        </Field>
+        <Field id="secret-name" label="Name" hint={grok ? "Omit the Bearer prefix." : "As listed in shipped.json."} error={nameError}>
+          {grok ? (
+            <select id="secret-name" value={name} onChange={(e) => { setName(e.currentTarget.value); setValue(""); }}>
+              <option value="">Choose a credential</option>
+              {["BOT_URL", "BOT_KEY", "BUILD_KEY"].map((key) => <option key={key}>{key}</option>)}
+            </select>
+          ) : <input type="text" class="mono" {...described("secret-name", { hint: true, error: nameError })} value={name} onInput={(e) => setName(e.currentTarget.value.toUpperCase())} placeholder="ACME_API_KEY" autoComplete="off" spellcheck={false} />}
+        </Field>
+        <Field id="secret-value" label="Value" hint="Replaces any previous value.">
+          <input type="password" class="mono" id="secret-value" value={value} onInput={(e) => setValue(e.currentTarget.value)} autoComplete="new-password" spellcheck={false} maxLength={8192} />
+        </Field>
+        <div>
+          <Button kind="solid" type="submit" busy={busy === "put"} disabled={!active || busy !== null || !skill || !name || Boolean(nameError) || !value}>
+            Sign and store
+          </Button>
+        </div>
       </form>
     </>
   );

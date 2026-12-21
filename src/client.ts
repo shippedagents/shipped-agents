@@ -28,7 +28,9 @@ import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } fr
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
-import { contentHash } from "./client/messages.ts";
+import { GROK_COST, grokCommand, isGrok } from "./grok/command.ts";
+import { shown } from "./hostile.ts";
+import { contentHash, grokRequest } from "./client/messages.ts";
 import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine, partsNamed, refundTerms } from "./client/endings.ts";
@@ -153,7 +155,7 @@ export interface ClientOptions {
    * `maxPrice` on the call.
    */
   limit?: string;
-  /** Called before anything is signed or paid; return false to stop. Without it, a step goes ahead once every check passes. */
+  /** Return false to stop before signing. Required for Grok launches because Grok bills outside the USDG limit. */
   confirm?: (step: Step) => boolean | Promise<boolean>;
   fetch?: typeof fetch;
   /** Attempts per request, the first included. 4 by default. */
@@ -401,6 +403,12 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   async function confirmed(step: Step) {
+    const { action, operation } = step.details;
+    if (action === "grok.qa" && operation !== "prove" && operation !== "status" && operation !== "cancel") {
+      if (!options.confirm) throw new Declined("Set confirm on the client to approve a Grok launch. Grok may charge outside your USDG limit.");
+      if (await options.confirm(step) !== true) throw new Declined();
+      return;
+    }
     if (options.confirm && !(await options.confirm(step))) throw new Declined();
   }
 
@@ -1829,6 +1837,7 @@ export function createClient(options: ClientOptions = {}) {
      * _, makes a retried send the same message.
      */
     async message(agentId: string, text: string, { key }: { key?: string } = {}) {
+      if (isGrok(text)) throw new ShippedError("signature_required", "Use seat.message to sign each Grok request.");
       try {
         return await onSession((headers) => api.post<{ taskId: string; status?: string; warnings?: string[] }>(`/v1/seats/${agent(agentId)}/messages`, { text, ...(key ? { key } : {}) }, { headers }));
       } catch (error) {
@@ -1898,7 +1907,13 @@ export function createClient(options: ClientOptions = {}) {
     status: (agentId: string) => seatGet<Record<string, unknown>>(agentId, ""),
     /** Sends the seat an instruction. The agent works on it as a task of its own. */
     async message(agentId: string, text: string) {
-      const body = { text, ...(await seatAction(agentId, contentHash.message(text), { title: `Message seat ${agentId}`, lines: [`Sign and send this message to seat ${agentId}: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`] })) };
+      const grok = isGrok(text);
+      const lines = grok
+        ? [`Sign and send this Grok request to seat ${agentId}`, shown(text), GROK_COST]
+        : [`Sign and send this message to seat ${agentId}: ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`];
+      const hash = grok ? contentHash.grok(text) : contentHash.message(text);
+      const details = grok ? { ...grokRequest(text), operation: grokCommand(text)?.type } : undefined;
+      const body = { text, ...(await seatAction(agentId, hash, { title: `Message seat ${agentId}`, lines, details })) };
       try {
         return await api.post<{ taskId: string; status?: string; warnings?: string[] }>(`/v1/seats/${agentId}/messages`, body);
       } catch (error) {

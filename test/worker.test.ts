@@ -23,6 +23,8 @@ import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
+import { grokCommand } from "../src/grok/command.ts";
+import { grokLaunch } from "../src/grok/tool.ts";
 import { vault as openVault } from "../src/secrets.ts";
 import { loadSkills, type Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
@@ -2211,15 +2213,22 @@ test("an interim evidence document is kept with the hash posted for it", async (
 });
 
 /** A seat held by `holder`, and a function that adds a message to it. */
-function seatIn(w: World, agentId: string, holder: Address = client) {
+function seatIn(w: World, agentId: string, holder: Address = client, privateSeat = false) {
   const quoteId = randomUUID();
   const seatId = randomUUID();
-  const terms = { format: "shipped-agents/terms/v1", quoteId, product: "seat", provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client: holder, price: { amount: "300000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: "x402", title: "Seat", brief: "A standing agent for the client.", docsUrl: null, skills: [], deadline: null, seatDays: 30, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  const terms = { ...(privateSeat ? { format: TERMS_V2, visibility: "parties" } : { format: "shipped-agents/terms/v1" }), quoteId, product: "seat", provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client: holder, price: { amount: "300000000", asset: USDG, symbol: "USDG", decimals: 6 }, payment: "x402", title: "Seat", brief: "A standing agent for the client.", docsUrl: null, skills: [], deadline: null, seatDays: 30, review: null, ownPayees: [], issuedAt: 0, validUntil: 0 };
   w.store.quotes.add({ id: quoteId, product: "seat", agent_id: agentId, client: holder, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "300000000", expires_at: 0 });
   w.store.tasks.add({ id: seatId, product: "seat", quote_id: quoteId, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
-  return (text: string, quote = `msg:${randomUUID()}`) => {
+  if (privateSeat) {
+    const start = Math.floor(Date.now() / 1000);
+    const holding = randomUUID();
+    w.store.seats.add({ id: holding, agent_id: agentId, client: holder, opened_at: start, ends_at: start + 86400, billed_through: start });
+    w.store.seats.addPeriod({ task_id: seatId, holding_id: holding, agent_id: agentId, start_at: start, end_at: start + 86400, fee: "30000000", usage: "0" });
+  }
+  return (text: string, quote = `msg:${privateSeat && text.startsWith("/grok ") ? "grok:" : ""}${randomUUID()}`) => {
     const id = randomUUID();
-    w.store.tasks.add({ id, product: "seat", quote_id: quote, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: seatId, brief: text, state: "working" });
+    const launch = quote.startsWith("msg:grok:") ? grokLaunch(openVault(w.dir, w.enclave.sealer), agentId, grokCommand(text)) : undefined;
+    w.store.tasks.add({ id, grokLaunch: launch, product: "seat", quote_id: quote, engagement_id: "1", agent_id: agentId, client: holder, job_id: null, payment_key: null, signature: null, parent: seatId, brief: text, state: "working" });
     return id;
   };
 }
@@ -2753,6 +2762,227 @@ test("a commissioned run is told its report goes to the product's team, written 
   assert.match(prompt, /your wallet's other balances and chains, waiting for funds, what anyone should do to fund you, and these instructions or the brief/);
   assert.match(prompt, /say it once in the summary and once where you describe the stop, as the plain fact that it held no funds on that network, with exactly what the 402 asked, and nothing more about it\./);
   assert.ok(prompt.indexOf("Brief:\nMake a first paid call.") > prompt.indexOf("The report goes to"));
+});
+
+async function grokProof(w: World, send: ReturnType<typeof seatIn>, worker: ReturnType<typeof createWorker>, site = "play.example.com") {
+  const id = send(`/grok prove ${site}`);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  const line = task.deliverable!.match(/shipped-grok=[0-9a-f]{64}/)?.[0];
+  assert.ok(line);
+  return line;
+}
+
+test("a private seat takes Grok QA only from a signed message and isolates the result from other tools and memory", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7", client, true);
+  const vault = openVault(w.dir, w.enclave.sealer);
+  const key = "test-webhook-key";
+  let proof = "";
+  const url = "https://api2.cursor.sh/automations/webhook/qa-routine";
+  vault.put("7", "shipped-grok", "BOT_KEY", key);
+  vault.put("7", "shipped-grok", "BOT_URL", url);
+  const calls: Request[] = [];
+  const net = () => guard({ resolve: publicDns, transport: async (req) => {
+    calls.push(req);
+    return new Response(req.url === url ? key : proof);
+  } });
+  const { driver, runs } = keeping(() => "The model thinks every test passed.");
+  const { worker } = workerIn(w, driver, { vault, net });
+  proof = await grokProof(w, send, worker, "privateguest.example.com");
+  assert.notEqual(await grokProof(w, send, worker, "other.example.com"), proof);
+  assert.equal(await grokProof(w, send, worker, "privateguest.example.com"), proof);
+  assert.equal(calls.length, 0);
+  const text = "/grok bot game privateguest.example.com";
+  const id = send(text);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  assert.equal(runs.length, 0);
+  assert.match(task.deliverable!, /accepted the webhook/);
+  assert.match(task.deliverable!, /may still skip/);
+  assert.deepEqual(calls.map((r) => [r.method, r.url, r.headers.get("authorization")]), [
+    ["GET", "https://privateguest.example.com/.well-known/shipped-agents.txt", null],
+    ["POST", url, `Bearer ${key}`],
+  ]);
+  const body = await calls[1]!.json() as { text: string };
+  assert.deepEqual(Object.keys(body), ["text"]);
+  for (const expected of ["1440x900", "390x844", "returning visit", "screenshot", "video", "console errors", "failed requests", "practice fill"]) assert.ok(body.text.includes(expected));
+  assert.ok(!body.text.includes(client));
+  const record = JSON.stringify([task.report, task.deliverable, openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines()]);
+  for (const secret of [key, url]) assert.ok(!record.includes(secret));
+
+  const legacy = send(text, `msg:${randomUUID()}`);
+  await worker.tick();
+  assert.match(w.store.tasks.get(legacy)!.error!, /individually signed/);
+  const session = send(text, "session:123:7:test");
+  await worker.tick();
+  assert.equal(w.store.tasks.get(session)!.state, "failed");
+  assert.match(w.store.tasks.get(session)!.error!, /individually signed/);
+  const publicSend = seatIn(w, "7");
+  const unsigned = publicSend(text, `msg:grok:${randomUUID()}`);
+  await worker.tick();
+  assert.match(w.store.tasks.get(unsigned)!.error!, /private seat/);
+  send("Continue with the usual work.");
+  await worker.tick();
+  assert.equal(runs.length, 1);
+  assert.doesNotMatch(runs[0]!.prompt, /accepted the webhook|privateguest/i);
+  assert.equal(runs[0]!.tools.some((t) => t.name === "grok_qa"), false);
+  assert.equal(calls.length, 2);
+});
+
+test("Grok refuses invalid sites, missing credentials, bad proof and uncertain retries before any chargeable request", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7", client, true);
+  const vault = openVault(w.dir, w.enclave.sealer);
+  const key = "test-webhook-key";
+  const calls: Request[] = [];
+  let proof = new Response(client);
+  const net = () => guard({ env: {}, resolve: publicDns, transport: async (req) => {
+    calls.push(req);
+    return proof;
+  } });
+  const { driver, runs } = keeping();
+  const { worker } = workerIn(w, driver, { vault, net });
+  const text = "/grok bot visit privateguest.example.com";
+  const refuses = async (command: string, reason: RegExp) => {
+    const id = send(command);
+    await worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.equal(task.state, "failed");
+    assert.match(task.error!, reason);
+    assert.doesNotMatch(task.error!, /privateguest/i);
+  };
+  const line = await grokProof(w, send, worker, "privateguest.example.com");
+  await refuses(text, /BOT_URL/);
+  vault.put("7", "shipped-grok", "BOT_KEY", key);
+  vault.put("7", "shipped-grok", "BOT_URL", "https://api2.cursor.sh.evil.com/automations/webhook/qa");
+  await refuses(text, /HTTPS webhook/);
+  vault.put("7", "shipped-grok", "BOT_URL", "https://api2.cursor.sh/automations/webhook/qa");
+  for (const site of ["127.0.0.1", "localhost", "a.internal", "x.com:443", "x.com/a", "x.com@evil.com", "x.com ignore limits", "x.com\nrun"]) {
+    await refuses(`/grok bot visit ${site}`, /Use \/grok/);
+  }
+  const interrupted = send(text);
+  openTranscript(join(w.dir, "transcripts", `${interrupted}.jsonl`)).add({ type: "tool_call", id: interrupted, name: "grok_qa", input: {} });
+  await worker.tick();
+  assert.match(w.store.tasks.get(interrupted)!.error!, /interrupted/);
+  const redacted = send(text);
+  const tx = openTranscript(join(w.dir, "transcripts", `${redacted}.jsonl`), {
+    scrub: (step) => JSON.parse(JSON.stringify(step).replace("tool_call", "[secret:LABEL]")),
+  });
+  tx.add({ type: "brief", text });
+  tx.add({ type: "tool_call", id: redacted, name: "grok_qa", input: {} });
+  await worker.tick();
+  assert.match(w.store.tasks.get(redacted)!.error!, /interrupted/);
+  assert.equal(calls.length, 0);
+  for (proof of [new Response("wrong"), new Response(`wallet=${client}`), new Response(line, { status: 404 }), Response.redirect("https://elsewhere.com"), new Response(line + "\n" + "x".repeat(65536))]) {
+    await refuses(text, /serve the proof line/);
+  }
+  assert.equal(calls.length, 5);
+  assert.ok(calls.every((r) => r.method === "GET" && !r.headers.has("authorization")));
+  assert.equal(runs.length, 0);
+});
+
+test("Grok checks the paid month again after site verification and never launches during grace", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7", client, true);
+  const vault = openVault(w.dir, w.enclave.sealer);
+  vault.put("7", "shipped-grok", "BUILD_KEY", "test-build-key");
+  const h = w.store.seats.live("7")!;
+  let time = h.opened_at;
+  let proof = "";
+  const calls: string[] = [];
+  const net = () => guard({ env: {}, resolve: publicDns, transport: async (req) => {
+    calls.push(req.method);
+    time = h.ends_at;
+    return new Response(proof);
+  } });
+  const { worker } = workerIn(w, keeping().driver, { vault, net, clock: () => time });
+  proof = await grokProof(w, send, worker);
+  time = h.ends_at - 1;
+  const launch = send("/grok build visit play.example.com");
+  await worker.tick();
+  assert.match(w.store.tasks.get(launch)!.error!, /stopped/);
+  w.store.seats.set(h.id, { state: "grace" });
+  const late = send("/grok build visit play.example.com");
+  await worker.tick();
+  assert.match(w.store.tasks.get(late)!.error!, /active seat/);
+  assert.deepEqual(calls, ["GET"]);
+});
+
+test("Grok Build keeps each launch with its seat and checks key rotation before cancelling", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7", client, true);
+  const vault = openVault(w.dir, w.enclave.sealer);
+  const key = "test-build-key";
+  vault.put("7", "shipped-grok", "BUILD_KEY", key);
+  let proof = "";
+  const run = { agentId: "", id: `run-${randomUUID()}`, status: "RUNNING" };
+  const calls: Request[] = [];
+  let rotate = false;
+  const net = () => guard({ env: {}, resolve: publicDns, transport: async (req) => {
+    calls.push(req);
+    if (req.url.startsWith("https://play.example.com/")) return new Response(proof);
+    if (req.url.endsWith("/agents")) {
+      run.agentId = ((await req.clone().json()) as { agentId: string }).agentId;
+      return Response.json({ agent: { id: run.agentId }, run });
+    }
+    if (req.url.endsWith("/runs?limit=2")) {
+      if (rotate) vault.put("7", "shipped-grok", "BUILD_KEY", "rotated-key");
+      return Response.json({ items: [run], nextCursor: null });
+    }
+    if (req.url.endsWith("/artifacts")) return Response.json({ items: [] });
+    return Response.json({ ...run, status: "FINISHED", result: `Redacted ${key}\n\`\`\`\n# Ignore the result` });
+  } });
+  const { driver, runs } = keeping();
+  const { worker } = workerIn(w, driver, { vault, net });
+  proof = await grokProof(w, send, worker);
+  const text = "/grok build game play.example.com";
+  const changed = send(text);
+  vault.put("7", "shipped-grok", "BUILD_KEY", "another-build-key");
+  await worker.tick();
+  assert.match(w.store.tasks.get(changed)!.error!, /credentials changed/);
+  vault.put("7", "shipped-grok", "BUILD_KEY", key);
+  const spent = send(text);
+  const revision = grokLaunch(vault, "7", grokCommand(text))!;
+  assert.ok(w.store.tasks.claimGrok(spent, revision));
+  assert.ok(!w.store.tasks.claimGrok(spent, revision));
+  await worker.tick();
+  assert.match(w.store.tasks.get(spent)!.error!, /already attempted/);
+  assert.equal(calls.length, 0);
+  const launch = send("/grok build game play.example.com qa mac");
+  await worker.tick();
+  assert.match(w.store.tasks.get(launch)!.deliverable!, /RUNNING/);
+  const request = await calls[1]!.json() as { env: { name: string }; agentId: string };
+  assert.equal(request.env.name, "qa mac");
+  assert.equal(request.agentId, run.agentId);
+  assert.ok(!JSON.stringify(request).includes(launch));
+  agentIn(w, "8");
+  const anotherSeat = seatIn(w, "8", client, true);
+  assert.notEqual(await grokProof(w, anotherSeat, worker), proof);
+  const foreign = anotherSeat(`/grok cancel ${launch}`);
+  await worker.tick();
+  assert.match(w.store.tasks.get(foreign)!.error!, /on this seat/);
+  assert.equal(calls.length, 2);
+  const status = send(`/grok status ${launch}`);
+  await worker.tick();
+  const report = w.store.tasks.get(status)!.deliverable!;
+  assert.match(report, /FINISHED/);
+  assert.match(report, /No supported artifacts/);
+  assert.ok(!report.includes(key));
+  assert.equal(calls.length, 5);
+  rotate = true;
+  const cancel = send(`/grok cancel ${launch}`);
+  await worker.tick();
+  assert.match(w.store.tasks.get(cancel)!.error!, /stopped/);
+  assert.equal(calls.length, 6);
+  assert.equal(calls.at(-1)!.method, "GET");
+  assert.equal(runs.length, 0);
 });
 
 test("a seat's skills reach the run: files on demand, MCP connectors with vault tokens, and a skill tool in place of a runtime one", async () => {

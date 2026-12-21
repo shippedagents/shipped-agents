@@ -58,7 +58,7 @@ and your script's imports (such as `viem/accounts`) need those packages in your 
 | `till` | address | the desk's | Pins the till x402 payments go to. A desk that publishes another stops the payment with `CheckFailed` (`pay_to`). |
 | `publicUrl` | `string` | `desk` | The address the desk names itself by in `/v1/config`, for a caller who reaches it through another, such as a gateway or a tunnel. What the client signs to read or act names the desk by this address, so it signs nothing unless the desk names it; otherwise every call that signs stops with `CheckFailed` (`desk`). The scheme, host, port and path must match, so two desks behind one gateway under different paths are two desks. Every name of this machine (`localhost`, `127.0.0.1`, `[::1]`) counts as one host. [Where to take it from](authentication.md#the-desk-line). |
 | `limit` | USDG string, such as `"50"` | none | The most this client signs to pay or fund in total, across every call. |
-| `confirm` | `(step) => boolean \| Promise<boolean>` | none | Shown each step before it is signed; return `false` to stop. Without it, a step goes ahead once every check passes. |
+| `confirm` | `(step) => boolean \| Promise<boolean>` | none | Return `false` to stop before signing. Without it, Grok launches are refused and other steps proceed once their checks pass. |
 | `fetch` | `typeof fetch` | `globalThis.fetch` | The fetch every desk request goes through. |
 | `attempts` | `number` | `4` | Attempts per request, the first included. |
 | `maxWait` | `number` (seconds) | `30` | The longest the client waits on its own before a retry. |
@@ -124,6 +124,17 @@ funding follows once the agent opens the job. `accept` and `reject` show a `revi
 `seat` step, and storing or deleting a secret a `secret` step; a top-up's step names the payment in its lines and has
 `pays` 0. Catalog submissions and withdrawals show a `catalog` step. Read signatures (`report`, `readRaw` and every
 seat read) and `seat.secrets.list` sign without a step. Returning `false` throws `Declined`; nothing is signed.
+
+For a [Grok request](../hire/seat-skills.md#test-a-site-with-grok), the `seat` step includes
+`details.action === "grok.qa"`, `details.externalCharges === true`, the full command in `details.text`
+and the operation in `details.operation`. A `bot` or `build` launch requires `confirm` to return `true`.
+You can still prove a site, check a run or cancel it without a callback. Each request needs its own signature.
+
+The wallet pays `0n` USDG for the message. A callback that approves every step with `pays === 0n`
+also approves Grok launches. Check `details.externalCharges` before applying that rule.
+Grok can bill its own account outside the seat caps, shared budget and client `limit`.
+Set a separate limit in Grok. The CLI always shows the warning. A script running `seat message`
+must pass `--yes` to sign without a prompt. That command does not accept `--max`.
 
 ## Spending limits
 
@@ -471,7 +482,7 @@ from Shipped's job SDK comes back as one too. The classes are exported from `src
 | --- | --- | --- | --- |
 | `CheckFailed` | `check_failed` | `check` | A check before signing or paying found a difference. Nothing was signed. |
 | `OverLimit` | `over_limit` | `limit`, `wanted` | A payment over `maxPrice` or what is left of `limit`. |
-| `Declined` | `declined` | | `confirm` returned false. |
+| `Declined` | `declined` | | `confirm` returned false or a Grok launch had no callback. |
 | `QuoteExpired` | `quote_expired` | | The quote ran out, or is too close to its end for the next step. Ask for a new one. |
 | `DeskRefusal` | the desk's code | `status`, `retryAfter`, `facts` | The desk answered with an error. `code` and the message are the desk's own, or `http_<status>` when the answer had no JSON error (a proxy's page, for example); [Errors and rate limits](errors.md) lists them. `facts` holds any figures the desk sent beside the message, such as `earliestDeadline` on `agent_unavailable`. |
 | `RateLimited` | the desk's code | `status` 429, `retryAfter` | A rate limit whose wait is longer than `maxWait`, or one still in force after every attempt. |
@@ -541,7 +552,7 @@ These are exported for tools built on the client. Most callers need only `create
 | `src/client/checks.ts` | `checkQuote`, `checkRequirement`, `checkAuthorization` (the checks above, throwing `CheckFailed`), `defaultVisibility(request)`, `formatUsdg(units)`, `MARGIN` (seconds a quote must still be open: job 60, run and seat 630), `USDG_DOMAIN`; types `QuoteInput`, `Product`, `DeskConfig`, `Facts`, `Requirement`. |
 | `src/client/report.ts` | `offlineChecks(raw, envelopeRaw, expected, runCheck?)` (without `runCheck`, a run's report lists `run` as not checked), `chainChecks`, `enclaveChecks`, `verdictOf`, `parseReport`, `attestedData(deliverableHash, transcriptHead)`, `deliverableReportData(data)`, `quoteFields(quote)`; types `Check`, `Report`, `Verdict`, `QuoteVerifier`, `RunCheck`, `Expected`, `ChainContext`, `EnclaveContext`. |
 | `src/client/deskcheck.ts` | `deskCheckRows(check)`, how the desk checked a run's report, as the CLI and the web app word it, and `restsOn(requests)`. |
-| `src/client/messages.ts` | `contentHash`: the hash each seat and catalog action signs (`message`, `bundle`, `selectSkill`, `removeSkill`, `putSecret`, `deleteSecret`, `listSecrets`, `submitProduct`, `withdrawProduct`). |
+| `src/client/messages.ts` | `contentHash`: the hash each seat and catalog action signs (`message`, `grok`, `bundle`, `selectSkill`, `removeSkill`, `putSecret`, `deleteSecret`, `listSecrets`, `submitProduct`, `withdrawProduct`). |
 | `src/client/wallet.ts` | `signerOf(wallet)`; types `Wallet`, `Eip1193`, `Signer`. |
 | `src/client/http.ts` | `http(options)` (the retrying requester above), `sleep(ms, signal?)`; types `HttpOptions`, `Call`, `Answer`, `Http`. |
 | `src/client/errors.ts` | The error classes. |

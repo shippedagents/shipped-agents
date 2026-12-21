@@ -252,6 +252,14 @@ test("the hiring tools for a job or a run take an address for email updates and 
   assert.deepEqual(asked.map((q) => [q.product, q.notifyEmail]), [["job", "ana@example.com"], ["run", "ana@example.com"]]);
 });
 
+test("the signing MCP server cannot authorize an externally billed Grok request", async () => {
+  const { signer, mcp } = signingServer("14");
+  const refused = await call(await mcp, "seat_message", { agentId: "7", text: "/grok bot visit play.example.com" });
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /outside this server's USDG limit/);
+  assert.equal(signer.signed.length, 0);
+});
+
 test("with a key and a limit it hires and pays, and every signing tool names the wallet and what is left of the limit", async () => {
   const { signer, mcp: pending } = signingServer("14");
   const mcp = await pending;

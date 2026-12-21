@@ -1,6 +1,7 @@
 import { createContext, Fragment } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ShippedAgents } from "../../src/client.ts";
+import { GROK_COST, isGrok } from "../../src/grok/command.ts";
 import { shown } from "../../src/hostile.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
@@ -397,12 +398,16 @@ function MessagesTab() {
   };
 
   const length = text.trim().length;
+  const grok = isGrok(text.trim());
   const closed = seat.state !== "active";
   const used = (sendError as { code?: string } | null)?.code === "usage_cap";
   return (
     <>
+      <Disclosure summary="Test a site with Grok">
+        <p>On a private seat, set Grok QA keys in Secrets. Send /grok prove play.example.com with your host. Serve the line at /.well-known/shipped-agents.txt over HTTPS. Then send /grok bot visit play.example.com or /grok build game play.example.com.</p>
+      </Disclosure>
       <form class="composer" onSubmit={send}>
-        <Field id="seat-message" label="Send the seat a message" hint="Each message becomes a task of its own. The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own." count={{ n: length, max: 10_000 }}>
+        <Field id="seat-message" label="Send the seat a message" hint={grok ? "Keep keys in Secrets." : "Each message starts a task. The agent reads it with its notes, its skills and the latest part of your earlier messages, so write each one to stand on its own."} count={{ n: length, max: 10_000 }}>
           <textarea {...described("seat-message", { hint: true })} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={4} disabled={closed} placeholder="Draft replies to the three newest partner threads." />
         </Field>
         {sendError !== null &&
@@ -420,7 +425,7 @@ function MessagesTab() {
         ))}
         <div class="row" style={{ justifyContent: "space-between" }}>
           <p class="field-hint" style={{ flex: "1 1 280px" }}>
-            Signing proves the message comes from the wallet that holds the seat. Each signature sends it once and moves no money. The work counts against this month's allowance.
+            {grok ? GROK_COST : "Your signature sends one message. The work counts against this month's allowance."}
           </p>
           <Button kind="solid" type="submit" busy={sending} disabled={closed || length === 0 || length > 10_000}>
             Sign and send
@@ -472,6 +477,7 @@ function MessageItem({ message: m }: { message: Message }) {
           <Stamp size="sm" word={live ? "Working" : m.state === "failed" ? "Stopped" : m.state === "delivered" || m.state === "paid" ? "Done" : m.state} tone={live ? "live" : m.state === "failed" ? "stopped" : "shipped"} />
         </div>
         <p class="text">{m.text ?? "No text is kept for this message."}</p>
+        {m.source === "client" && m.text?.startsWith("/grok build ") && <p class="field-hint">Launch task ID {m.id}</p>}
       </div>
       {m.notice && (
         <Notice role="status">
