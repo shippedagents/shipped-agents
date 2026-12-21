@@ -157,7 +157,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     assert.equal(row.state, scenario === "parent failed" ? "failed" : "delivered", row.error ?? JSON.stringify(checks));
     assert.deepEqual(checks, [
       ...(scenario === "used" ? [200, 402] : []),
-      ...(scenario === "skipped" ? [] : [["deliver"], true, undefined, false, scenario !== "declined", true]),
+      ...(scenario === "skipped" ? [] : [["deliver"], false, undefined, false, scenario !== "declined", true]),
     ]);
     assert.equal(attempts, scenario === "skipped" ? 0 : 1);
     for (let i = 0; i < 4; i++) {
@@ -319,6 +319,12 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     assert.deepEqual(sent, [url]);
     assert.equal(prompts.length, 5);
     assert.ok(prompts[0]!.includes("hire_agent"));
+    assert.ok(prompts[0]!.includes("Cite the specialist"));
+    for (const prompt of [prompts[0]!, prompts[4]!]) {
+      const { tools } = JSON.parse(prompt) as { tools: { name: string }[] };
+      assert.ok(!tools.some(({ name }) => ["http_request", "web_search", "web_fetch"].includes(name)));
+      assert.ok(!prompt.includes("Use http_request for web addresses"));
+    }
     for (const prompt of prompts.slice(1, 4)) {
       assert.ok(prompt.includes(assignment.brief));
       assert.ok(!prompt.includes(order.brief) && !prompt.includes("hire_agent") && !prompt.includes(buyer.address));

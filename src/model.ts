@@ -300,7 +300,7 @@ function freeze(run: Run, meter: boolean): FrozenRequest {
   const bounded = run.limits?.budget !== undefined;
   const mcp = bounded ? [] : (run.mcp?.connectors ?? []).filter((c) => c.ready && (c.secret === null || resolve(c.skill, c.secret) !== null));
   const tools = toolsFor(run.tools, run.research && !bounded);
-  const system = `${run.system}${bounded ? "\n\nThis task uses the desk's local tools only. Server web search, server fetch and remote MCP are unavailable under its allowance. Use http_request for web addresses and report any work you cannot complete with the available tools." : ""}`;
+  const system = `${run.system}${bounded ? "\n\nThis task uses the desk's local tools only. Server web search, server fetch and remote MCP are unavailable under its allowance. Use only the tools listed here, within their stated scope. Report what you could not verify." : ""}`;
   return meter ? { system: `${system}\n\n${METER_NOTE}`, tools, mcp: mcp.map((c) => ({ ...c })), meter } : { system, tools, mcp: mcp.map((c) => ({ ...c })) };
 }
 

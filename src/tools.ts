@@ -1089,7 +1089,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} Nothing was paid. The desk tops the wallet up from its treasury; until then this payment cannot be made. Note under stuck that it waited for funds, then carry on without it or deliver what you have.`);
   }
 
-  return taskMode ? tools.filter((t) => TASK_TOOLS.has(t.name)) : tools;
+  if (!taskMode) return tools;
+  const hasHosts = ctx.skills.some((skill) => skill.hosts.length > 0);
+  return tools.filter((t) => TASK_TOOLS.has(t.name) && (t.name !== "http_request" || hasHosts));
 }
 
 const shortError = (error: unknown) => ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message ?? String(error)).slice(0, 200);
