@@ -660,6 +660,29 @@ test("in a terminal, hire run shows the quoted price to confirm and pays it with
   assert.equal(await h.balance(privateKeyToAccount(key).address), 8_000_000n, "exactly the quoted price was paid");
 });
 
+test("a script must explicitly approve a Grok launch and still sees the billing warning", async () => {
+  const desk = fakeDesk();
+  const env = { SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663" };
+  const messages = () => desk.requests.filter(r => r.url.endsWith("/v1/seats/7/messages"));
+  desk.tamper.intercept = r => r.url.endsWith("/v1/seats/7/messages") ? Response.json({ taskId: randomUUID() }, { status: 202 }) : null;
+  const key = generatePrivateKey();
+  for (const command of ["/grok bot game play.example.com", "/grok build visit play.example.com"]) {
+    const args = ["seat", "message", "7", command];
+    const before = messages().length;
+    const limited = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await limited.run([...args, "--max", "0"]), EXIT.usage, limited.text());
+    const blocked = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await blocked.run(args), EXIT.declined, blocked.text());
+    assert.match(blocked.text(), /outside your seat's spending cap/);
+    assert.equal(messages().length, before);
+    const approved = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await approved.run([...args, "--yes"]), EXIT.ok, approved.text());
+    assert.match(approved.text(), /outside your seat's spending cap/);
+    assert.equal(messages().length, before + 1);
+    assert.equal((await messages().at(-1)!.json() as { text: string }).text, command);
+  }
+});
+
 test("hire seat, then message it from a keystore wallet", async () => {
   const key = generatePrivateKey();
   await h.mint(privateKeyToAccount(key).address, 10_000_000n);

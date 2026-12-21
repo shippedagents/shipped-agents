@@ -231,7 +231,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `timeout` | The backup did not arrive within 90 seconds. | `POST /v1/ops/backup/verify` |
+| `timeout` | The backup did not arrive within … seconds. | `POST /v1/ops/backup/verify` |
 | `upload_too_slow` | … did not arrive in the … seconds it has (a minute, and a second a MiB). Nothing was kept; upload it again. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 
 ### 409 Conflict

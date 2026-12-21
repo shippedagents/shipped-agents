@@ -34855,7 +34855,7 @@
         ],
         "requestBody": {
           "required": true,
-          "description": "The unmodified sealed backup, up to 128 MiB.",
+          "description": "The unmodified sealed backup, up to 512 MiB.",
           "content": {
             "application/octet-stream": {
               "schema": {
@@ -34988,7 +34988,7 @@
             }
           },
           "408": {
-            "description": "Upload exceeded 90 seconds.",
+            "description": "Upload exceeded 240 seconds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -35008,7 +35008,7 @@
             }
           },
           "413": {
-            "description": "Archive exceeds 128 MiB.",
+            "description": "Archive exceeds 512 MiB.",
             "content": {
               "application/json": {
                 "schema": {
