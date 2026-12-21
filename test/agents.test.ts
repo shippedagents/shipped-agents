@@ -70,6 +70,14 @@ test("evidence stored without its hash on chain is recorded again, and one agent
     assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
   }
 
+  const proof = JSON.parse(first!.evidence!);
+  const expired = { ...first!, evidence: JSON.stringify({ ...proof, createdAt: 1 }) };
+  assert.equal(pool.expiredForCleanup(first!), false);
+  assert.equal(pool.expiredForCleanup(expired), true);
+  assert.equal(pool.ready(expired), false);
+  for (const change of [{ createdAt: 0 }, { createdAt: -1 }, { createdAt: "1" }, { createdAt: 1, composeHash: "other" }]) {
+    assert.equal(pool.expiredForCleanup({ ...expired, evidence: JSON.stringify({ ...proof, ...change }) }), false);
+  }
   assert.equal(pool.ready(second!), true);
   const original = pool.deskWrites.setRuntime;
   pool.deskWrites.setRuntime = async () => { throw new Error("Runtime submission failed."); };

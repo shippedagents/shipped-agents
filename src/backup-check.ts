@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statfsSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statfsSync, unlinkSync } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,12 +9,17 @@ import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { z } from "zod";
 import type { OperatorAuth } from "./access.ts";
 import { restoreBackup } from "./backup.ts";
+import { readActivation } from "./board/buyer-activation.ts";
+import { readBuyerJournal } from "./board/buyer-journal.ts";
 import { readBoardState } from "./board/file.ts";
+import { readStockJournal } from "./board/stock-journal.ts";
+import { CHAIN_ID } from "./chain.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { attributeFault, decodeAttestation, DSTACK_RUNTIME_EVENT, eventFault, parseQuote, replayRtmrs, reportDataOf, RUNTIME_ONCE, sha256Hex, verifyQuote, type Pins } from "./evidence.ts";
 import { keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
+import { readHandback } from "./release-gas.ts";
 import { backupBlobs, header } from "./seal.ts";
 
 const MiB = 1024 * 1024;
@@ -120,7 +125,12 @@ async function upload(body: ReadableStream<Uint8Array>, digest: string, file: Fi
 function boardFiles(dir: string) {
   try {
     if (!lstatSync(dir).isDirectory()) throw invalid();
-    return ["board-identity.sealed", "board.sealed"].map((name) => readBoardState(join(dir, name)));
+    const names = readdirSync(dir).filter(name => /^board(?:-(?:identity|names|[1-9]\d{0,15}))?\.sealed$/.test(name));
+    return names.sort().map(name => {
+      const sealed = readBoardState(join(dir, name));
+      if (!sealed) throw invalid();
+      return [name, sha256Hex(sealed)];
+    });
   } catch {
     throw invalid();
   }
@@ -142,6 +152,45 @@ function roster(db: DatabaseSync) {
     union all select key_name, wallet, kind, null, 0, block from pending order by key_name`).all();
 }
 
+function hasTable(db: DatabaseSync, name: string) {
+  const entry = db.prepare("select type from sqlite_master where name = ? collate nocase").get(name);
+  if (entry && entry.type !== "table") throw invalid();
+  return !!entry;
+}
+
+function releaseDigest(db: DatabaseSync, desk: string) {
+  if (!hasTable(db, "release_gas")) return null;
+  const reservations = db.prepare("select agent_id, nonce, call, evidence, kind, gas, wei from release_gas order by nonce");
+  // The new desk creates its nonce window at boot, before it verifies the previous release's backup.
+  if (!db.prepare("select 1 from release_gas limit 1").get()) return null;
+  if (!hasTable(db, "release_window") || !hasTable(db, "gas")) throw invalid();
+  const window = db.prepare("select slot, measurement, first_nonce from release_window limit 2").all();
+  if (window.length !== 1 || window[0]?.slot !== 1) throw invalid();
+  const digest = createHash("sha256").update(JSON.stringify(window[0])).update("\n");
+  // Read one proof at a time. Recovery needs all signed versions, including replacements without a receipt.
+  for (const row of reservations.iterate()) digest.update(JSON.stringify(row)).update("\n");
+  const signed = db.prepare(`select r.nonce, g.tx from release_gas r left join gas g
+    on g.chain_id = ? and g.wallet = ? and g.nonce = r.nonce order by r.nonce, g.tx`);
+  for (const row of signed.iterate(CHAIN_ID, desk.toLowerCase())) {
+    if (typeof row.tx !== "string" || !/^0x[0-9a-f]{64}$/.test(row.tx)) throw invalid();
+    digest.update(JSON.stringify(row)).update("\n");
+  }
+  return digest.digest("hex");
+}
+
+function journals(db: DatabaseSync, enclave: Enclave, desk: string) {
+  try {
+    const offers = hasTable(db, "board_offers") ? db.prepare("select job, sealed from board_offers order by job").all() : [];
+    const stock = readStockJournal(db, enclave.sealer).sealed;
+    const buyer = readBuyerJournal(db, enclave.sealer).sealed;
+    const activation = readActivation(db, enclave.sealer).sealed;
+    const handback = readHandback(db, enclave.composeHash);
+    return { offers, stock, buyer, activation, handback, release: releaseDigest(db, desk) };
+  } catch {
+    throw invalid();
+  }
+}
+
 function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
   const db = new DatabaseSync(join(dir, "desk.sqlite"), { readOnly: true });
   try {
@@ -149,6 +198,8 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
     if (db.prepare("pragma integrity_check").get()?.integrity_check !== "ok" || db.prepare("pragma foreign_key_check").get()) throw invalid();
     const rows = roster(db);
     if (canonical(rows) !== canonical(roster(wallets.db))) throw invalid();
+    const records = journals(db, enclave, wallets.desk);
+    if (!isDeepStrictEqual(records, journals(wallets.db, enclave, wallets.desk))) throw invalid();
     const keys = keystore(dir, enclave.sealer);
     const check = (name: string, wallet: string) => {
       if (keys.load(name).address.toLowerCase() !== wallet.toLowerCase()) throw invalid();
@@ -160,7 +211,7 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
       if (typeof row.key_name !== "string" || typeof row.wallet !== "string") throw invalid();
       check(row.key_name, row.wallet);
     }
-    return 2 + rows.length + Number(!!wallets.cards);
+    return { wallets: 2 + rows.length + Number(!!wallets.cards), records };
   } finally {
     db.close();
   }
@@ -187,7 +238,7 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
     busy = true;
     try {
       const dir = mkdtempSync(join(temporary(size ?? 0), "restore-check-"));
-      let receipt, board;
+      let receipt, board, inspected;
       try {
         // Keep only the open descriptor, so the signed bytes cannot be replaced before restore.
         const path = join(dir, "upload");
@@ -198,7 +249,8 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
         const { at, files } = await restoreBackup(source, dir, enclave, silent, undefined, limit);
         board = boardFiles(dir);
         if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
-        receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspect(dir, enclave, wallets) });
+        inspected = inspect(dir, enclave, wallets);
+        receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspected.wallets });
       } catch (error) {
         if (error instanceof DeskError) throw error;
         throw invalid();
@@ -207,7 +259,8 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
       }
       const proof = await enclave.attest(sha256Hex(canonical(receipt)), "backup");
       // An enrollment or job can advance while the quote is being issued.
-      if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
+      if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir)) ||
+          !isDeepStrictEqual(inspected.records, journals(wallets.db, enclave, wallets.desk))) throw invalid();
       return backupReceipt.parse({ statement: receipt, proof });
     } catch (error) {
       if (error instanceof DeskError) throw error;

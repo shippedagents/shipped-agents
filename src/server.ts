@@ -1,6 +1,8 @@
 import { openBoardAuto, type BoardAuto } from "./board/auto.ts";
+import { openBuyer } from "./board/buyer.ts";
 import { dedicatedBoard } from "./board/chain.ts";
 import { openOtc } from "./board/otc.ts";
+import { openStock } from "./board/stock.ts";
 import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +40,8 @@ import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle
 import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
 import { pilotGas } from "./pilot-gas.ts";
+import { releaseGas } from "./release-gas.ts";
+import { releaseStart } from "./release-start.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
@@ -243,11 +247,13 @@ export async function boot(config: Config, options: BootOptions) {
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
+  const release = releaseGas(store, chains.reads, deskAccount.address, config, enclave);
+  const renewal = release && releaseStart(release, store, enclave.composeHash);
   const pilot = config.runPilot ? pilotGas(store, chains.reads, deskAccount.address) : undefined;
   // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
   // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
   let spent = (_wallet: Address) => {};
-  meterSends({ ...gas.meter, prepare: pilot?.prepare, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
+  meterSends({ ...gas.meter, prepare: renewal?.prepare ?? pilot?.prepare, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"), {
     bondReturned: gas.bondReturned,
@@ -255,7 +261,7 @@ export async function boot(config: Config, options: BootOptions) {
   });
   const dedicated = dedicatedBoard(config.env ?? process.env);
   const pinned = openPinnedHoldings({ config, store, chains, log });
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
+  const pool = agentPool({ config, chains, keys, enclave, store, release, renewal, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
   // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
   const pooling = poolSettings(env, config);
   const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];
@@ -488,6 +494,7 @@ export async function boot(config: Config, options: BootOptions) {
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
   const verifyBackup = backupCheck(auth, enclave, { dataDir: config.dataDir, desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
+  const manual = board && !boardAuto ? { config, enclave, pool, store, books, pause, resumed: () => !renewal || renewal.resumed() } : undefined;
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
@@ -511,7 +518,13 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, otc: board && !boardAuto ? openOtc({ config, enclave, pool, store, books, pause }, chains) : undefined, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
+    ops: {
+      board, boardAuto, pool, books, funding, wallets, gas, bondPool, renewal, verifyBackup: renewal ? renewal.verify(verifyBackup) : verifyBackup, mail, alerts, pause, invites, modelKeys, pinned,
+      otc: manual && openOtc(manual, chains),
+      stock: manual && openStock(manual, chains),
+      buyer: manual && openBuyer({ ...manual, ownWallets: () => [...reserved(), ...wallets()] }, chains),
+      backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }),
+    },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

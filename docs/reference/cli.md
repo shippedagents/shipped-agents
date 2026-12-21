@@ -624,6 +624,7 @@ it through another.
 
 Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
+  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again. Refused while no model key can be used.
@@ -651,6 +652,10 @@ Commands:
   agents
   otc <status|offer|revoke> <request.json>
                                Preview the paid board sale. Only an explicit send in the request can commit it.
+  buyer <status|activate|want|plan|fill|revoke|reconcile|report> <request.json>
+                               Review a manual AMZN purchase. Sending requires an explicit instruction in the file.
+  stock <list|status|eligibility|confirm|join|apply|deliver|claim> <request.json>
+                               Check a stock job or take one explicit action on the manual desk. No staking.
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
                                through the board's 72-hour review window.
