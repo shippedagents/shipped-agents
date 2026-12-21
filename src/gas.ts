@@ -8,6 +8,9 @@ export interface GasUse {
   taskId?: string | null;
   agentId?: string | null;
   release?: boolean;
+  buyerRevoke?: { nonce: number; gas: bigint; gasPrice: bigint };
+  evidence?: string;
+  evidenceHash?: string;
   paymentId?: string;
 }
 

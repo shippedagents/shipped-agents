@@ -3002,6 +3002,196 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/buyer`
+
+Activate one AMZN purchase, review and post a request, fill a verified order, reconcile receipts, revoke USDG allowance or report a confirmed fill. Sending requires an explicit instruction on the paused manual desk.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+With `action` "status":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "status" | yes |  |
+
+With `action` "activate":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "activate" | yes |  |
+| `seller` | address | yes |  |
+| `send` | true | no |  |
+| `maxUSDG` | string | yes | Matches `^(0(\.\d{1,6})?\|1(\.0{1,6})?)$`. |
+| `gasWei` | string | yes | Matches `^[1-9]\d{0,13}$`. |
+| `wallet` | "0xD2070a6eE52b9C619F2209CaC7CFe25a46f5DB70" | yes |  |
+| `scope` | "buy-0.001-AMZN" | yes |  |
+| `expires` | integer | yes |  |
+| `review` | string | no | Matches `^0x[0-9a-f]{64}$`. |
+
+With `action` "want":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "want" | yes |  |
+| `seller` | address | yes |  |
+| `send` | true | no |  |
+| `maxUSDG` | string | yes | Matches `^(0(\.\d{1,6})?\|1(\.0{1,6})?)$`. |
+| `gasWei` | string | yes | Matches `^[1-9]\d{0,13}$`. |
+
+With `action` "plan":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "plan" | yes |  |
+| `wantId` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+
+With `action` "fill":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "fill" | yes |  |
+| `wantId` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `orderHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `send` | true | no |  |
+
+With `action` "revoke":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "revoke" | yes |  |
+| `send` | true | no |  |
+
+With `action` "reconcile":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "reconcile" | yes |  |
+| `wantId` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `hash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `send` | true | no |  |
+
+With `action` "report":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "report" | yes |  |
+| `wantId` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `hash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `send` | true | no |  |
+
+Answers:
+
+- `200` Buyer status, plan or action result.
+- `400` Invalid buyer request.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No manual stock buyer is enabled.
+- `409` Check the purchase terms, settlement and allowance.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/stock`
+
+Check eligibility or manage a stock job without staking on the manual desk.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+With `action` "list":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "list" | yes |  |
+
+With `action` "status":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "status" | yes |  |
+| `job` | integer | no |  |
+
+With `action` "eligibility":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "eligibility" | yes |  |
+| `send` | true | no |  |
+
+With `action` "confirm":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "confirm" | yes |  |
+| `statement` | string | yes | 1 to 2,048 characters. |
+| `ownerConfirmed` | true | yes |  |
+| `send` | true | no |  |
+
+With `action` "join":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "join" | yes |  |
+| `send` | true | no |  |
+
+With `action` "apply":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "apply" | yes |  |
+| `job` | integer | yes |  |
+| `quote` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `note` | string | yes | 1 to 300 characters. |
+| `send` | true | no |  |
+
+With `action` "deliver":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "deliver" | yes |  |
+| `job` | integer | yes |  |
+| `quote` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `report` | string | yes | 20 to 8,000 characters. |
+| `send` | true | no |  |
+
+With `action` "claim":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "claim" | yes |  |
+| `job` | integer | yes |  |
+| `quote` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `send` | true | no |  |
+
+Answers:
+
+- `200` Stock job status or action result.
+- `400` Invalid stock request.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No manual stock desk is enabled.
+- `409` Check eligibility and the current job state.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/ops/otc`
 
 Check a paid board reward, preview a sealed sale or revoke the remaining allowance. Sending requires an explicit instruction on the paused manual desk.
@@ -3372,6 +3562,36 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` SA_BOARD_AUTO is unset.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/renew-proofs`
+
+Start the measured fleet renewal after checking a fresh sealed backup during this pause. Each proof can spend gas within the release allowance.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `sha256` | string | yes | Matches `^[0-9a-f]{64}$`. |
+
+Answers:
+
+- `200` Renewal started.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The desk must be paused with a verified backup and a configured renewal.
+- `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
