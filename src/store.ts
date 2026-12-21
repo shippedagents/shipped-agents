@@ -247,6 +247,9 @@ create index if not exists tasks_state on tasks(state);
 create index if not exists tasks_client on tasks(client);
 create index if not exists tasks_agent on tasks(agent_id);
 create index if not exists tasks_engagement on tasks(engagement_id);
+create table if not exists metered_admissions (
+  task_id text not null primary key, payment_id text not null unique
+);
 create table if not exists task_events (
   task_id text not null, at integer not null, from_state text, to_state text not null, note text
 );
@@ -283,6 +286,9 @@ const BACKFILL: Record<string, string> = {
 };
 
 const ADDED: Record<string, Record<string, string>> = {
+  metered_admissions: {
+    model_nanos: "integer check (model_nanos >= 0)",
+  },
   pending: {
     block: "integer",
   },

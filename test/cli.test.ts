@@ -83,6 +83,24 @@ function terminal(key: Hex | null, { answers = [] as string[], interactive = fal
 
 const taskIn = (text: string) => /Task\s+([0-9a-f-]{36})/.exec(text)![1]!;
 
+test("agents --available finds a free specialist with a single unsigned roster request", async () => {
+  const desk = fakeDesk();
+  const agents = [
+    { agentId: "1", takes: ["run"], free: true, specialistFree: false },
+    { agentId: "2", takes: ["run"], free: true, specialistFree: true },
+    { agentId: "3", takes: ["seat"], free: true },
+    { agentId: "4", takes: ["run"], free: false },
+  ];
+  desk.tamper.intercept = req => new URL(req.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
+  const cli = terminal(null, { fetch: desk.fetch });
+  assert.equal(await cli.run(["agents", "--available", "specialist", "--json"]), EXIT.ok, cli.text());
+  assert.deepEqual(JSON.parse(cli.text()), [agents[1]]);
+  assert.equal(await cli.run(["agents", "2", "--available", "job"]), EXIT.usage);
+  assert.equal(await cli.run(["agents", "--available", "unknown"]), EXIT.usage);
+  assert.equal(desk.requests.length, 1);
+  assert.deepEqual(cli.asked, []);
+});
+
 test("a desk address that is wrong says what is wrong with it, where it came from and how to name another", async () => {
   let calls = 0;
   const failing = (code: string) => (async () => {
@@ -658,6 +676,29 @@ test("in a terminal, hire run shows the quoted price to confirm and pays it with
   assert.match(t.text(), /Total: 2 USDG\./);
   assert.doesNotMatch(t.text(), /limit_required|spending limit/);
   assert.equal(await h.balance(privateKeyToAccount(key).address), 8_000_000n, "exactly the quoted price was paid");
+});
+
+test("a script must explicitly approve a Grok launch and still sees the billing warning", async () => {
+  const desk = fakeDesk();
+  const env = { SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663" };
+  const messages = () => desk.requests.filter(r => r.url.endsWith("/v1/seats/7/messages"));
+  desk.tamper.intercept = r => r.url.endsWith("/v1/seats/7/messages") ? Response.json({ taskId: randomUUID() }, { status: 202 }) : null;
+  const key = generatePrivateKey();
+  for (const command of ["/grok bot game play.example.com", "/grok build visit play.example.com"]) {
+    const args = ["seat", "message", "7", command];
+    const before = messages().length;
+    const limited = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await limited.run([...args, "--max", "0"]), EXIT.usage, limited.text());
+    const blocked = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await blocked.run(args), EXIT.declined, blocked.text());
+    assert.match(blocked.text(), /outside your seat's spending cap/);
+    assert.equal(messages().length, before);
+    const approved = terminal(key, { fetch: desk.fetch, env });
+    assert.equal(await approved.run([...args, "--yes"]), EXIT.ok, approved.text());
+    assert.match(approved.text(), /outside your seat's spending cap/);
+    assert.equal(messages().length, before + 1);
+    assert.equal((await messages().at(-1)!.json() as { text: string }).text, command);
+  }
 });
 
 test("hire seat, then message it from a keystore wallet", async () => {

@@ -231,7 +231,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `timeout` | The backup did not arrive within 90 seconds. | `POST /v1/ops/backup/verify` |
+| `timeout` | The backup did not arrive within … seconds. | `POST /v1/ops/backup/verify` |
 | `upload_too_slow` | … did not arrive in the … seconds it has (a minute, and a second a MiB). Nothing was kept; upload it again. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 
 ### 409 Conflict
@@ -262,6 +262,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `job_ended` | Job … has been ruled on or has ended, so there is nothing to revise. | `POST /v1/tasks/{taskId}/revisions` |
+| `meter_changed` | The desk no longer offers the metered terms on this quote. Nothing was charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `model_key_missing` | Seat … runs on your own model key, and it holds none now. Send a key in modelKey, or set modelKey to null to renew on the desk's key. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats` |
 | `model_keys_out` | No Anthropic API key of this desk can be used. Restore one, run ops model-key with its position, then resume. | `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -311,6 +312,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `revision_under_way` | The agent is working on revision …. Send another note once it delivers again or that revision ends. (and 1 more) | `POST /v1/tasks/{taskId}/revisions` |
 | `revisions_used` | Job … has had its … revisions. Rule on step one as it stands. | `POST /v1/tasks/{taskId}/revisions` |
 | `route_refused` | The pinned route refused the buy in a simulation: … (and 1 more) | `/v1/ops/holdings` |
+| `run_limit` | The desk has reached its limit for metered runs. Nothing was charged. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered run |
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `signer_changed` | The agent no longer signs the message this quote names. Nothing was recorded or charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -418,7 +420,7 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | `bad_api_budget` | Give the API limit in USDG with up to six decimals. (and 2 more) |
 | `bad_minutes` | Choose a minute limit for this task. (and 1 more) |
 | `bad_priors_request` | Give an agent ID and an action. Borrowing needs a positive USDG amount and a term of 7, 14 or 30 days. |
-| `bad_request` | Choose product run to filter by run history. (and 1 more) |
+| `bad_request` | Choose product run to filter by specialist availability or run history. (and 1 more) |
 | `bad_resume` | The saved hire has different terms. Resume the original request or ask for a new quote. |
 | `bad_skills` | Choose up to 20 distinct catalog skill IDs. |
 | `bad_specialist` | Choose a specialist by ID, distinct from the lead agent. (and 1 more) |

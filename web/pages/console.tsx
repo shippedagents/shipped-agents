@@ -137,7 +137,7 @@ function BuildSheet({ renew, fragment, fields }: ConsoleProps & { fields: HireFi
     return () => { live = false; };
   }, [anon, choosing]);
   // Once a quote names both agents, its own reservation can change their roster availability.
-  const available = useMemo(() => choosing && !hire ? pool?.map((a) => a.agentId) ?? null : undefined, [choosing, pool, hire]);
+  const available = choosing && !hire ? pool : undefined;
   const skilled = takesSkills(build);
   const catalog = useCatalog(skilled);
   const listed = useMemo(() => catalog.listings?.map((l) => l.id) ?? null, [catalog.listings]);
@@ -755,10 +755,10 @@ function EngagementStep({ AgentChoice, build, update, locked, err }: StepProps &
   const meter = config.runMeter;
   const options: { product: Product; mode?: "task"; body: string; price: string; paid: string }[] = [
     { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: jobPrice(config), paid: "On acceptance" },
-    { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: config.runMeter ? `${usdg(config.prices.run)} fixed or ${usdg(config.runMeter.perMinute)}/min${meter?.pilot ? " (pilot only)" : ""}` : usdg(config.prices.run), paid: "Up front, held until delivery" },
+    { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: config.runMeter && meter?.remaining !== 0 ? `${usdg(config.prices.run)} fixed or ${usdg(config.runMeter.perMinute)}/min${meter?.pilot ? " (pilot only)" : ""}` : usdg(config.prices.run), paid: "Up front, held until delivery" },
     { product: "seat", body: "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can export.", price: `${usdg(config.prices.seat)} a month`, paid: "Up front, for the month" },
   ];
-  if (meter?.tasks === true) options.splice(1, 0, {
+  if (meter?.tasks === true && meter.remaining !== 0) options.splice(1, 0, {
     product: "run", mode: "task", body: offersSpecialists(meter) ? "Set a time limit and optionally approve a second agent for a specific brief and fee." : "Give the agent one brief, optional files and catalog skills. Get a report and a receipt for the time used.",
     price: `${usdg(meter.perMinute)} per started minute`, paid: meter.pilot ? "Pilot wallet only" : "Prepay a limit, get unused minutes back",
   });

@@ -278,6 +278,7 @@ Hints: readOnly.
 | --- | --- | --- | --- |
 | `product` | "job" \| "run" \| "seat" | yes |  |
 | `skill` | string | no | Exact skill name, ignoring case. |
+| `specialist` | boolean | no | For product run, filter for idle specialists. The desk must also offer runMeter.specialists to hire one. |
 | `minTimedRuns` | integer | no | Minimum number of timed lead runs. For product run only. |
 | `minPaidSpecialistCalls` | integer | no | Minimum number of paid specialist assignments. For product run only. |
 | `after` | string | no | Pass next from the previous page. |

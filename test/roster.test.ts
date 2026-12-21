@@ -30,6 +30,8 @@ test("the desk lists each agent a client can choose, with its name, what it take
   const of = (id: string) => listed.find((a) => a.agentId === id)!;
   assert.deepEqual([of(pool).name, of(pool).takes, of(pool).free], [`Shipped Agent ${pool}`, ["job", "run"], true]);
   assert.deepEqual([of(seat).name, of(seat).takes, of(seat).free], [`Shipped Agent ${seat}`, ["seat"], true]);
+  assert.equal(of(pool).specialistFree, true);
+  assert.equal(of(seat).specialistFree, undefined);
   assert.deepEqual(of(seat).record, { since: of(seat).record.since, jobsAccepted: 0, jobsRefunded: 0, runsDelivered: 0, seatMonths: 0 });
 
   await listProduct("acme-prices");
@@ -117,6 +119,30 @@ test("a failed runtime refresh withdraws the seat and any unspent quote until it
   assert.equal(await d.desk.payable(q.quoteId, signature), null);
 });
 
+test("the roster and quotes allow a busy agent to lead but require an idle specialist", async (t) => {
+  const desk = await deskWorld({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_WORKER_BOND_BPS: "0" } });
+  t.after(() => desk.stop());
+  const busy = await desk.addAgent("pool");
+  const idle = await desk.addAgent("pool");
+  const { address: client } = await desk.client();
+  const entry = async () => rosterSchema.parse(await (await desk.request("/v1/agents")).json()).agents.find(a => a.agentId === busy)!;
+  const request = (lead: string, agent: string) => ({
+    product: "run", mode: "task", minutes: 10, client, agent: lead, brief: "Compare the two published rates for this route.",
+    specialist: { agent, fee: "0.2", brief: "Check when each rate came into effect." },
+  });
+  desk.store.db.prepare(`insert into tasks (id, product, quote_id, agent_id, client, state, created_at, updated_at)
+    values ('waiting', 'job', 'q', ?, ?, 'awaiting_funds', 0, 0)`).run(busy, client);
+  const listed = await entry();
+  assert.deepEqual([listed.free, listed.specialistFree], [true, false]);
+  const rejected = await desk.post("/v1/quotes", request(idle, busy));
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json() as { error: string }).error, "agent_unavailable");
+  await desk.quote(request(busy, idle));
+  desk.store.db.prepare("update tasks set state = 'refunded' where id = 'waiting'").run();
+  assert.equal((await entry()).specialistFree, true);
+  await desk.quote(request(idle, busy));
+});
+
 test("run records separate settled delivery times from confirmed worker fees and reimbursements", async () => {
   const agent = await d.addAgent("pool");
   const second = await d.addAgent("pool");
@@ -165,6 +191,7 @@ test("run records separate settled delivery times from confirmed worker fees and
 
     const agents = readRoster({ store: d.store, ready: () => true, skills: () => ({ current: [], history: [] }) });
     rosterSchema.parse({ agents });
+    assert.equal(agents.find(a => a.agentId === agent)!.specialistFree, false);
     const lead = agents.find(a => a.agentId === agent)!.record.runs;
     assert.deepEqual(lead, {
       timed: 2, open: 3, medianStartSeconds: 4.5, medianDeliverySeconds: 55.5,

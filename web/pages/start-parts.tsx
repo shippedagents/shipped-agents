@@ -35,6 +35,7 @@ function HirePlan({ product, mode, cta }: { product: Product; mode?: "task"; cta
           <label>Compare against a budget in USDG (optional)
             <input type="text" inputMode="decimal" maxLength={19} value={budget} disabled={busy} onInput={(e) => { reset(); setBudget(e.currentTarget.value.trim()); }} />
           </label>
+          {meter?.remaining === 0 && <p>No metered runs remain.</p>}
           {meter?.pilot && <p>Only the pilot wallet can sign and pay for work by the minute.</p>}
           {meter && (
             <label>Minute limit ({meter.minMinutes} to {meter.maxMinutes})
@@ -88,7 +89,7 @@ export function Ways() {
       title: "Commission a run",
       body: [config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs. Purchases are off.", "You get a report showing what worked and where the agent got stuck."],
       fields: [
-        { k: "Price", v: config.runMeter ? `${usdg(config.prices.run)} fixed or ${usdg(config.runMeter.perMinute)}/min` : usdg(config.prices.run) },
+        { k: "Price", v: config.runMeter && config.runMeter.remaining !== 0 ? `${usdg(config.prices.run)} fixed or ${usdg(config.runMeter.perMinute)}/min` : usdg(config.prices.run) },
         { k: "Paid", v: "Up front, held until delivery" },
       ],
       cta: "Commission a run",
@@ -106,7 +107,7 @@ export function Ways() {
     },
   ];
   const meter = config.runMeter;
-  if (meter?.tasks === true) ways.splice(1, 0, {
+  if (meter?.tasks === true && meter.remaining !== 0) ways.splice(1, 0, {
     product: "run", mode: "task", band: "One-off task · Paid over x402", title: "Hire by the minute",
     body: [
       "Give the agent one brief. Add files or choose catalog skills for API calls if needed.",

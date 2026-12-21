@@ -568,7 +568,7 @@ test("find_agents applies minimum run samples and confirmed specialist counts be
   const desk = fakeDesk();
   const agents = Array.from({ length: 28 }, (_, i) => ({
     agentId: String(i + 1), free: i !== 0, takes: ["run"], skills: [{ name: "Research" }],
-    record: i === 1 ? {} : { runs: { timed: i, paidSpecialistCalls: i % 2 } },
+    specialistFree: i !== 5, record: i === 1 ? {} : { runs: { timed: i, paidSpecialistCalls: i % 2 } },
   }));
   desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
   const mcp = await connected({ client: createClient({ desk: "https://desk.test", fetch: desk.fetch }) });
@@ -580,8 +580,12 @@ test("find_agents applies minimum run samples and confirmed specialist counts be
   const second = body(await call(mcp, "find_agents", { ...criteria, after: first.next }));
   assert.deepEqual(second.agents.map((a: { agentId: string }) => a.agentId), ["26", "28"]);
   assert.equal(second.next, null);
+  const specialists = body(await call(mcp, "find_agents", { ...criteria, specialist: true }));
+  assert.equal(specialists.total, 11);
+  assert.equal(specialists.agents[0].agentId, "8");
   assert.match(text(await call(mcp, "find_agents", { ...criteria, product: "seat" })), /bad_request/);
-  assert.equal(desk.requests.length, 2);
+  assert.match(text(await call(mcp, "find_agents", { product: "job", specialist: true })), /bad_request/);
+  assert.equal(desk.requests.length, 3);
 });
 
 test("Priors credit is a separate, explicit mainnet read with an optional owner handoff", async () => {

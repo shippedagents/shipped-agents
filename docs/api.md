@@ -2725,9 +2725,9 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `408` Upload exceeded 90 seconds.
+- `408` Upload exceeded 240 seconds.
 - `409` A check is running.
-- `413` Archive exceeds 128 MiB.
+- `413` Archive exceeds 512 MiB.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The attested restore check is unavailable.

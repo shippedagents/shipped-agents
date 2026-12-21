@@ -558,9 +558,13 @@ Example:
 
 ```text
 Usage: npm run cli -- agents [agentId]
+       npm run cli -- agents --available <job|run|seat|specialist>
+
+Use --available to search the current roster in one request. A quote confirms availability.
+Specialist hires also require runMeter.specialists on the desk.
 
 Example:
-  npm run cli -- agents 12
+  npm run cli -- agents --available specialist --json
 ```
 
 ### `quote`

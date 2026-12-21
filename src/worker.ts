@@ -22,6 +22,7 @@ import type { Product } from "./marks.ts";
 import { openSpecialists, specialistKey } from "./specialist.ts";
 import { apiSpent } from "./specialist-proof.ts";
 import { activeTime, runBill, runCeiling, runSeconds } from "./meter.ts";
+import { runBudget } from "./metered-limit.ts";
 import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
 import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
@@ -435,8 +436,8 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
  */
 export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, roomy, note }: { client: string; cutoff: number; brief: string; findings: boolean; roomy: boolean; note?: string | null }): string {
   return [
-    terms.product === "run" && terms.mode === "task" ? `This is a one-off research task. Use free sources where possible and cite your sources in the delivery. The most you may spend on APIs in total is ${usdg(BigInt(terms.meter?.apiBudget ?? "0"))} under this task’s signed limit. Payment requires x402 in USDG on the home chain through http_request. Explicitly name a catalog skill the client selected in each paid call. No transfers, signing tools or cards are available.` : null,
-    terms.meter?.specialist ? `You can hire agent ${terms.meter.specialist.agentId} once for ${usdg(BigInt(terms.meter.specialist.fee))} by calling hire_agent with no arguments. The specialist sees only the approved assignment. Hire them when their independent work helps. Check their evidence before using it. If you skip the hire or they fail, the fee is refunded. Their work uses the same deadline and pauses your minute charge. Approved assignment:\n${terms.specialistBrief}` : null,
+    terms.product === "run" && terms.mode === "task" ? `This is a one-off research task. Use free sources where possible and cite your sources in the delivery. ${terms.meter?.apiBudget && terms.meter.apiBudget !== "0" ? `You may spend up to ${usdg(BigInt(terms.meter.apiBudget))} on APIs using x402 in USDG on the home chain. Name a catalog skill the client selected in each paid call.` : "No API purchases are authorized."} No transfers, signing tools or cards are available.` : null,
+    terms.meter?.specialist ? `You can hire agent ${terms.meter.specialist.agentId} once for ${usdg(BigInt(terms.meter.specialist.fee))} by calling hire_agent with no arguments. The specialist sees only the approved assignment. Hire them when their independent work helps. Check the signed findings against the returned source URLs and limitations. Cite the specialist for sources you could not read yourself. Their assignment grants you no additional web access. If you skip the hire or they fail, the fee is refunded. Their work uses the same deadline and pauses your minute charge. Approved assignment:\n${terms.specialistBrief}` : null,
     terms.product === "run" && terms.mode !== "task" ? (findings ? runReportPrompt : runPrompt)(terms.docsUrl!) : null,
     terms.product === "job" ? `This is a job titled "${terms.title}", due ${new Date(terms.deadline! * 1000).toISOString()}. The client's reviewer judges it against the brief.` : null,
     terms.product === "job" && terms.stepOne === DELIVERY_V2 ? STEP_ONE_NOTE : null,
@@ -1095,8 +1096,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // to deliver come that much earlier.
     const checked = reportChecked(task, terms);
     const reserve = checked ? checksReserve(reportChecks) : 0;
-    // A job's budget follows its parts; a run's or a seat's is the cap.
-    const ceiling = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
+    const current = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
+    const ceiling = terms.meter ? runBudget(store, task.id, current) : current;
     const remaining = () => {
       const child = terms.meter?.specialist ? usage.consumedFor(specialistKey(task.id)) : 0;
       const taskRoom = Math.max(0, ceiling! - child - (part ? partUsed(task.id, part.part, part.tried) : usage.consumedFor(task.id)));
@@ -1537,6 +1538,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const code = holdToRecord(delivery, lines, { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) });
       const note = (outcome: "passed" | "found" | "not_run", why: string | null, model: string | null = null, coverage: "full" | "part" | "none" = outcome === "not_run" ? "none" : "full"): ReadingNote => ({ readings: runs.readings(task.id), model, outcome, why, coverage });
       if (!settings.reading.on || !reader) return { problems: code, notes: [], reading: note("not_run", NOT_READING) };
+      if (limits.budget) return { problems: code, notes: [], reading: note("not_run", "the run's model allowance excludes separate report readings") };
       const hash = deliveryHash(delivery);
       const stored = runs.reading<Stored>(task.id, hash);
       let done: Stored | null = stored?.state === "done" ? stored.result : null;
@@ -1704,7 +1706,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
         // at or after the final call, as the report renders it.
-        ...(findings ? { hold: holdReport, lines: () => tx.lines(), ...(settings.edit.on && reader ? { edit: editPass } : {}) } : {}),
+        ...(findings ? { hold: holdReport, lines: () => tx.lines(), ...(settings.edit.on && reader && !limits.budget ? { edit: editPass } : {}) } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),

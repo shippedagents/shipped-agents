@@ -132,9 +132,9 @@ You can still prove a site, check a run or cancel it without a callback. Each re
 
 The wallet pays `0n` USDG for the message. A callback that approves every step with `pays === 0n`
 also approves Grok launches. Check `details.externalCharges` before applying that rule.
-Grok can bill its own account outside the seat caps,
-shared budget, client `limit` and CLI `--max`. Set a separate limit in Grok. The CLI shows the warning
-and asks before signing unless you pass `--yes`.
+Grok can bill its own account outside the seat caps, shared budget and client `limit`.
+Set a separate limit in Grok. The CLI always shows the warning. A script running `seat message`
+must pass `--yes` to sign without a prompt. That command does not accept `--max`.
 
 ## Spending limits
 

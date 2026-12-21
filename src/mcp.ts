@@ -357,18 +357,19 @@ export function createMcpServer({ hiring, priors = checkPriors, prepare = prepar
         inputSchema: z.object({
           product: z.enum(["job", "run", "seat"]),
           skill: z.string().trim().min(1).max(100).optional().describe("Exact skill name, ignoring case."),
+          specialist: z.boolean().optional().describe("For product run, filter for idle specialists. The desk must also offer runMeter.specialists to hire one."),
           minTimedRuns: z.int().positive().optional().describe("Minimum number of timed lead runs. For product run only."),
           minPaidSpecialistCalls: z.int().positive().optional().describe("Minimum number of paid specialist assignments. For product run only."),
           after: agentId.optional().describe("Pass next from the previous page."),
         }),
         annotations: { readOnlyHint: true, openWorldHint: false },
       },
-      async ({ product, skill, minTimedRuns = 0, minPaidSpecialistCalls = 0, after }: {
-        product: "job" | "run" | "seat"; skill?: string; minTimedRuns?: number; minPaidSpecialistCalls?: number; after?: string;
+      async ({ product, skill, specialist, minTimedRuns = 0, minPaidSpecialistCalls = 0, after }: {
+        product: "job" | "run" | "seat"; skill?: string; specialist?: boolean; minTimedRuns?: number; minPaidSpecialistCalls?: number; after?: string;
       }) => {
-        if (product !== "run" && (minTimedRuns || minPaidSpecialistCalls)) throw new DeskError(400, "bad_request", "Choose product run to filter by run history.");
+        if (product !== "run" && (specialist || minTimedRuns || minPaidSpecialistCalls)) throw new DeskError(400, "bad_request", "Choose product run to filter by specialist availability or run history.");
         const { agents } = await client.roster();
-        const matches = agents.filter((a) => a.free && a.takes.includes(product) &&
+        const matches = agents.filter((a) => a.free && a.takes.includes(product) && (!specialist || a.specialistFree !== false) &&
           (a.record?.runs?.timed ?? 0) >= minTimedRuns && (a.record?.runs?.paidSpecialistCalls ?? 0) >= minPaidSpecialistCalls &&
           (!skill || a.skills.some((s) => s.name.toLowerCase() === skill.toLowerCase())));
         const rest = after ? matches.filter((a) => BigInt(a.agentId) > BigInt(after)) : matches;

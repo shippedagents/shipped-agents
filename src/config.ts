@@ -40,7 +40,9 @@ export interface Config {
   treasury: Address | null;
   prices: { jobMin: bigint; jobMax: bigint; run: bigint; seat: bigint };
   runPilot?: Address | null;
-  runMeter?: { pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; apiMax?: string; payout?: "agent" };
+  runLimit?: number;
+  runModelNanos?: number;
+  runMeter?: { remaining?: number; pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; apiMax?: string; payout?: "agent" };
   workerBondBps: number;
   /**
    * The most an agent locks in bonds over a day, in USDG units, or null for the USDG day cap or one bond on the largest
@@ -429,12 +431,12 @@ export function partModelBudgets(config: Pick<Config, "taskCostNanos" | "taskMod
   return own.map((n, i) => least[i]! + (sum > kept ? Number((BigInt(n - least[i]!) * beyond) / BigInt(sum - kept)) : 0));
 }
 
-/**
- * A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. A hire on its client's own key has
- * the cap alone, whatever its price, since the price pays for none of its model use. Null where the desk sets none.
- */
-export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[]; model?: object }) =>
-  terms.product === "job" && !terms.model ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
+/** The lead and any specialist share the metered run's single allowance. */
+export function taskModelNanos(config: Pick<Config, "taskCostNanos" | "taskModelShareBps" | "runModelNanos">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[]; model?: object; meter?: object }) {
+  if (terms.product === "job" && !terms.model) return jobModelBudget(config, BigInt(terms.price.amount), terms.parts);
+  if (terms.product === "run" && terms.meter && config.runModelNanos !== undefined) return config.runModelNanos;
+  return config.taskCostNanos;
+}
 
 /** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
 function bondCap(env: NodeJS.ProcessEnv): bigint | null {
@@ -701,6 +703,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     prices: priced,
     runMeter: runMeter(env, chainId, caps),
     runPilot: address(env, "SA_RUN_PILOT"),
+    runLimit: env.SA_RUN_LIMIT === undefined ? undefined : int(env, "SA_RUN_LIMIT", 0, 1, Number.MAX_SAFE_INTEGER),
+    runModelNanos: env.SA_RUN_MODEL_CAP === undefined ? undefined : Number(usdg(env, "SA_RUN_MODEL_CAP", "0") * 1000n),
     workerBondBps: bondShare,
     bondDay: bondDay(env, priced, bondShare, capped),
     hire: hire(env, priced),
@@ -764,13 +768,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const shared = config.pinnedSigning.find((pin) => pin.domain.chainId === undefined && pin.domain.verifyingContract === undefined && pin.domain.salt !== undefined && config.signDomains.some((d) => sameDomain(d, pin.domain)));
   if (shared) throw new Error(`SA_PINNED_SIGNING, agent ${shared.agentId}: its domain is listed in SA_SIGN_DOMAINS too. A pinned message is signed under its pin alone.`);
   if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
+  if (config.runLimit !== undefined) {
+    if (!config.runLimit || !config.runMeter || config.runPilot) throw new Error("SA_RUN_LIMIT requires a positive count, SA_PRICE_RUN_MINUTE and no SA_RUN_PILOT.");
+  }
+  if (config.runModelNanos !== undefined && (!config.runMeter || config.taskCostNanos === null || config.runModelNanos > config.taskCostNanos)) {
+    throw new Error("SA_RUN_MODEL_CAP needs SA_PRICE_RUN_MINUTE and cannot exceed SA_TASK_MODEL_CAP.");
+  }
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
     // Every job and run gets room for one model request of work at the least output and two at full output to deliver
     // after it, at the first request's size, with the signing domains this desk lists. A quote and a task as it starts
     // are held to their own first request.
     const model = modelSettings(env);
-    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains) + pinnedInput(config.pinnedSigning));
+    const output = Math.min(128_000, model.maxTokens, model.taskOutputTokens);
+    const input = START_INPUT + signingInput(config.signDomains);
+    const least = leastBudget(config.model.name, output, input + pinnedInput(config.pinnedSigning));
+    if (config.runModelNanos !== undefined && config.runModelNanos < leastBudget(config.model.name, output, input)) {
+      throw new Error("SA_RUN_MODEL_CAP must cover a metered run's first request and delivery.");
+    }
     const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
     const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
