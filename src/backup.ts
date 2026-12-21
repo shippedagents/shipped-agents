@@ -13,6 +13,7 @@ import { dropWaitingEvents } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
+import { GROK_SCOPE } from "./grok/command.ts";
 import { expireCodes } from "./invites.ts";
 import { forgetNotices } from "./notices.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
@@ -38,8 +39,9 @@ function linkAll(dataDir: string, staging: string, exclude: string | null): Back
     for (const entry of readdirSync(join(dataDir, at), { withFileTypes: true })) {
       const name = at ? `${at}/${entry.name}` : entry.name;
       if (TRANSIENT.test(entry.name)) continue;
-      // Clients' model keys are never in a backup: one a client replaces or removes later must not live on in it.
+      // Clients can replace or revoke externally billed credentials after a snapshot.
       if (!at && entry.name === MODEL_KEYS) continue;
+      if (entry.name === GROK_SCOPE && /^secrets\/\d+$/.test(at)) continue;
       if (!at && (entry.name === STORE || entry.name === "dev-seal.key" || entry.name === RESTORING || entry.name.startsWith(STAGING))) continue;
       if (entry.isDirectory() && resolve(dataDir, name) === kept) continue;
       const to = join(staging, name);
@@ -272,6 +274,12 @@ export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8
     const keys = filesUnder(join(staging, MODEL_KEYS)).length;
     if (keys) log.info("restore: left out the clients' model keys the backup held; each client stores its key again", { keys });
     shred(join(staging, MODEL_KEYS));
+    const secrets = join(staging, "secrets");
+    if (existsSync(secrets)) {
+      for (const seat of readdirSync(secrets, { withFileTypes: true })) {
+        if (seat.isDirectory() && /^\d+$/.test(seat.name)) shred(join(secrets, seat.name, GROK_SCOPE));
+      }
+    }
     if (!existsSync(join(staging, STORE))) return;
     const db = new DatabaseSync(join(staging, STORE));
     try {
@@ -279,6 +287,10 @@ export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8
       // Nor which email updates were stopped, confirmed or sent since: every pending one is forgotten. Stops stay.
       const requests = forgetNotices(db);
       if (requests) log.info("restore: forgot the email update requests the backup held; their clients ask again on their next hire", { requests });
+      // The original desk may have sent a queued launch after taking this snapshot.
+      if (db.prepare("select 1 from pragma_table_info('tasks') where name = 'grok_launch'").get()) {
+        db.exec("update tasks set grok_launch = null where grok_launch is not null");
+      }
     } finally {
       db.close();
     }

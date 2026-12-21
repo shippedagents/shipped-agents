@@ -2363,6 +2363,10 @@ another: a day from when the desk first missed it, or until shortly before a job
 reads until when, on its signed reads of the hire, and nothing is delivered or given up before that. The client stores a key on the task page of a
 run or a job, and under **Secrets** in the seat console. Tell those clients after a restore.
 
+Backups omit the `shipped-grok` secrets on each seat. Restore clears pending Grok launch
+permissions. Ask holders to check existing runs in Grok and reenter their credentials
+before signing new requests. A launch may have reached Grok after the snapshot.
+
 | Status | `error` | When |
 | --- | --- | --- |
 | `400` | `bad_backup` | The archive is not a whole backup this desk can open. `detail` says why: not a backup, cut short, a frame missing or out of place, data after its end, an end that does not match its files, a seal this key does not open, a file it may not restore, key epochs the key service will not give, or "The archive is not the one the operator signed." |

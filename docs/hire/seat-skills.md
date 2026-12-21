@@ -372,6 +372,9 @@ npm run cli -- seat results 26697 "$STATUS_TASK_ID"
 **Bot** returns a receipt. A routine can filter an accepted request. Open the Bot chat to check what ran.
 **Build** returns a run status. Sign `/grok status <launch-task-id>` to check again or
 `/grok cancel <launch-task-id>` to stop an active run. Use the original launch task ID on the same seat.
+Replacing a key or webhook while a launch waits in the queue stops that launch. A desk restored
+from backup cannot start a queued launch. Store your Grok credentials again after a restore.
+A request already sent to Grok can keep running.
 If delivery was uncertain, check Grok before signing another launch. A new message can start another billable run.
 
 A finished run can contain failures. The desk reports Grok's findings and lists available artifact names and sizes.
