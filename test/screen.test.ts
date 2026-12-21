@@ -73,7 +73,7 @@ test("concurrent reviews reserve before calling, settle actual usage and reuse c
   const first = terms();
   const pending = run.screen.screen(first);
   assert.equal(run.requests.length, 1);
-  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).code, "screen_budget");
+  const queued = run.screen.screen(terms({ title: "Another comparison" }));
   assert.equal(run.requests.length, 1, "another caller cannot spend the reserved allowance");
   assert.equal(run.requests[0]!.fallbacks, undefined);
   assert.equal(run.requests[0]!.betas, undefined);
@@ -83,10 +83,55 @@ test("concurrent reviews reserve before calling, settle actual usage and reuse c
   finish(message(answer()));
   assert.equal((await pending).decision, "take");
   assert.equal((await run.screen.screen(first)).by, "cache");
-  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).decision, "take");
+  assert.equal((await queued).decision, "take");
   assert.equal(run.requests.length, 2);
   const spend = run.db.prepare("select sum(cost_nanos) as total from screen_budget").get() as { total: number };
   assert.equal(spend.total, 480_000, "only the two metered reviews consume the operator allowance");
+});
+
+test("a hundred signed hires drain in order as each review returns unused allowance", async () => {
+  const model = "claude-sonnet-5-5";
+  const run = setup(Array.from({ length: 100 }, () => ({ ...message(answer()), model })), { model, modelCapNanos: 10_000_000_000, perClientHour: 100, perClientDay: 100 });
+  const hires = Array.from({ length: 100 }, (_, i) => terms({ title: `Seller ${i} profile`, subagents: true }));
+  const pending = hires.map((t) => run.screen.screen(t, [t]));
+  assert.equal(run.requests.length, 3, "the fourth reservation would exceed the ceiling");
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 3 * 2_540_960_000);
+  const duplicate = run.screen.screen(hires[99]!, [hires[99]!]);
+  assert.equal((await run.screen.screen(terms())).code, "screen_limit", "waiting hires hold their place under the client's limit");
+  assert.ok((await Promise.all(pending)).every((v) => v.decision === "take"));
+  assert.equal((await duplicate).decision, "take");
+  assert.equal(run.requests.length, 100);
+  for (const [i, request] of run.requests.entries()) assert.ok(JSON.stringify(request.messages).includes(hires[i]!.title));
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 100);
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 100 * 120_000);
+});
+
+test("signed reviews wait briefly, keep drafts out of the queue and free unused places on timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let finish!: (value: BetaMessage) => void;
+  const run = setup([() => new Promise((resolve) => { finish = resolve; }), answer()], { modelCapNanos: 10_000_000_000, perClientHour: 2 });
+  const first = run.screen.screen(terms());
+  const next = terms({ title: "Other sellers" });
+  const pending = run.screen.screen(next);
+  const advice = await run.screen.advise({ product: "job", title: "Draft", brief: BRIEF, docsUrl: null, own: [] }, { wallet: "client", admit: () => null });
+  assert.equal(advice.unreviewed?.code, "screen_budget");
+  t.mock.timers.tick(10_000);
+  const expired = await pending;
+  assert.deepEqual([expired.decision, expired.code, expired.retryAfter], ["retry", "screen_wait", 3]);
+  finish(message(answer()));
+  assert.equal((await first).decision, "take");
+  assert.equal(run.requests.length, 1, "an expired waiter never starts");
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 1);
+  assert.equal((await run.screen.screen(next)).decision, "take");
+});
+
+test("an unknown charge keeps its reservation and skipped reviews consume no hourly allowance", async () => {
+  const run = setup([async () => { throw new Error("lost after sending"); }], { modelCapNanos: 10_000_000_000 });
+  const results = await Promise.all([1, 2, 3].map((n) => run.screen.screen(terms({ title: `Comparison ${n}` }))));
+  assert.deepEqual(results.map((v) => v.code), ["screen_unavailable", "screen_budget", "screen_budget"]);
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 1);
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 5_081_920_000);
 });
 
 test("unknown review costs survive reopening and expire only after the rolling thirty-day window", async () => {

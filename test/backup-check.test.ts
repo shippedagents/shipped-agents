@@ -6,7 +6,7 @@ import { test, type TestContext } from "node:test";
 import { bytesToHex, hexToBytes } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { operatorAuth, signOperator } from "../src/access.ts";
-import { archive } from "../src/backup.ts";
+import { archive, saveBackup } from "../src/backup.ts";
 import { backupCheck, backupScratch, readBackup, verifyBackupReceipt } from "../src/backup-check.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { sha256Hex } from "../src/evidence.ts";
@@ -60,6 +60,18 @@ test("a backup never holds a client's model key", async (t) => {
   assert.deepEqual(files.filter((name) => name.startsWith("model-keys")), []);
 });
 
+test("a restore check opens all keys for a thousand seats and a hundred workers", async (t) => {
+  const { check, request, snapshot, store, dataDir, enclave } = await fixture(t);
+  const keys = keystore(dataDir, enclave.sealer);
+  for (let i = 0; i < 1098; i++) {
+    const name = `pending-${i}`;
+    store.pending.add(name, keys.create(name).address, i < 999 ? "seat" : "pool");
+  }
+  const proof = await check(await request(await snapshot()));
+  assert.equal(proof.statement.wallets, 1102);
+  assert.ok(proof.statement.files >= 1102);
+});
+
 test("a restore check authenticates the copy, compares its wallets and binds the quote to the request and release", async (t) => {
   const { check, request, snapshot, scratch, store, accounts } = await fixture(t);
   const bytes = await snapshot();
@@ -106,14 +118,31 @@ test("rejects mismatches, bad foreign keys and missing wallet keys without chang
 
 const MiB = 1024 * 1024;
 
+// Stream views so Request never needs a second archive-sized copy.
+function chunked(bytes: Uint8Array) {
+  let at = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (at >= bytes.length) return controller.close();
+      controller.enqueue(bytes.subarray(at, at + 65_535));
+      at += 65_535;
+    },
+  });
+}
+
 test("scratch space follows the archive size and counts sealed bytes already on tmpfs once", () => {
-  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, bavail: 64 * MiB / 4096 };
+  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, ffree: 20_000, bavail: 128 * MiB / 4096 };
   assert.equal(backupScratch(17 * MiB, 0, fs), "/tmp");
   assert.throws(() => backupScratch(20 * MiB, 0, fs), { code: "unavailable" });
   assert.throws(() => backupScratch(1, 0, { ...fs, type: 0 }), { code: "unavailable" });
-  const free = { ...fs, bavail: (2 * 128 + 8) * MiB / 4096 };
-  assert.equal(backupScratch(128 * MiB, 128 * MiB, free), "/tmp");
-  assert.throws(() => backupScratch(128 * MiB, 128 * MiB, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
+  assert.throws(() => backupScratch(1, 0, { ...fs, ffree: 100 }), { code: "unavailable" });
+  const size = 512 * MiB;
+  const free = { ...fs, bavail: 1_608 * MiB / fs.bsize };
+  assert.equal(backupScratch(size, 0, free), "/tmp");
+  assert.throws(() => backupScratch(size, 0, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
+  free.bavail -= size / fs.bsize;
+  assert.equal(backupScratch(size, size, free), "/tmp");
+  assert.throws(() => backupScratch(size, size, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
 });
 
 test("a chunked backup larger than 16 MiB passes local framing and the full attested restore", async (t) => {
@@ -125,18 +154,11 @@ test("a chunked backup larger than 16 MiB passes local framing and the full atte
   writeFileSync(local, bytes);
   const digest = sha256Hex(await readBackup(local)).slice(2);
   assert.equal(digest, sha256Hex(bytes).slice(2));
-  truncateSync(local, 128 * MiB + 1);
+  truncateSync(local, 512 * MiB + 1);
   await assert.rejects(readBackup(local), { code: "too_large" });
   rmSync(local);
   const { headers } = await request(bytes, digest);
-  let at = 0;
-  const body = new ReadableStream({
-    pull(controller) {
-      if (at >= bytes.length) return controller.close();
-      controller.enqueue(bytes.subarray(at, at + 65535));
-      at += 65535;
-    },
-  });
+  const body = chunked(bytes);
   const proof = await check(new Request(desk + path, { method: "POST", headers, body, duplex: "half" } as RequestInit));
   await verifyBackupReceipt(proof, digest, headers.get("x-wallet-nonce")!, pins, accepted);
   assert.deepEqual(readdirSync(scratch), []);
@@ -152,13 +174,32 @@ test("a false length, bad digest or oversized stream cannot reach the sealer", a
   await assert.rejects(check(await request(bytes, "a".repeat(64))), { code: "bad_backup" });
   const { headers } = await request(bytes);
   const chunk = new Uint8Array(MiB);
-  let chunks = 129;
+  let chunks = 513;
   const body = new ReadableStream({ pull: (controller) => chunks-- > 0 ? controller.enqueue(chunk) : controller.close() });
   await assert.rejects(check(new Request(desk + path, { method: "POST", headers, body, duplex: "half" } as RequestInit)), { code: "too_large" });
   assert.equal(open.mock.callCount(), 0);
   assert.deepEqual(readdirSync(scratch), []);
   await check(await request(bytes));
   assert.ok(open.mock.callCount() > 0);
+});
+
+test("a stalled upload is cancelled at 240 seconds and releases the check", async (t) => {
+  const { snapshot, request, check, scratch } = await fixture(t);
+  const bytes = await snapshot();
+  const { headers } = await request(bytes);
+  const started = Promise.withResolvers<void>();
+  let cancelled = false;
+  const body = new ReadableStream({ pull: () => started.resolve(), cancel: () => { cancelled = true; } }, { highWaterMark: 0 });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const result = check(new Request(desk + path, { method: "POST", headers, body, duplex: "half" } as RequestInit));
+  await started.promise;
+  t.mock.timers.tick(239_999);
+  assert.equal(cancelled, false);
+  t.mock.timers.tick(1);
+  await assert.rejects(result, { code: "timeout" });
+  assert.equal(cancelled, true);
+  assert.deepEqual(readdirSync(scratch), []);
+  await check(await request(bytes));
 });
 
 test("a stale pending registration or interrupted rotation cannot pass on wallet addresses alone", async (t) => {
@@ -240,7 +281,7 @@ test("refuses unsigned, oversized, encoded, concurrent and unattested checks", a
   encoded.headers.set("content-encoding", "gzip");
   await assert.rejects(check(encoded), { code: "bad_request" });
   const oversized = await request(bytes);
-  oversized.headers.set("content-length", String(128 * 1024 * 1024 + 1));
+  oversized.headers.set("content-length", String(512 * MiB + 1));
   await assert.rejects(check(oversized), { code: "too_large" });
   const first = await request(bytes);
   const second = await request(bytes);
@@ -251,17 +292,26 @@ test("refuses unsigned, oversized, encoded, concurrent and unattested checks", a
   assert.deepEqual(readdirSync(scratch), []);
 });
 
-test("the CLI signs the file digest and fails closed on a successful response without a quote", async (t) => {
-  const { key, snapshot, dataDir, check } = await fixture(t);
-  const file = join(dataDir, "copy");
-  const trust = join(dataDir, "pins");
-  writeFileSync(file, await snapshot());
+test("the CLI signs an archive over 128 MiB and rejects a successful restore response without its quote", async (t) => {
+  const { key, dataDir, scratch, enclave, check } = await fixture(t);
+  const file = join(scratch, "copy");
+  const trust = join(scratch, "pins");
+  const history = join(dataDir, "history");
+  writeFileSync(history, "");
+  truncateSync(history, 128 * MiB);
+  const size = await saveBackup(await archive({ dataDir, sealer: enclave.sealer, log: silent }), file);
+  assert.ok(size > 128 * MiB);
   writeFileSync(trust, JSON.stringify(pins));
   let sent = false;
   const fetcher: typeof fetch = async (url, init) => {
     assert.equal(init?.redirect, "error");
     if (url === desk + "/v1/config") return Response.json({ publicUrl: desk });
-    const answer = await check(new Request(url, init));
+    const bytes = init.body;
+    assert.ok(bytes instanceof Uint8Array);
+    assert.equal(bytes.length, size);
+    const req = new Request(url, { ...init, body: chunked(bytes) });
+    const answer = await check(req);
+    await verifyBackupReceipt(answer, sha256Hex(bytes).slice(2), req.headers.get("x-wallet-nonce")!, pins, accepted);
     sent = true;
     return Response.json({ ...answer, proof: null });
   };

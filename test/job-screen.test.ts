@@ -151,6 +151,12 @@ test("a review that fails, cannot be read or has no model key is a retry, and no
   }
 });
 
+test("a full review queue leaves a signed quote open with a short retry", async (t) => {
+  t.mock.method(screen, "screen", async () => ({ decision: "retry", code: "screen_wait", reason: "Earlier briefs are in review.", retryAfter: 3 }));
+  const waiting = await accept("Compare three data sellers on Base and give a source for each.");
+  assert.deepEqual([waiting.status, waiting.body.error, waiting.retryAfter], [429, "screening_unavailable", "3"]);
+});
+
 test("model reviews are limited per wallet by the hour and the day; a reused verdict counts for neither", async () => {
   answer = () => verdict({ decision: "decline", category: "too_broad", reason: "The brief is too broad for one run.", caps: "cover" });
   const client = await d.client(20_000_000n);

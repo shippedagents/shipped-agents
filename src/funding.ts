@@ -175,7 +175,7 @@ async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigin
  * With the bond pool on (`bonded`), job bonds come from the pool as each is posted, so a pool agent keeps only its
  * board bond and one task's purchases in USDG.
  */
-export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [], bonded = false, boardWork = null }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[]; bonded?: boolean; boardWork?: BoardWork | null }): Promise<Need[]> {
+export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [], bonded = false, boardWork = null, boardAgents }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[]; bonded?: boolean; boardWork?: BoardWork | null; boardAgents?: ReadonlySet<string> }): Promise<Need[]> {
   const needs: Need[] = [...extra];
   const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
   const home = chainName(registry, config.chainId);
@@ -198,8 +198,12 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const usdg = { token: "USDG", chain: home, chainId: config.chainId, asset: USDG, decimals: 6 };
   const waiting = pool.waiting();
   const agents = pool.all().filter((a) => a.row.status !== "retired");
-  // Every wallet on the home chain is read at once. If that read fails, each is read on its own, so a need still lists.
-  const held = await balancesOf(chains.reads, [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)], USDG).catch(() => null);
+  // Keep the per-wallet fallback for small desks. A failed fleet snapshot must not trigger thousands of retries.
+  const wallets = [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)];
+  const held = await balancesOf(chains.reads, wallets, USDG).catch((error) => {
+    if (wallets.length > 128) throw error;
+    return null;
+  });
   const homeGas = (address: Address, floor: bigint, why: string, agent?: AgentKind, low = floor) => short(async () => held?.get(address)?.eth ?? chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18, ...(agent ? { agent } : {}) }, low);
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
   const gas = async (address: Address, floor: bigint, why: string, agent: AgentKind, low = floor) => {
@@ -228,10 +232,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const unfinished = agents.filter((a) => a.row.evidence === null);
   const registering = waiting.length + unfinished.length;
   const pooled = waiting.filter((a) => a.kind === "pool").length + unfinished.filter((a) => a.row.kind === "pool").length;
-  // Keep the original one-slot reserve beside a seat batch. Extra slots cover only pool registrations in progress.
+  // Cover the entire replenishment queue, even when it takes several team orders to hire those seats.
   const poolSlots = Math.max(1, Math.min(config.poolAgents, pooled));
   const seats = waiting.filter((a) => a.kind === "seat").length + agents.filter((a) => a.row.kind === "seat" && a.row.status !== "active").length;
-  const evidence = BigInt(Math.min(BUNDLE_MAX + poolSlots, registering)) * EVIDENCE_GAS;
+  const evidence = BigInt(Math.min(Math.max(BUNDLE_MAX, config.idleSeats) + poolSlots, registering)) * EVIDENCE_GAS;
   const opening = seats ? BigInt(Math.min(SEAT_BY_SEAT_MAX, seats)) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
   const renewals = BigInt(agents.length) * RENEWAL_GAS;
   const deskGas = [evidence + opening, renewals, DESK_GAS].reduce((most, units) => (units > most ? units : most)) * fee;
@@ -239,7 +243,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const registration = REGISTRATION_GAS * fee;
   for (const { wallet, kind } of waiting) await homeGas(wallet, kind === "seat" ? seatGas("new", fee) : registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`, kind);
   const { bondFloor, bonds, bond, cap } = poolFloor(config);
-  // A pool agent that may also work on Tokyo's board keeps that board's bond and gas budget beside its desk floors.
+  // The bond pool maintains its own fleet-wide reserve. Otherwise only wallets holding a board name need it.
   const board = boardReserve(config.env ?? process.env);
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
@@ -247,7 +251,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     // With the bond pool on, the pool sends each job's gas as the job needs it, and an agent without one needs none.
     const jobs = agent.row.kind === "pool" && !bonded ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
-    const onBoard = board !== null && agent.row.kind === "pool";
+    const onBoard = board !== null && agent.row.kind === "pool" && (bonded || !boardAgents || boardAgents.has(agent.row.agent_id));
     const registered = agent.row.kind === "seat" && agent.row.evidence !== null;
     const seat = agent.row.kind === "seat" ? seatGas(registered ? "registered" : "new", fee) : null;
     // With the bond pool on, it also keeps the gas automatic board work holds back on the agent.
@@ -285,9 +289,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const locked = pool.dedicated && books && store && bond > 0n && config.bondDay === bond && !config.caps.length
       && await lockedToday(agent, store, books, bond, config.chainId);
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
-    const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
-    const boardBond = board ? board.bond : 0n;
-    await short(usdgOf(agent.account.address), (locked ? bondFloor - bond : bondFloor) + boardBond, { ...usdg, agent: "pool", address: agent.account.address, why: `agent ${agent.id}: ${why}${board ? ", and one board bond" : ""}` });
+    const own = locked ? bondFloor - bond : bondFloor;
+    if (own > 0n || onBoard) {
+      const purchases = `one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
+      const why = bond === 0n ? purchases : bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and ${purchases}`;
+      const reason = own === 0n ? "one board bond" : onBoard ? `${why}, and one board bond` : why;
+      await short(usdgOf(agent.account.address), own + (onBoard ? board.bond : 0n), { ...usdg, agent: "pool", address: agent.account.address, why: `agent ${agent.id}: ${reason}` });
+    }
     await float(agent.account.address, "pool", `agent ${agent.id}`);
   }
   return needs;

@@ -38,6 +38,7 @@ function setup(t: TestContext, env: Record<string, string>) {
   } as unknown as Keystore;
   const balances = new Map<Address, bigint>();
   const reads = {
+    getCode: async () => undefined,
     getBalance: async ({ address }: { address: Address }) => balances.get(address) ?? 0n,
     getTransactionCount: async () => 1,
     getBlockNumber: async () => 50n,
@@ -111,7 +112,18 @@ test("one pool agent stays the default", async (t) => {
   assert.deepEqual(one.pool.waiting(), []);
   assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 200\./);
   assert.throws(() => setup(t, { SA_POOL_AGENTS: "201" }), /SA_POOL_AGENTS is a whole number from 1 to 200\./);
-  assert.throws(() => setup(t, { SA_IDLE_SEATS: "101" }), /SA_IDLE_SEATS is a whole number from 0 to 100\./);
+  assert.throws(() => setup(t, { SA_IDLE_SEATS: "1001" }), /SA_IDLE_SEATS is a whole number from 0 to 1000\./);
+});
+
+test("a thousand seats can wait for registration alongside a hundred job agents", async (t) => {
+  const { pool } = setup(t, { SA_IDLE_SEATS: "1000", SA_MAX_SEATS: "1000", SA_POOL_AGENTS: "100" });
+  await pool.keep();
+  const waiting = pool.waiting();
+  assert.equal(waiting.filter((a) => a.kind === "seat").length, 1000);
+  assert.equal(waiting.filter((a) => a.kind === "pool").length, 100);
+  assert.equal(new Set(waiting.map((a) => a.wallet)).size, 1100);
+  await pool.keep();
+  assert.deepEqual(pool.waiting(), waiting);
 });
 
 test("200 pool identities reuse pending wallets across restarts and route work apart from seats and the board", async (t) => {

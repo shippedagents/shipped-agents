@@ -336,6 +336,7 @@ export async function boot(config: Config, options: BootOptions) {
     : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
   const boardAuto = openBoardAuto({ config, enclave, pool, store, books, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
@@ -418,7 +419,7 @@ export async function boot(config: Config, options: BootOptions) {
   const probes = new Map<string, Probe>();
   // With the bond pool on, the pool funds what it covers itself, and the Safe is asked only for the rest.
   const funding = async () => {
-    const list = await fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [], bonded: bondPool !== null, boardWork });
+    const list = await fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [], bonded: bondPool !== null, boardWork, boardAgents: board?.assigned?.() });
     return bondPool ? bondPool.uncovered(list) : list;
   };
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet, the bond pool. */
@@ -483,7 +484,6 @@ export async function boot(config: Config, options: BootOptions) {
   const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, bondPool, funding, modelKeys, notices };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
