@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import type { Address, Hash } from "viem";
 import { agentPool } from "../src/agents.ts";
-import { CHAIN_ID, SendError } from "../src/chain.ts";
+import { CHAIN_ID, IDENTITY_REGISTRY, SendError } from "../src/chain.ts";
+import { bindingOf } from "../src/registry.ts";
 import { spendingNow } from "../src/gas.ts";
 import { reconcileRenewal } from "../src/release-reconcile.ts";
-import { callOf, desk, doc, live, r20, registry, renewalWorld } from "./renewal-world.ts";
+import { callOf, desk, doc, live, r20, registry, renewalWorld, wallet } from "./renewal-world.ts";
 
 type Step = "refuse" | "mine" | "revert" | "lose" | "crash";
 
@@ -152,4 +153,58 @@ test("before the operator starts the renewal the pool's pass holds: no read, no 
   assert.deepEqual(pool.failing(), []);
   assert.equal(world.store().pending.list().length, 0, "no wallet is made for a new agent either");
   for (const id of ["1", "2"]) assert.notEqual(JSON.parse(world.store().agents.get(id)!.evidence!).composeHash, live);
+});
+
+test("a landed version left in another state is found from the registry's record and settled, not sent again", async (t) => {
+  const { world, sent, build, restart } = renewing(t, 1);
+  const first = build(["crash"]);
+  await first.pool.keep();
+  // A read that missed the receipt left the landed version dropped, and the desk stopped before recording it.
+  world.store().db.prepare("update renewal_sends set state = 'dropped'").run();
+  restart();
+  const { pool, guard } = build([]);
+  pool.deskWrites.setRuntime = async () => assert.fail("a proof on chain must not be sent again");
+  await pool.keep();
+  assert.deepEqual(pool.failing(), []);
+  assert.equal(evidenceOf(world, "1"), live);
+  assert.equal(guard.renewed("1"), true);
+  assert.equal(sent.length, 1);
+});
+
+test("a registry record of this measurement that no version of the desk carries gets a proof the desk can serve", async (t) => {
+  const { world, sent, build } = renewing(t, 1);
+  // As after a restore from a backup taken mid-renewal: the registry names a document the desk no longer holds.
+  world.mock.chain.runtimes.set("1", ["tdx", live, `0x${"ab".repeat(32)}`, bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 1n, wallet(1)), 1n]);
+  const { pool } = build(["mine"]);
+  await pool.keep();
+  assert.deepEqual(pool.failing(), []);
+  assert.equal(evidenceOf(world, "1"), live);
+  assert.equal(sent.length, 1);
+});
+
+test("while one proof is open the pass settles that agent first and makes or sends no other proof", async (t) => {
+  const { world, build } = renewing(t, 4);
+  const refuse = Array(6).fill("refuse") as Step[];
+  const first = build([...refuse, "lose"]);
+  const calls: string[] = [];
+  const counted = (pool: typeof first.pool) => {
+    const send = pool.deskWrites.setRuntime;
+    pool.deskWrites.setRuntime = async (...args: Parameters<typeof send>) => {
+      calls.push(String(args[0]));
+      return send(...args);
+    };
+  };
+  counted(first.pool);
+  // Agents 1 and 2 are refused three times each and wait; agent 3's proof goes out and no reader ever sees it, so
+  // nothing is made or sent for agent 4 behind it.
+  await first.pool.keep();
+  assert.deepEqual(calls.splice(0), ["1", "1", "1", "2", "2", "2", "3"]);
+  assert.equal(first.guard.lookup("3")?.nonce, 0);
+  const { pool, guard } = build(["mine", "mine", "mine", "mine"]);
+  counted(pool);
+  await pool.keep();
+  assert.deepEqual(calls, ["3", "1", "2", "4"], "the open agent goes first, then the rest in the same pass");
+  assert.deepEqual(pool.failing(), []);
+  for (const id of ["1", "2", "3", "4"]) assert.equal(evidenceOf(world, id), live);
+  assert.equal(guard.count(), 4);
 });

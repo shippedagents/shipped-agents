@@ -291,6 +291,8 @@ export function releaseGas({ db, tx }: Pick<Store, "db" | "tx">, reads: Reads, w
     unsettledNonces: () => unsettledNonces.all().map((r) => Number(r.nonce)),
     /** Every version signed at `nonce`, in any state. */
     versionsAt: (nonce: number) => rowsAt(nonce),
+    /** Every version signed for one agent, in any state. */
+    versionsFor: (agentId: string) => rowsFor(agentId),
     exposure,
     status,
     lookup: outstanding,
@@ -320,9 +322,18 @@ export function releaseGas({ db, tx }: Pick<Store, "db" | "tx">, reads: Reads, w
     refused(hash: Hash) {
       return Number(db.prepare("update renewal_sends set state = 'refused' where hash = ? and state = 'signed'").run(hash.toLowerCase()).changes) === 1;
     },
-    /** Two readers show none of these versions and the nonce unused, past every wait that could still broadcast them. */
-    free(nonce: number) {
-      return Number(db.prepare("update renewal_sends set state = 'freed' where nonce = ? and state = 'signed'").run(nonce).changes);
+    /**
+     * Two readers show none of `read` and the nonce unused, past every wait that could still broadcast them. Frees them
+     * only while they are still every live version there: one signed since the read is left, and so is the nonce.
+     */
+    free(nonce: number, read: readonly Hash[]) {
+      return tx(() => {
+        const live = rowsAt(nonce).filter((r) => r.state === "signed");
+        const seen = new Set(read.map((h) => h.toLowerCase()));
+        if (!live.length || live.some((r) => !seen.has(r.hash))) return 0;
+        const free = db.prepare("update renewal_sends set state = 'freed' where hash = ? and state = 'signed'");
+        return live.reduce((n, r) => n + Number(free.run(r.hash).changes), 0);
+      });
     },
     /** Two readers show the nonce used by a transaction this renewal did not sign: none of its versions can land. */
     drop(nonce: number) {

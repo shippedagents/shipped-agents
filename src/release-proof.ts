@@ -18,12 +18,14 @@ interface Runtime {
 
 /**
  * Where a nonce of the desk stands, as two readers on different hosts see it. `landed`: one of the versions passed in was
- * mined before the block they agree on. `passed`: the nonce is used and none of them was. `held`: a reader holds one of
- * them, or some transaction at the nonce, unmined. `unseen`: no reader knows any of them and the nonce is unused.
+ * mined before the block they agree on. `passed`: the nonce is used and none of them was. `landing`: a reader shows one
+ * of them mined after that block, so it is read again shortly. `held`: a reader holds one of them, or some transaction at
+ * the nonce, unmined. `unseen`: no reader knows any of them and the nonce is unused.
  */
 export type Standing =
   | { state: "landed"; latest: number; landed: Landed }
   | { state: "passed"; latest: number }
+  | { state: "landing"; latest: number; pending: number[] }
   | { state: "held"; latest: number; pending: number[] }
   | { state: "unseen"; latest: number; pending: number[] };
 
@@ -72,14 +74,16 @@ export async function readSend(readers: readonly PublicClient[], desk: Address, 
   if (value.latest > nonce) return { state: "passed", latest: value.latest };
   // The pending pool is no block's: each reader answers for its own, and both must show nothing at the nonce.
   const views = (await Promise.allSettled(readers.map(async (reads) => {
-    const [pending, known] = await Promise.all([
+    const [pending, found] = await Promise.all([
       reads.getTransactionCount({ address: desk, blockTag: "pending" }),
-      Promise.all(hashes.map((hash) => reads.getTransaction({ hash }).then(() => true, (error: unknown) => (missing(error) ? false : Promise.reject(error))))),
+      Promise.all(hashes.map((hash) => reads.getTransaction({ hash }).then((tx) => (tx.blockNumber === null ? "held" : "mined"), (error: unknown) => (missing(error) ? null : Promise.reject(error))))),
     ]);
-    return { pending, known: known.some(Boolean) };
+    return { pending, mined: found.includes("mined"), known: found.some((f) => f !== null) };
   }))).flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
   if (views.length < 2) throw new Error("Two chain readers are needed to read the desk's pending nonce, and fewer answered.");
   const pending = views.map((v) => v.pending);
+  // A reader that shows one mined after the agreed block is ahead of it: the receipt is read again, never replaced.
+  if (views.some((v) => v.mined)) return { state: "landing", latest: value.latest, pending };
   if (views.some((v) => v.known || v.pending > nonce)) return { state: "held", latest: value.latest, pending };
   return { state: "unseen", latest: value.latest, pending };
 }

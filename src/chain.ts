@@ -522,10 +522,12 @@ function bumped(tx: TransactionSerializable): TransactionSerializable {
 export async function replace(reads: PublicClient, account: LocalAccount, hash: Hash): Promise<Hash> {
   const known = signed.get(hash);
   let raw: Hex;
+  // A version already mined is never replaced, whether this process signed it or the node holds its only copy.
+  const held = await getTransaction(reads, { hash }).catch((error) => (known && error instanceof TransactionNotFoundError ? null : Promise.reject(error)));
+  if (held && held.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
   if (known) raw = await reprice(known);
   else {
-    const tx = await getTransaction(reads, { hash });
-    if (tx.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
+    const tx = held!;
     if (tx.from.toLowerCase() !== account.address.toLowerCase()) throw new SendError("unknown", hash, `Transaction ${hash} is not from ${account.address}.`);
     const fees = tx.maxFeePerGas !== undefined ? { type: "eip1559" as const, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? 0n } : { type: "legacy" as const, gasPrice: tx.gasPrice ?? 0n };
     raw = await account.signTransaction(bumped({ chainId: tx.chainId ?? reads.chain?.id ?? CHAIN_ID, nonce: tx.nonce, to: tx.to, value: tx.value, data: tx.input, gas: tx.gas, ...(tx.accessList?.length ? { accessList: tx.accessList } : {}), ...fees } as TransactionSerializable));

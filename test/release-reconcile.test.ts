@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Hash } from "viem";
+import type { Hash, PublicClient } from "viem";
 import { gasBook } from "../src/accounts.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { evidenceHashOf, sha256Hex } from "../src/evidence.ts";
@@ -78,6 +78,32 @@ test("reconcile books a landed version at its cost, drops a nonce someone else u
   assert.deepEqual((await reconcile()).dropped, [{ nonce: 1, agentId: "2" }]);
   assert.deepEqual(guard.openNonces(), []);
   assert.equal(guard.exposure(), 71_000n * 20_000_000n, "a nonce taken by someone else costs the renewal nothing");
+});
+
+test("reconcile never frees a version signed while it was reading", async (t) => {
+  const world = renewalWorld(t, 2);
+  const { guard, sign } = world.open();
+  const proof = doc(1, live);
+  const request = { type: "eip1559", chainId: CHAIN_ID, to: registry, data: callOf(1, proof), nonce: 0, gas: 90_702n, maxFeePerGas: 1n, maxPriorityFeePerGas: 0n } as const;
+  world.clock.now -= 600;
+  await spending(evidenceUse(1, proof), () => sign(request));
+  world.clock.now += 600;
+  // The pool sends the proof again at its nonce while the operator's reconcile is between its read and its write.
+  const reader = world.mock.readers[0]!;
+  let pendingReads = 0;
+  let resent: { hash: Hash } | undefined;
+  // The second pending read is reconcile's own read of the nonce, after it listed the versions there.
+  const slow = { ...reader, getTransactionCount: async (req: never) => {
+    const count = await reader.getTransactionCount(req);
+    if ((req as { blockTag?: string }).blockTag === "pending" && ++pendingReads === 2) {
+      resent = await spending(evidenceUse(1, proof), () => sign(request));
+    }
+    return count;
+  } } as PublicClient;
+  const report = await reconcileRenewal(guard, [slow, world.mock.readers[1]!], { desk, registry, quiet: 300, now: () => world.clock.now });
+  assert.deepEqual(report.freed, []);
+  assert.match(report.held[0]?.reason ?? "", /newer version/);
+  assert.deepEqual(guard.lookup("1")?.hashes.includes(resent!.hash), true);
 });
 
 test("a freed version that lands after all is still found and booked", async (t) => {

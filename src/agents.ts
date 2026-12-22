@@ -121,7 +121,7 @@ interface PoolDeps {
   store: Store;
   desk: PrivateKeyAccount;
   /** A measured fleet renewal (src/release-gas.ts): its proofs go one at a time, each settled on two chain readers. */
-  release?: Pick<ReleaseGas, "measurement" | "lookup" | "versionsAt" | "settle" | "refused" | "free" | "drop" | "documents" | "landed" | "renewed" | "reverts">;
+  release?: Pick<ReleaseGas, "measurement" | "lookup" | "openNonces" | "versionsAt" | "versionsFor" | "settle" | "refused" | "free" | "drop" | "documents" | "landed" | "renewed" | "reverts">;
   renewal?: Pick<ReleaseStart, "enabled"> & Partial<Pick<ReleaseStart, "resumed">>;
   /** Settles the renewal's open nonces before a pass, as `ops renewal reconcile` does. */
   reconcile?: () => Promise<Reconciled>;
@@ -243,6 +243,13 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
         }
         const age = now() - open.at;
         const ours = open.measurement === live;
+        if (standing.state === "landing") {
+          if (step < 10) {
+            await wait(1_000);
+            continue;
+          }
+          throw new Error(`Agent ${id}'s proof at nonce ${open.nonce} is mined, and the readers have not both reached its block. It is read again on the next pass.`);
+        }
         if (standing.state === "held") {
           if (!ours || age * 1000 < stuckAfter) {
             if (step < 10) {
@@ -281,7 +288,18 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
         if (held && held.measurement === live.toLowerCase()) {
           const row = guard.landed(id);
           if (row && held.mode === "tdx" && held.binding === binding.toLowerCase() && held.evidenceHash === evidenceHashOf(row.evidence).toLowerCase()) return landed(row);
-          throw new Error(`The registry already holds a proof of agent ${id} for this measurement, and this desk has no landed record of it. Nothing was sent: run ops renewal reconcile.`);
+          // A version of ours carries the proof the registry holds: whichever state it was left in, its receipt says it landed.
+          const mine = guard.versionsFor(id).filter((v) => v.measurement === live && evidenceHashOf(v.evidence).toLowerCase() === held.evidenceHash);
+          for (const nonce of new Set(mine.map((v) => v.nonce))) {
+            const standing = await readSend(readers, desk.address, nonce, guard.versionsAt(nonce).map((v) => v.hash), { registry });
+            if (standing.state !== "landed") continue;
+            const settled = guard.settle(nonce, standing.landed);
+            if (settled.agent_id === id && settled.measurement === live && settled.state === "mined") return landed(settled);
+          }
+          if (mine.length) throw new Error(`The registry holds agent ${id}'s proof for this measurement, and two readers do not show which version landed yet. Nothing was sent.`);
+          // None of this desk's versions carries it, as after a restore from a backup taken mid-renewal: the desk cannot
+          // serve the document it names, so a proof it can serve goes out, within the same caps.
+          log.warn("renewal: the registry holds a proof for this measurement that the desk has no record of; a new one is sent", { agent: id, evidenceHash: held.evidenceHash });
         }
       }
       const reuse = resend ?? guard.documents(id).findLast((doc) => {
@@ -508,12 +526,16 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
           log.warn("renewal: open proof nonces not read yet", { error });
         }
       }
-      await each(store.agents.list().filter((row) => row.status !== "retired"), renewing ? 1 : AT_ONCE, async (row) => {
+      const listed = store.agents.list().filter((row) => row.status !== "retired");
+      // The agent whose proof is open goes first; while one is open, no other proof is made or sent.
+      const rows = renewing ? [...listed.filter((row) => budget.lookup(row.agent_id)), ...listed.filter((row) => !budget.lookup(row.agent_id))] : listed;
+      await each(rows, renewing ? 1 : AT_ONCE, async (row) => {
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
           else {
             const state = evidenceState(row.evidence, enclave.composeHash);
+            if (renewing && state === "changed" && budget.openNonces().length && !budget.lookup(row.agent_id)) return;
             // A reorg can lose the new binding even after its evidence was saved locally.
             if (state !== "current" || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address, state !== "expired");
           }

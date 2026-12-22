@@ -37,13 +37,16 @@ export async function reconcileRenewal(guard: Pick<ReleaseGas, "unsettledNonces"
     } else if (!open.length) {
       // Refused or freed already, and no reader shows the nonce used: nothing is left to free.
       continue;
+    } else if (standing.state === "landing") {
+      report.held.push({ nonce, agentId, reason: "A reader shows it mined after the block both readers agree on. Reconcile again shortly." });
     } else if (standing.state === "held") {
       report.held.push({ nonce, agentId, reason: "A reader holds a transaction at this nonce that has not been mined. Wait for it, then reconcile again." });
     } else if (now() - Math.max(...open.map((v) => v.at)) < quiet) {
       report.held.push({ nonce, agentId, reason: `No reader shows it yet. It is freed once ${quiet} seconds have passed since it was signed.` });
-    } else {
-      guard.free(nonce);
+    } else if (guard.free(nonce, versions.map((v) => v.hash))) {
       report.freed.push({ nonce, agentId, versions: open.map((v) => v.hash) });
+    } else {
+      report.held.push({ nonce, agentId, reason: "A newer version was signed while it was read. Reconcile again." });
     }
   }
   return report;

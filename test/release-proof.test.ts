@@ -75,7 +75,10 @@ test("a nonce used by none of the versions passed, a held one, and one no reader
   const { a, b, read } = pair();
   for (const s of [a, b]) s.state.receipt = null;
   assert.equal((await read()).state, "passed", "the nonce moved on and none of ours has a receipt");
-  for (const s of [a, b]) s.state.latest = NONCE;
+  for (const s of [a, b]) {
+    s.state.latest = NONCE;
+    (s.state.tx as { blockNumber?: bigint | null }).blockNumber = null;
+  }
   assert.equal((await read()).state, "held", "a reader still holds our version");
   for (const s of [a, b]) {
     s.state.known.clear();
@@ -85,6 +88,18 @@ test("a nonce used by none of the versions passed, a held one, and one no reader
   assert.equal((await read()).state, "held", "a reader holds some transaction at the nonce");
   b.state.pending = NONCE;
   assert.deepEqual(await read(), { state: "unseen", latest: NONCE, pending: [NONCE, NONCE] });
+});
+
+test("a version a reader shows mined past the agreed block is landing, never held or unseen", async () => {
+  const { a, b, read } = pair();
+  for (const s of [a, b]) {
+    s.state.receipt!.blockNumber = 92n;
+    s.state.latest = NONCE;
+    s.state.tx.blockHash = digest("next block");
+    (s.state.tx as { blockNumber?: bigint }).blockNumber = 92n;
+  }
+  // Read as held before, a proof past its stuck wait was replaced at a nonce already used.
+  assert.equal((await read()).state, "landing");
 });
 
 test("readers that disagree, a receipt in the newest block, or a mismatched transaction leave the nonce unresolved", async () => {
@@ -105,7 +120,7 @@ test("readers that disagree, a receipt in the newest block, or a mismatched tran
     s.state.receipt!.blockNumber = 92n;
     s.state.latest = NONCE;
   }
-  assert.equal((await read()).state, "held", "a receipt past the agreed block is read again later, not taken");
+  assert.notEqual((await read()).state, "landed", "a receipt past the agreed block is read again later, not taken");
   await assert.rejects(readSend([a.client], desk, NONCE, [hash], { registry }), { code: "two_readers" });
 });
 

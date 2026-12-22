@@ -231,7 +231,8 @@ test("an agent never has live proofs on two nonces, and a landed proof is never 
   const v1 = await spending(a.use, () => guard.sign(desk, a.request));
   await assert.rejects(spending(a.use, () => guard.sign(desk, { ...a.request, nonce: first + 1 })), held);
   tick(600);
-  assert.equal(guard.free(first), 1);
+  assert.equal(guard.free(first, []), 0, "a version not read is never freed");
+  assert.equal(guard.free(first, [v1.hash]), 1);
   const again = await spending(a.use, () => guard.sign(desk, a.request));
   assert.equal(guard.lookup("1")?.hashes.join(), again.hash);
   guard.settle(first, landed(again.hash, 5n));
