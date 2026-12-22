@@ -229,6 +229,8 @@ if [ -e "$target" ] || [ -L "$target" ]; then
   [ ! -e "$from" ] || die "Both $from and $target exist. Move one aside, then run this again."
   note "the runner's folder is in $target"
 elif [ -d "$from" ] && [ ! -L "$from" ]; then
+  linked=$(find "$from" \( -type l -o \( -type f -links +1 \) \) -print -quit)
+  [ -z "$linked" ] || die "$linked is a symlink or a hard-linked file, which the chown would hand to $RUNNER_USER. Replace it with a plain file, then run this again."
   run chown -R "$RUNNER_USER:$RUNNER_USER" "$from"
   run mv "$from" "$target"
 else

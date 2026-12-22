@@ -85,17 +85,33 @@ if [ "$dry" = 0 ] && uid=$(id -u "$RUNNER_USER" 2>/dev/null) && left=$(pgrep -U 
   die "Processes of $RUNNER_USER still run (pid $(echo "$left" | tr '\n' ' ')). Stop them, then run this again."
 fi
 
+# Whether $to holds the runner's own keys, byte for byte: only then does the runner's home go.
+same_keys() {
+  local key
+  for key in sign.pem seal.pem desk.secret; do
+    cmp -s "$source/keys/$key" "$to/keys/$key" || return 1
+  done
+}
+
 echo "The runner's keys, settings and images, copied to $to"
 [ ! -L "$RUNNER_HOME" ] || die "$RUNNER_HOME is a symlink; nothing was copied."
-if [ -e "$to" ]; then
-  # A run cut short after the copy: the copy is there, and the runner's home is still to go.
-  if [ -L "$to" ] || [ ! -d "$to/keys" ]; then die "$to is already there and is not the runner's copied folder. Move it aside, then run this again."; fi
-  note "the copy is in $to"
+if [ -e "$to" ] || [ -L "$to" ]; then
+  # A run cut short after the copy, or a folder of the operator's: told apart by its keys before the home goes.
+  [ ! -L "$to" ] || die "$to is a symlink. Move it aside, then run this again."
+  note "$to is already there; its keys are compared with the runner's before the runner's home goes"
+elif [ "$dry" = 1 ]; then
+  # The copy's own checks, copying nothing: what it would copy, or what it would refuse.
+  if [ -r "$source" ] && [ -x "$source" ]; then
+    "$HERE/copy-back.sh" --check "$source" "$to" "$owner" "$owner_group"
+  else
+    note "the runner's folder is not readable here; run the dry run with sudo to see what the copy would take or refuse"
+  fi
 elif [ -e "$source" ] || [ -L "$source" ]; then
   run "$HERE/copy-back.sh" "$source" "$to" "$owner" "$owner_group"
 else
   die "The runner's folder is neither in $source nor copied to $to."
 fi
+if [ "$dry" = 0 ] && [ -e "$source" ] && ! same_keys; then die "The keys in $to are not the runner's in $source, so nothing more was changed. Move $to aside, then run this again."; fi
 config=$to/config.json
 vfkit_now=
 if [ -f "$config" ]; then vfkit_now=$("$node" -p 'try { JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).vfkit ?? "" } catch { "" }' "$config"); fi
@@ -129,7 +145,6 @@ done
 if id "$RUNNER_USER" >/dev/null 2>&1; then run dscl . -delete "/Users/$RUNNER_USER"; else note "no user $RUNNER_USER"; fi
 if dscl . -read "/Groups/$RUNNER_USER" >/dev/null 2>&1; then run dscl . -delete "/Groups/$RUNNER_USER"; else note "no group $RUNNER_USER"; fi
 if [ -e "$RUNNER_HOME" ]; then
-  [ "$dry" = 1 ] || [ -d "$to/keys" ] || die "$to holds no copy of the runner's keys, so $RUNNER_HOME stays."
   run rm -rf "$RUNNER_HOME"
 else
   note "no $RUNNER_HOME"

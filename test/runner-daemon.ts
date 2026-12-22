@@ -1,8 +1,9 @@
 /**
  * The runner moved onto a hidden user of its own for real, on a throwaway CI Mac with passwordless sudo: the install
  * script runs, the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read this user's
- * files, a second run changes nothing, the undo refuses a folder the runner planted a hard link in, and otherwise
- * copies the keys, settings and images back and removes the rest. No VM boots: hosted Apple Silicon
+ * files, a second run changes nothing, the boot check gets through its sandbox to vfkit, the undo refuses a folder the
+ * runner planted a hard link in, and a folder of other keys where it copies to, and otherwise copies the keys, settings
+ * and images back and removes the rest. No VM boots: hosted Apple Silicon
  * runners have no nested virtualization. CI's macOS job runs it; never run it on a Mac someone uses.
  *
  *   RUNNER_DAEMON=1 node --test test/runner-daemon.ts
@@ -10,14 +11,17 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleRunner } from "../ops/runner-bundle.ts";
 import { homeOf } from "../runner/home.ts";
+import { addImage } from "../runner/images.ts";
 import { loadKeys, makeKeys } from "../runner/keys.ts";
 import { DAEMON_PLIST, plistPath } from "../runner/plist.ts";
+import { SEEN_MISSING } from "../runner/service.ts";
 import { scriptedDesk } from "./runner-desk.ts";
+import { imageDir } from "./runner-image-dir.ts";
 
 if (process.env.RUNNER_DAEMON !== "1") throw new Error("This makes and deletes a macOS user with sudo. CI's macOS job runs it with RUNNER_DAEMON=1.");
 
@@ -43,17 +47,23 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.equal(existsSync(home.root), false, "a fresh Mac");
   makeKeys(home.keys);
   const keys = loadKeys(home.keys);
-  const desk = await scriptedDesk({ pinned: keys.pinned, secret: keys.secret, image: "ab".repeat(32) });
+  // An image that checks out, with a kernel that is random bytes: enough for vfkit to try to boot it.
+  const source = mkdtempSync(join(tmpdir(), "sar-image-"));
+  cleanups.push(() => rmSync(source, { recursive: true, force: true }));
+  const { id: image } = imageDir(source);
+  await addImage(source, home.images);
+  const desk = await scriptedDesk({ pinned: keys.pinned, secret: keys.secret, image });
   cleanups.push(() => void desk.close());
-  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url, cpus: 1, memoryMiB: 1024 })}\n`, { mode: 0o600 });
+  writeFileSync(home.config, `${JSON.stringify({ desk: desk.url, image, diskFloorGiB: 16, cpus: 1, memoryMiB: 1024 })}\n`, { mode: 0o600 });
   writeFileSync(SECRET, "this user's own file\n", { mode: 0o644 });
   sudo("/bin/sh", "-c", `printf 'readable by everyone\\n' > ${SHARED} && chmod 644 ${SHARED}`);
   cleanups.push(() => void spawnSync("/usr/bin/sudo", ["rm", "-f", SHARED]));
 
   const installed = sudo(join(SCRIPTS, "install-user.sh"), "--bundle", bundle, "--node", process.execPath, "--test-desk");
   process.stdout.write(installed);
-  const beat = await desk.waitBeat(() => true, 90_000);
-  assert.equal(beat.why, "No VM image is installed.");
+  const beat = await desk.waitBeat((b) => b.why !== SEEN_MISSING, 90_000);
+  assert.equal(beat.image, image, "the daemon serves with the image it was given");
+  assert.notEqual(beat.why, "No VM image is installed.");
   const pid = daemonPid();
   assert.ok(pid, "the daemon runs");
   assert.equal(execFileSync("/bin/ps", ["-o", "user=", "-p", pid], { encoding: "utf8" }).trim(), USER);
@@ -82,10 +92,25 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.equal(again.split("\n").some((line) => line.startsWith("+ ")), false, "a second run changes nothing");
   assert.equal(daemonPid(), pid, "and leaves the runner serving");
 
+  // The owner's boot check, as the daemon's user in its sandbox: it writes only where the sandbox lets it, and gets to
+  // vfkit, which stops only because this Mac, itself a VM, offers no nested virtualization.
+  const daemonEnv = [`HOME=${RUNNER_HOME}`, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", `TMPDIR=${RUNNER_HOME}/.shipped-runner/tmp`, "SHIPPED_RUNNER_TEST_DESK=1"];
+  const boot = as("/usr/bin/env", "-i", ...daemonEnv, "/usr/bin/sandbox-exec", "-f", `${PREFIX}/sandbox.sb`, `${PREFIX}/node`, `${PREFIX}/shipped-runner.mjs`, "boot");
+  process.stdout.write(`boot: ${boot.stdout}${boot.stderr}`);
+  assert.equal(boot.status, 1);
+  assert.match(boot.stdout, new RegExp(`^Booting image ${image} as ${USER}, with no network and no work\\.$`, "m"));
+  assert.doesNotMatch(boot.stderr, /operation not permitted|EPERM|EACCES/i, "nothing the check writes is closed to it");
+  assert.match(boot.stderr, /vfkit (exited as soon as it started: |said: ).*(virtuali[sz]ation|not supported|not available)/i, "vfkit ran and stopped for want of virtualization");
+  assert.equal(sudo("/bin/ls", "-A", `${RUNNER_HOME}/.shipped-runner/jobs`).trim(), "", "and left nothing in the jobs folder");
+
   // A runner that was taken over plants a hard link to a root-owned file where the undo copies from.
   const planted = `${RUNNER_HOME}/.shipped-runner/keys/sign.pem`;
   assert.equal(as("/bin/mv", planted, `${planted}.kept`).status, 0);
   assert.equal(as("/bin/ln", "/etc/hosts", planted).status, 0, "macOS lets a user hard-link a file it cannot write");
+  const preview = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--dry-run", "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(preview.status, 1, "the dry run shows the refusal");
+  assert.match(preview.stderr, /keys\/sign\.pem has another hard link; nothing was copied\.\n$/);
+  assert.equal(daemonPid(), pid, "and changes nothing: the runner still serves");
   const refused = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
   process.stdout.write(refused.stdout);
   assert.equal(refused.status, 1);
@@ -94,6 +119,18 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.deepEqual([statSync("/etc/hosts").uid, statSync("/etc/hosts").nlink], [0, 2], "and /etc/hosts is still root's, linked as the runner left it");
   assert.equal(as("/bin/rm", planted).status, 0);
   assert.equal(as("/bin/mv", `${planted}.kept`, planted).status, 0);
+
+  // A folder of the operator's where the copy goes, with keys of its own: the runner's home stays.
+  mkdirSync(home.keys, { recursive: true, mode: 0o700 });
+  for (const key of ["sign.pem", "seal.pem", "desk.secret"]) writeFileSync(join(home.keys, key), "other keys\n", { mode: 0o600 });
+  const other = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  process.stdout.write(other.stdout);
+  assert.equal(other.status, 1);
+  assert.match(other.stderr, /The keys in .* are not the runner's in .*, so nothing more was changed\. Move .* aside, then run this again\.\n$/);
+  assert.equal(spawnSync("/usr/bin/id", [USER]).status, 0, "the user stays");
+  assert.ok(existsSync(PREFIX), "and so do its files");
+  assert.equal(sudo("/bin/test", "-d", `${RUNNER_HOME}/.shipped-runner/keys`), "", "and its home with its keys");
+  rmSync(home.root, { recursive: true, force: true });
 
   const undone = sudo(join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath);
   process.stdout.write(undone);
