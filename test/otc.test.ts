@@ -7,7 +7,7 @@ import { decodeFunctionData, erc20Abi, hashStruct, keccak256, stringToHex, zeroA
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CHAIN_ID, SendError, USDG, type Chains } from "../src/chain.ts";
 import { board, zeniJob as job } from "../src/board/contract.ts";
-import { openOtc, otcRequest, otcSeller, sample } from "../src/board/otc.ts";
+import { openOtc, otcRequest, sample } from "../src/board/otc.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { spendingNow } from "../src/gas.ts";
 import { opsRoutes } from "../src/operator.ts";
@@ -339,13 +339,10 @@ test("the Reader's approvals for a sale book their gas as a sale", async (t) => 
   assert.deepEqual(purposes, ["sale", "sale"]);
 });
 
-test("the seller exists only beside a manual board, its route answers only then, and it needs the sealed order book", async (t) => {
-  const { db, ctx, chains, start } = fixture();
+test("the seller's route answers only beside a manual board, and the seller needs the sealed order book", async (t) => {
+  const { db, ctx, start } = fixture();
   t.after(() => db.close());
   const board = { run: async () => ({}) };
-  assert.equal(otcSeller(ctx, chains, undefined, undefined), undefined);
-  assert.equal(otcSeller(ctx, chains, board, { tick: async () => {} }), undefined);
-  assert.equal(typeof otcSeller(ctx, chains, board, undefined), "function");
 
   const calls: unknown[] = [];
   const otc = async (req: unknown) => (calls.push(req), { ok: true });

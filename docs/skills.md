@@ -62,7 +62,7 @@ The steps the agent follows...
 
 | Field | Required | Rules |
 | --- | --- | --- |
-| `name` | yes | 1 to 64 characters: lowercase letters, digits and single hyphens, with no hyphen at either end. The same as `name` in `shipped.json`. `anthropic` and `claude` cannot be words of it. |
+| `name` | yes | 1 to 64 characters: lowercase letters, digits and single hyphens, with no hyphen at either end. The same as `name` in `shipped.json`. `anthropic` and `claude` cannot be words of it. The desk reserves `shipped-grok` for [Grok QA](hire/seat-skills.md#test-a-site-with-grok). |
 | `description` | yes | 1 to 1,024 characters, with no tags such as `<b>`. Say what the skill does and when to use it: agents choose skills by this line. |
 | `license` | no | 1 to 500 characters: a licence name, or the name of a licence file in the skill. |
 | `compatibility` | no | 1 to 500 characters on what the skill needs, such as the hosts it calls. |

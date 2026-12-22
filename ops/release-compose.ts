@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
 import { loadConfig, SEALED_SETTINGS } from "../src/config.ts";
 import { poolSettings } from "../src/pool/settings.ts";
+import { readReleaseSettings } from "../src/release-gas.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
 import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
@@ -31,7 +32,7 @@ const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
 /** Every setting the desk reads that a release may write: all but SA_DEV and the secrets. The tests keep it in step with src/. */
 export const SETTINGS: ReadonlySet<string> = new Set(
   `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
-   SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
+   SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN SA_PRICE_RUN_MINUTE SA_RUN_PAYOUT SA_RUN_PILOT SA_RUN_LIMIT SA_RUN_MODEL_CAP SA_RELEASE_GAS
     SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_HIRE_MIN SA_HIRE_BOND_CAP SA_HIRE_PARTS_PER_AGENT SA_SUBAGENTS SA_SUBAGENT_PARTS SA_SUBAGENT_OUTPUT_TOKENS SA_HIRE_MODEL_CAP SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS SA_POOL_AGENTS SA_MAX_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
    SA_SEAT_GRACE SA_SEAT_RENEW_WINDOW SA_SEAT_RELEASE_EVERY SA_USAGE_MARKUP_BPS SA_SEAT_MODEL_CAP SA_SEAT_SPEND_CAP
@@ -89,6 +90,8 @@ export function renderCompose(template: string, release: Release): string {
   const config = loadConfig({ ...values, ...mail, ...fixed });
   dedicatedBoard(values);
   poolSettings(values, config);
+  // A renewal setting the desk would refuse at boot is refused here, before anything is measured.
+  readReleaseSettings(values.SA_RELEASE_GAS);
   if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
     // The board open to the pool runs beside an open desk: each agent keeps the board's bond and gas apart from its desk floors.
     if (!config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD for the pool needs one operator and SA_PAUSED.");

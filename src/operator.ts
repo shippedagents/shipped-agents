@@ -8,13 +8,17 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
-import { readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
+import { BACKUP_CHECK_MIB, readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
 import { saveBackup } from "./backup.ts";
+import { balancesOf } from "./balances.ts";
 import { sameDesk } from "./client/checks.ts";
+import { buyerRequest, type openBuyer } from "./board/buyer.ts";
 import { board as boardContract } from "./board/chain.ts";
 import { readBoardFile } from "./board/file.ts";
 import { boardReserve } from "./board/fleet.ts";
 import { otcRequest, type openOtc } from "./board/otc.ts";
+import type { ReleaseStart } from "./release-start.ts";
+import { stockRequest, type openStock } from "./board/stock.ts";
 import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
 import { autoJobsQuery, autoRefusalsQuery, type BoardAuto } from "./board/auto.ts";
@@ -78,6 +82,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export interface OpsDeps {
   board?: BoardWorker;
   otc?: ReturnType<typeof openOtc>;
+  stock?: ReturnType<typeof openStock>;
+  buyer?: ReturnType<typeof openBuyer>;
+  renewal?: Pick<ReleaseStart, "start" | "finish"> & Partial<Pick<ReleaseStart, "reconcile" | "status">>;
   /** Pool agents taking board jobs by themselves (src/board/auto.ts), when SA_BOARD_AUTO is set. */
   boardAuto?: BoardAuto;
   config: Config;
@@ -135,7 +142,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, bondPool = null, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, otc, stock, buyer, renewal, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, modelKeys, pinned, bondPool = null, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -162,11 +169,30 @@ export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, 
   app.use("*", gate);
   const body = (c: Context) => c.req.text();
 
+  let pauseVersion = 0;
+  let stockWrites = 0;
   app.post("/otc", async (c) => {
     if (!board || !otc || boardAuto) throw new DeskError(404, "unavailable", "No manual OTC seller is enabled.");
     c.header("Cache-Control", "no-store");
     return c.json(await otc(bodyOf(otcRequest, await body(c))));
   });
+
+  const manualStock = <T extends object>(schema: z.ZodType<T>, run: ((req: T) => Promise<object>) | undefined, unavailable: string) => async (c: Context) => {
+    if (!board || !run || boardAuto) throw new DeskError(404, "unavailable", unavailable);
+    c.header("Cache-Control", "no-store");
+    const req = bodyOf(schema, await body(c));
+    if (!("send" in req && req.send)) return c.json(await run(req));
+    // A resume may have already checked this Reader while waiting for the rest of the pool.
+    pauseVersion++;
+    stockWrites++;
+    try {
+      return c.json(await run(req));
+    } finally {
+      stockWrites--;
+    }
+  };
+  app.post("/stock", manualStock(stockRequest, stock, "No manual stock desk is enabled."));
+  app.post("/buyer", manualStock(buyerRequest, buyer, "No manual stock buyer is enabled."));
 
   app.post("/board", async (c) => {
     if (!board && !boardAuto) throw new DeskError(404, "unavailable", "No external board is enabled.");
@@ -263,23 +289,23 @@ export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, 
   });
 
   app.get("/agents", async (c) => {
-    const agents = await Promise.all(
-      pool.all().map(async (agent) => {
-        const [eth, usdg] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] })]);
-        const tasks = store.tasks.forAgent(agent.row.agent_id);
-        return {
-          agentId: agent.row.agent_id,
-          wallet: agent.account.address,
-          kind: agent.row.kind,
-          status: agent.row.status,
-          evidenceAt: agent.row.evidence ? (JSON.parse(agent.row.evidence) as { createdAt: number }).createdAt : null,
-          eth: formatEther(eth),
-          usdg: formatUnits(usdg, 6),
-          openQuotes: store.quotes.openFor(agent.row.agent_id).length,
-          tasks: { total: tasks.length, live: tasks.filter((t) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state)).length },
-        };
-      }),
-    );
+    const roster = pool.all();
+    const held = await balancesOf(chains.reads, roster.map((agent) => agent.account.address), USDG);
+    const agents = roster.map((agent) => {
+      const { eth, token } = held.get(agent.account.address)!;
+      const tasks = store.tasks.forAgent(agent.row.agent_id);
+      return {
+        agentId: agent.row.agent_id,
+        wallet: agent.account.address,
+        kind: agent.row.kind,
+        status: agent.row.status,
+        evidenceAt: agent.row.evidence ? (JSON.parse(agent.row.evidence) as { createdAt: number }).createdAt : null,
+        eth: formatEther(eth),
+        usdg: formatUnits(token, 6),
+        openQuotes: store.quotes.openFor(agent.row.agent_id).length,
+        tasks: { total: tasks.length, live: tasks.filter((t) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state)).length },
+      };
+    });
     return c.json({ agents, waiting: pool.waiting() });
   });
 
@@ -548,7 +574,27 @@ export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, 
     return c.json({ featured: await example().set(taskId) });
   });
   app.delete("/featured", (c) => c.json({ featured: null, cleared: example().clear() }));
-  let pauseVersion = 0;
+  app.post("/renew-proofs", async (c) => {
+    if (!renewal) throw new DeskError(404, "unavailable", "No fleet renewal is configured.");
+    const { sha256 } = bodyOf(z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }), await body(c));
+    if (!paused().state()) throw new DeskError(409, "release_gas", "Pause the desk before renewing proofs.");
+    renewal.start(sha256);
+    return c.json({ renewing: true, renewal: renewal.status?.() ?? null });
+  });
+  // Allowed while paused and before a renewal starts: it reads two chain readers and frees only nonces never used.
+  app.get("/renewal", (c) => {
+    if (!renewal?.status) throw new DeskError(404, "unavailable", "No fleet renewal is configured.");
+    c.header("Cache-Control", "no-store");
+    return c.json(renewal.status());
+  });
+  app.post("/renewal/reconcile", async (c) => {
+    if (!renewal?.reconcile) throw new DeskError(404, "unavailable", "No fleet renewal is configured.");
+    bodyOf(z.strictObject({}), await body(c));
+    c.header("Cache-Control", "no-store");
+    const report = await renewal.reconcile();
+    log.warn("ops: renewal reconciled", { freed: report.freed.length, settled: report.settled.length, dropped: report.dropped.length, held: report.held.length });
+    return c.json(report);
+  });
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
     const state = paused().pause(reason);
@@ -560,10 +606,16 @@ export function opsRoutes({ board, otc, boardAuto, config, chains, store, desk, 
     const version = pauseVersion;
     bodyOf(z.strictObject({}), await body(c));
     if (modelKeys?.out()) throw new DeskError(409, "model_keys_out", "No Anthropic API key of this desk can be used. Restore one, run ops model-key with its position, then resume.");
-    if (board && (!await board.canResume?.(async () => !(await funding()).length) || version !== pauseVersion)) {
-      throw new DeskError(409, "board_hold", "Release the board worker or verify both independent workers and fund the desk before resuming.");
+    if (board) {
+      const ready = await board.canResume?.(async () => !(await funding()).length);
+      if (ready && buyer && !await buyer.canResume()) {
+        throw new DeskError(409, "board_hold", "Check the buyer's pending transactions and USDG allowance before resuming.");
+      }
+      if (!ready || version !== pauseVersion || stockWrites > 0) {
+        throw new DeskError(409, "board_hold", "Release the board worker or verify both independent workers and fund the desk before resuming.");
+      }
     }
-    const was = paused().resume();
+    const was = renewal ? renewal.finish(() => paused().resume()) : paused().resume();
     if (was) log.info("ops: desk resumed: it takes new work again", { pausedSince: was.since, reason: was.reason });
     return c.json({ paused: null, resumed: was });
   });
@@ -610,6 +662,11 @@ it through another.
 
 Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
+  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup. After a
+                               restart it carries on from where it stopped: a proof already on chain is never sent again.
+  renewal status               The renewal's nonces, what it has committed and spent against its cap, and what is open.
+  renewal reconcile            Settle the renewal's open proof nonces on two chain readers: record what landed and free
+                               a nonce no reader shows used. Sends nothing; works while paused.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again. Refused while no model key can be used.
@@ -637,6 +694,10 @@ Commands:
   agents
   otc <status|offer|revoke> <request.json>
                                Preview the paid board sale. Only an explicit send in the request can commit it.
+  buyer <status|activate|want|plan|fill|revoke|reconcile|report> <request.json>
+                               Review a manual AMZN purchase. Sending requires an explicit instruction in the file.
+  stock <list|status|eligibility|confirm|join|apply|deliver|claim> <request.json>
+                               Check a stock job or take one explicit action on the manual desk. No staking.
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
                                through the board's 72-hour review window.
@@ -731,6 +792,18 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     return params.size ? `?${params}` : "";
   };
   const reason = () => args.slice(1).join(" ");
+  const stockFile = (name: "stock" | "buyer"): [string, string, unknown] | null => {
+    if (rest.length !== 2 || !args[1] || args[1].startsWith("-")) return null;
+    const schema = name === "buyer" ? buyerRequest : stockRequest;
+    try {
+      const request = schema.parse(JSON.parse(readBoardFile(args[1], 65_536)));
+      if (request.action !== args[0]) return null;
+      return ["POST", `/v1/ops/${name}`, request];
+    } catch {
+      err(`Supply a valid ${name} request file matching the named action.`);
+      return null;
+    }
+  };
   const routes: Record<string, () => [string, string, unknown?] | null> = {
     otc: () => {
       if (rest.length !== 2 || !args[1]) return null;
@@ -742,6 +815,8 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
         return null;
       }
     },
+    stock: () => stockFile("stock"),
+    buyer: () => stockFile("buyer"),
     board: () => {
       const [action, agentId, job] = args;
       const numbered = (v?: string) => v !== undefined && /^[1-9][0-9]{0,15}$/.test(v);
@@ -777,6 +852,8 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       }
     },
     status: () => ["GET", "/v1/ops/status"],
+    "renew-proofs": () => (args.length === 1 && /^[0-9a-f]{64}$/.test(args[0]!) ? ["POST", "/v1/ops/renew-proofs", { sha256: args[0] }] : null),
+    renewal: () => (args.length === 1 && args[0] === "status" ? ["GET", "/v1/ops/renewal"] : args.length === 1 && args[0] === "reconcile" ? ["POST", "/v1/ops/renewal/reconcile", {}] : null),
     pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
     resume: () => ["POST", "/v1/ops/resume", {}],
     "model-key": () => (args.length === 0 ? ["GET", "/v1/ops/model-key"] : args.length === 1 && /^[1-9]$/.test(args[0]!) ? ["POST", "/v1/ops/model-key", { key: Number(args[0]) }] : null),
@@ -853,7 +930,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
   const checking = command === "verify-backup";
-  const pinOrigin = command === "board" || command === "otc" || checking;
+  const pinOrigin = command === "board" || command === "otc" || command === "stock" || command === "buyer" || command === "renew-proofs" || command === "renewal" || checking;
   const archive = command === "restore" || checking ? args[0]! : null;
   const reach = (url: string, init?: RequestInit) =>
     fetcher(url, pinOrigin ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
@@ -868,7 +945,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       throw new Error("Provide complete app, compose, KMS, OS and boot pins before checking a backup.");
     }
     const copy = checking ? await readBackup(archive!).catch(() => {
-      throw new Error("Provide a complete sealed backup in a regular file of at most 16 MiB.");
+      throw new Error(`Provide a complete sealed backup in a regular file of at most ${BACKUP_CHECK_MIB} MiB.`);
     }) : null;
     const settings = await reach(`${base}/v1/config`);
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;

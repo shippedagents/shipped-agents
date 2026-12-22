@@ -170,7 +170,7 @@ try {
     ["Skills", "Skills: what loads now, the catalog, and upload."],
     ["Secrets", "Secrets: names only, set and delete."],
     ["Mail contacts", "Mail contacts, on a desk without mail."],
-    ["Schedules", "Schedules, empty, with the form."],
+    ["Schedules", "Schedules, with a signed instruction and its next run."],
     ["Usage and billing", "Usage and billing: top-up, renewal and the statement."],
     ["Notes", "Notes and the export."],
     ["Delete data", "Deleting the seat's data, with the warning and a typed confirmation."],
@@ -189,6 +189,8 @@ try {
     }
     if (tab === "Schedules") {
       await page.getByLabel("Instruction").fill("Check for new x402 sellers on Base and add them to the sellers note.");
+      await page.getByRole("button", { name: "Review schedule" }).click();
+      await shot(page, "seat-schedule-review", "Schedule and monthly caps before signing.");
       await page.getByRole("button", { name: "Sign and add" }).click();
       await page.getByText(/Next run/).waitFor({ timeout: 20_000 });
     }

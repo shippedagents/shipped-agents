@@ -4,9 +4,11 @@ import type { Context, Hono } from "hono";
 import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import type { ProductDetail } from "./catalog.ts";
 import { openRecord, type CheckpointRow, type PaymentStatus, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
-import { chainRegistry, type Registry } from "./chains.ts";
+import { chainRegistry, ROBINHOOD, type Registry } from "./chains.ts";
+import { formatTime, usdgText } from "./client/checks.ts";
 import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
+import { DeskError } from "./errors.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
 import { openBundles } from "./bundles.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
@@ -16,11 +18,12 @@ import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
+import { checkPriors, PRIORS_ID, priorsAgentUrl, type PriorsCheck } from "./priors.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
 import type { AgentRow, Store } from "./store.ts";
 import { CONNECT_LINK, PRODUCT_NAV, RECORD_NAV, WORK_LINK, type NavLink } from "./nav.ts";
-import { held, roster, type AgentReady, type RosterEntry } from "./roster.ts";
+import { held, roster, runRecords, type AgentReady, type RosterEntry } from "./roster.ts";
 
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
@@ -336,6 +339,7 @@ export interface PagesOptions {
   verifyQuote?: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
   /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
   fetchEvidence?: (url: string) => Promise<string>;
+  fetchPriors?: typeof fetch;
   chains?: Registry;
   /** Rows per page of agents and payments. */
   pageSize?: number;
@@ -345,7 +349,7 @@ export interface PagesOptions {
 /**
  * The public record's pages: every agent on the Engagement Registry, whoever runs it, with its runtime evidence,
  * hirers and, for agents Shipped Agents runs, its skills, payments and attested ledger; the agent index; and one page
- * per product with its totals by label. Every page has a JSON twin with the same content.
+ * per product with its totals by label. The optional Priors check is separate from the record and its JSON exports.
  */
 export function pages(options: PagesOptions) {
   const { config, reads, store, index, recordOf, books, desk, pins, verifyQuote = verifyQuoteOnline, fetchEvidence = fetchDocument, pageSize: PAGE_SIZE = 50, now = () => Math.floor(Date.now() / 1000) } = options;
@@ -559,6 +563,7 @@ export function pages(options: PagesOptions) {
     const provider = read ? inspection.provider : (summary?.provider ?? null);
     const since = provider ? (events.filter((e) => e.name === "ProviderSet" && same(e.args.provider ?? "", provider)).at(-1)?.at ?? null) : null;
     const ours = Boolean(row);
+    const runs = row?.kind === "pool" ? runRecords(store, agentId).get(agentId) : undefined;
     const transfers = events.filter((e) => e.name === "Transfer" && e.args.from !== zeroAddress);
 
     let payments = null;
@@ -582,6 +587,7 @@ export function pages(options: PagesOptions) {
       runtime: { state: inspection.state, ...inspection.runtime, ageDays: inspection.runtime ? Math.floor((now() - inspection.runtime.setAt) / DAY) : null, checks: inspection.checks, notChecked: inspection.open, notCovered: inspection.uncovered, quote: inspection.quote, pins: pinsSummary() },
       hirers: hirersOf(agentId, transfers),
       record: wallet ? await recordOf(wallet) : null,
+      ...(runs ? { runs } : {}),
       skills: ours && options.skills ? options.skills(agentId) : null,
       payments,
       ledger,
@@ -744,6 +750,20 @@ export function pages(options: PagesOptions) {
   const productCell = (p: PaymentView) => (p.product ? `<a href="/products/${escape(p.product.id)}">${escape(p.product.name)}</a>` : addressLink(p.payee));
   const txCell = (p: PaymentView) => (p.status === "paid" ? (p.txUrl ? `<a href="${escape(p.txUrl)}">Paid</a>` : p.tx ? `<span class="mono" title="${escape(p.tx)}">Paid</span>` : "Paid") : "Pending");
 
+  const duration = (seconds: number) => seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+
+  function runsSection(runs: AgentData["runs"]) {
+    if (!runs) return "";
+    const { open, timed, medianStartSeconds, medianDeliverySeconds, paidLeads, paidSpecialistCalls } = runs;
+    const timing = timed && medianStartSeconds !== null && medianDeliverySeconds !== null
+      ? `<p>Across ${plural(timed, "settled lead run")}, the median time to the first recorded model turn was ${duration(medianStartSeconds)}. Median time to delivery was ${duration(medianDeliverySeconds)}. Both include payment, opening and queue time.</p>` : "";
+    const payments = [];
+    if (paidLeads) payments.push(`${usdgText(BigInt(runs.leadPaid))} USDG for ${plural(paidLeads, "run")} as lead`);
+    if (paidSpecialistCalls) payments.push(`${usdgText(BigInt(runs.specialistPaid))} USDG for ${plural(paidSpecialistCalls, "specialist call")}`);
+    const paid = payments.length ? `<p>This agent received ${payments.join(" and ")}. These totals count confirmed worker fees and exclude separate API reimbursements.</p>` : "";
+    return `<h2>Runs on this desk</h2><p>${plural(open, "open lead run")}.</p>${timing}${paid}`;
+  }
+
   function paymentsSection(d: AgentData) {
     if (!d.payments) return `<p>Shipped Agents keeps payment records only for the agents it runs. This agent's payments are not on this record.</p>`;
     const intro = `<p class="muted">Every payment this agent made, labelled with the reason for it.</p>${legendOf(MARKS)}`;
@@ -763,6 +783,13 @@ export function pages(options: PagesOptions) {
     return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Ledger</a> · <a href="${escape(d.ledger.skillChain)}">Skill chain</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">The skill chain records the skills a hire's terms name that the agent loaded for it: one line per hire and skill, written at its first load, each hashing the one before. Every checkpoint covers it with the ledger.</p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
   }
 
+  const supportsPriors = (id: string) => !config.dev && config.chainId === ROBINHOOD && PRIORS_ID.test(id);
+
+  async function priorsCheck(id: string) {
+    if (!supportsPriors(id) || !(store.agents.get(id) || index.agent(id))) return null;
+    return checkPriors(id, options.fetchPriors);
+  }
+
   async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {
     const d = await agentData(agentId, query);
     if (!d) return null;
@@ -776,6 +803,8 @@ export function pages(options: PagesOptions) {
 <h2>Who hired it</h2>${hirersSection(d)}
 ${skillsSection(d)}
 <h2>Record on Shipped</h2>${recordSection(d.record)}
+${runsSection(d.runs)}
+${supportsPriors(d.agentId) ? `<h2>Credit history</h2><p><a href="/agents/${escape(d.agentId)}/priors" rel="nofollow">Check repayments on Priors</a></p><p class="muted">The desk sends only the public agent ID to Priors when you open this link.</p>` : ""}
 <h2>Payments</h2>${paymentsSection(d)}
 ${ledgerSection(d)}
 <footer class="muted"><a href="/agents/${escape(d.agentId)}/data.json">This page as JSON</a> · <a href="/agents">All agents</a></footer>`,
@@ -845,8 +874,13 @@ ${ledgerSection(d)}
     const listed = roster({ store, ready: options.agentReady, skills: (agentId) => options.skills?.(agentId) ?? { current: [], history: [] } });
     if (!listed.length) return "";
     const heldSeats = new Set(store.agents.list().filter(held).map((r) => r.agent_id));
-    const work = (r: RosterEntry["record"], takes: RosterEntry["takes"]) =>
-      takes.includes("seat") ? `${plural(r.seatMonths, "seat month")}` : `${plural(r.jobsAccepted, "job")} accepted, ${plural(r.jobsRefunded, "job")} refunded, ${plural(r.runsDelivered, "run")} delivered`;
+    const work = (r: RosterEntry["record"], takes: RosterEntry["takes"]) => {
+      if (takes.includes("seat")) return plural(r.seatMonths, "seat month");
+      const items = [`${plural(r.jobsAccepted, "job")} accepted`, `${plural(r.jobsRefunded, "job")} refunded`, `${plural(r.runsDelivered, "run")} delivered`];
+      if (r.runs?.paidSpecialistCalls) items.push(plural(r.runs.paidSpecialistCalls, "paid specialist call"));
+      if (r.runs?.timed && r.runs.medianDeliverySeconds !== null) items.push(`${duration(r.runs.medianDeliverySeconds)} median delivery across ${plural(r.runs.timed, "settled run")}`);
+      return items.join(", ");
+    };
     const rows = listed.map((a) => [
       `<a href="/agents/${escape(a.agentId)}">${escape(a.name)}</a>`,
       escape(a.takes.includes("seat") ? "A monthly seat" : a.takes.includes("job") ? "Jobs and commissioned runs" : "Commissioned runs"),
@@ -915,6 +949,7 @@ ${ledgerSection(d)}
   return {
     agentData,
     agentPage,
+    priorsCheck,
     agentsData,
     agentsIndex,
     productData,
@@ -1031,6 +1066,27 @@ function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) 
   };
 }
 
+function priorsDocument(id: string, check: PriorsCheck | null) {
+  const record = check?.record;
+  const summary: Record<PriorsCheck["verdict"], string> = {
+    "no record": "Priors has no loan record for this agent.",
+    "no repayments yet": "This agent has a Priors record with no repayments yet.",
+    repaid: "Priors has recorded repayments for this agent.",
+    defaulted: "This agent has defaulted on a Priors loan.",
+  };
+  return layout(
+    `Priors credit history for agent ${id} · Shipped Agents`,
+    `<h1>Agent ${escape(id)} on Priors</h1>
+<p class="lede">Priors reports this agent's loan history on Robinhood Chain. See the agent's Shipped record for hires and job outcomes.</p>
+<p class="notice">${check ? summary[check.verdict] : "The desk could not read the Priors record. Try again later."}</p>
+${record ? `<dl><dt>Loans repaid</dt><dd>${record.loansRepaid}</dd><dt>Open loans</dt><dd>${record.activeLoans}</dd></dl>
+${record.frozen ? "<p>Priors has frozen this agent's credit.</p>" : ""}
+${record.ownerDefaulted ? "<p>Priors reports a default by the current owner.</p>" : ""}` : ""}
+${check ? `<p class="muted">Priors snapshot at block ${check.block} · ${escape(formatTime(check.timestamp))}</p>` : ""}
+<p><a href="/agents/${escape(id)}">Back to agent ${escape(id)} on Shipped</a> · <a href="${escape(priorsAgentUrl(id))}" rel="noreferrer">Open the record on Priors</a></p>`,
+  );
+}
+
 const HTML = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json; charset=utf-8";
 
@@ -1044,6 +1100,7 @@ const missing = (c: Context, json: boolean, what: string) =>
  * The record's routes, for a desk whose api.ts views leave out `agentsIndex`, `agentPage` and `agentData`:
  * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
  * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
+ * - `GET /agents/:id/priors` on Robinhood Chain outside development
  * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/skills.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`
  * - `GET /products/:id`, `/products/:id/data.json` (`?label=earned|commissioned&page`)
  */
@@ -1063,6 +1120,20 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   app.get("/agents/:id/data.json", async (c) => {
     const data = await site.agentData(c.req.param("id"), query(c));
     return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
+  });
+  app.get("/agents/:id/priors", async (c) => {
+    const id = c.req.param("id");
+    if (c.req.method === "HEAD" || [c.req.header("sec-purpose"), c.req.header("purpose")].some((h) => h?.toLowerCase().includes("prefetch"))) {
+      return c.body(null, 204, { "cache-control": "no-store" });
+    }
+    try {
+      const check = await site.priorsCheck(id);
+      if (!check) return missing(c, false, "No Priors check is available for this agent on this desk.");
+      return send(c, priorsDocument(id, check), HTML, 30, { "x-robots-tag": "noindex" });
+    } catch (error) {
+      if (!(error instanceof DeskError && error.code === "priors_unavailable")) throw error;
+      return c.html(priorsDocument(id, null), 502, { ...RECORD_HEADERS, "cache-control": "no-store" });
+    }
   });
   app.get("/agents/:id/ledger.jsonl", (c) => {
     const id = c.req.param("id");

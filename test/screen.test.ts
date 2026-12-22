@@ -8,10 +8,12 @@ import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { zeroAddress } from "viem";
+import { draftRequest, draftsOf, type DraftInput } from "../src/briefs.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { USDG } from "../src/chain.ts";
 import { ModelKeysOut } from "../src/deskkey.ts";
 import { NATIVE, type Policy } from "../src/policy.ts";
-import type { Terms } from "../src/quote.ts";
+import { buildQuote, quoteRequest, screenPieces, termsOf, type Terms } from "../src/quote.ts";
 import { changeFor, createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
 
 const dirs: string[] = [];
@@ -71,7 +73,7 @@ test("concurrent reviews reserve before calling, settle actual usage and reuse c
   const first = terms();
   const pending = run.screen.screen(first);
   assert.equal(run.requests.length, 1);
-  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).code, "screen_budget");
+  const queued = run.screen.screen(terms({ title: "Another comparison" }));
   assert.equal(run.requests.length, 1, "another caller cannot spend the reserved allowance");
   assert.equal(run.requests[0]!.fallbacks, undefined);
   assert.equal(run.requests[0]!.betas, undefined);
@@ -81,10 +83,55 @@ test("concurrent reviews reserve before calling, settle actual usage and reuse c
   finish(message(answer()));
   assert.equal((await pending).decision, "take");
   assert.equal((await run.screen.screen(first)).by, "cache");
-  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).decision, "take");
+  assert.equal((await queued).decision, "take");
   assert.equal(run.requests.length, 2);
   const spend = run.db.prepare("select sum(cost_nanos) as total from screen_budget").get() as { total: number };
   assert.equal(spend.total, 480_000, "only the two metered reviews consume the operator allowance");
+});
+
+test("a hundred signed hires drain in order as each review returns unused allowance", async () => {
+  const model = "claude-sonnet-5-5";
+  const run = setup(Array.from({ length: 100 }, () => ({ ...message(answer()), model })), { model, modelCapNanos: 10_000_000_000, perClientHour: 100, perClientDay: 100 });
+  const hires = Array.from({ length: 100 }, (_, i) => terms({ title: `Seller ${i} profile`, subagents: true }));
+  const pending = hires.map((t) => run.screen.screen(t, [t]));
+  assert.equal(run.requests.length, 3, "the fourth reservation would exceed the ceiling");
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 3 * 2_540_960_000);
+  const duplicate = run.screen.screen(hires[99]!, [hires[99]!]);
+  assert.equal((await run.screen.screen(terms())).code, "screen_limit", "waiting hires hold their place under the client's limit");
+  assert.ok((await Promise.all(pending)).every((v) => v.decision === "take"));
+  assert.equal((await duplicate).decision, "take");
+  assert.equal(run.requests.length, 100);
+  for (const [i, request] of run.requests.entries()) assert.ok(JSON.stringify(request.messages).includes(hires[i]!.title));
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 100);
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 100 * 120_000);
+});
+
+test("signed reviews wait briefly, keep drafts out of the queue and free unused places on timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let finish!: (value: BetaMessage) => void;
+  const run = setup([() => new Promise((resolve) => { finish = resolve; }), answer()], { modelCapNanos: 10_000_000_000, perClientHour: 2 });
+  const first = run.screen.screen(terms());
+  const next = terms({ title: "Other sellers" });
+  const pending = run.screen.screen(next);
+  const advice = await run.screen.advise({ product: "job", title: "Draft", brief: BRIEF, docsUrl: null, own: [] }, { wallet: "client", admit: () => null });
+  assert.equal(advice.unreviewed?.code, "screen_budget");
+  t.mock.timers.tick(10_000);
+  const expired = await pending;
+  assert.deepEqual([expired.decision, expired.code, expired.retryAfter], ["retry", "screen_wait", 3]);
+  finish(message(answer()));
+  assert.equal((await first).decision, "take");
+  assert.equal(run.requests.length, 1, "an expired waiter never starts");
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 1);
+  assert.equal((await run.screen.screen(next)).decision, "take");
+});
+
+test("an unknown charge keeps its reservation and skipped reviews consume no hourly allowance", async () => {
+  const run = setup([async () => { throw new Error("lost after sending"); }], { modelCapNanos: 10_000_000_000 });
+  const results = await Promise.all([1, 2, 3].map((n) => run.screen.screen(terms({ title: `Comparison ${n}` }))));
+  assert.deepEqual(results.map((v) => v.code), ["screen_unavailable", "screen_budget", "screen_budget"]);
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.db.prepare("select count(*) as n from screen_calls").get()!.n, 1);
+  assert.equal(run.db.prepare("select sum(cost_nanos) as n from screen_budget").get()!.n, 5_081_920_000);
 });
 
 test("unknown review costs survive reopening and expire only after the rolling thirty-day window", async () => {
@@ -324,6 +371,9 @@ test("the rules check amounts against the caps, per payment and per task", () =>
   assert.deepEqual([verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.code, verdict("Spend up to $50 on data from x402 sellers and compare what you get.")!.reason], ["over_caps", "The brief asks the agent to spend $50, and one task may spend at most $20."]);
   assert.equal(verdict("Buy one report for $8 from the seller and summarize its findings.")!.reason, "The brief needs one payment of $8, and one payment may be at most $5.");
   assert.equal(verdict("Send 0.01 ETH to the faucet address the docs give, then describe each step.")!.code, "over_caps");
+  for (const cost of ["$21.", "$21.50!", "$1,025.50, then summarize it.", "$21 USDG.", "21 USD.", "21 dollars.", "0.01 ETH."]) {
+    assert.equal(verdict("Buy the complete data set for " + cost)?.code, "over_caps", cost);
+  }
   assert.equal(verdict("Spend about $4 on two data reports from x402 sellers and compare them."), null);
   assert.equal(verdict("Write a three page summary of the 5 cheapest data sellers, with 10 links in total."), null, "a count of things is not an amount of money");
   assert.equal(verdict("Make an API call to each seller's health endpoint and report the status codes."), null, "an API call is not a phone call");
@@ -352,7 +402,7 @@ test("the review declines standing work on a job or a run that the rules let thr
   assert.deepEqual([verdict.decision, verdict.code, verdict.reason], ["decline", "one_off", "The brief asks for a running record kept over weeks."]);
   assert.equal(changeFor(verdict.code), 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.', "what to change comes with the code");
   const system = (run.requests[0]!.system as { text: string }[])[0]!.text;
-  assert.match(system, /For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
+  assert.match(system, /For a job or a run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery\. A seat is for standing work\./);
   assert.match(JSON.stringify(run.requests[0]!.output_config), /"one_off"/);
 });
 
@@ -429,6 +479,133 @@ test("model reviews are limited per client wallet; cached verdicts and rule decl
   assert.deepEqual([limited.decision, limited.code], ["retry", "screen_limit"]);
   assert.equal((await run.screen.screen(terms({ brief: briefs[2], client: "0x00000000000000000000000000000000000000c2" }))).decision, "take");
   assert.equal(run.requests.length, 3);
+});
+
+const specialist = { agent: "13", fee: "0.2", brief: "Read https://example.com/data using http_request and cite the source for each figure." };
+const sharedTask = { product: "run", mode: "task", minutes: 8, brief: "First hire the approved specialist once using hire_agent with no arguments. Verify their figures and report the change.", specialist } as const;
+const access = { wallet: "client", admit: () => null };
+
+function reviews(request: Extract<DraftInput, { product: "run" }>) {
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" });
+  const quote = buildQuote(quoteRequest.parse({ ...request, client: terms().client }), {
+    config, now: NOW, provider: zeroAddress, agentId: 12n, agentWallet: "0x0000000000000000000000000000000000000012",
+    pins: [{ id: "rates", version: 1, skillVersion: "1.0.0", hash: "ab".repeat(32) }],
+    specialistWallet: "0x0000000000000000000000000000000000000013", registry: zeroAddress,
+  });
+  const paid = screenPieces(termsOf({ terms: quote.document, private: JSON.stringify(quote.private) }));
+  return { drafts: draftsOf(draftRequest.parse(request), config), paid };
+}
+
+test("draft and payment reviews separate one reserved hire from a zero API budget", async () => {
+  const run = setup([answer(), answer(), answer(), answer()]);
+  const brief = "Prepare a short guide for documentation writers. First hire the approved specialist once using hire_agent with no arguments. Check their evidence and list all four reserved top-level domains with leading dots. Explain which to use for documentation and cite the RFC URL. Omit names, addresses and wallet information.";
+  const assignment = "Read https://www.rfc-editor.org/rfc/rfc2606.txt using http_request. In your body, cite section 2 and its URL, list all four reserved top-level domains with their leading dots, and explain each intended use. Omit personal and contact information.";
+  const { drafts, paid } = reviews({ ...sharedTask, brief, specialist: { ...specialist, brief: assignment } });
+  for (const draft of drafts) assert.equal((await run.screen.advise(draft, access)).decision, "accepted");
+  for (const piece of paid) assert.equal((await run.screen.screen(piece)).decision, "take");
+  const prompts = run.requests.map((req) => String(req.messages[0]!.content));
+  assert.equal(prompts.length, 4);
+  assert.deepEqual(prompts.slice(0, 2), prompts.slice(2));
+  const [lead, child] = prompts.map((text) => text.split("<brief>")[0]!);
+  assert.match(lead!, /Prepaid limit: 1 USDG/);
+  assert.match(lead!, /hire_agent once with no arguments for agent 13/);
+  assert.match(lead!, /reserved fee of 0.2 USDG/);
+  assert.match(lead!, /API budget 0 USDG. No API purchases/);
+  assert.match(child!, /Specialist assignment for agent 13/);
+  assert.match(child!, /No purchases, credentials, transfers, signing or further hires/);
+  assert.doesNotMatch(child!, /hire_agent|The agent pays in/);
+  assert.ok(prompts[0]!.includes(brief) && !prompts[0]!.includes(assignment));
+  assert.ok(prompts[1]!.includes(assignment) && !prompts[1]!.includes(brief));
+});
+
+test("a specialist inherits no API allowance and a brief alone cannot authorize a hire", async () => {
+  const run = setup(Array.from({ length: 6 }, () => answer()));
+  const request = { ...sharedTask, apiBudget: "0.05", skills: ["rates"] };
+  const shared = reviews(request);
+  const solo = reviews({ ...sharedTask, specialist: undefined });
+  for (const { drafts, paid } of [shared, solo]) {
+    for (const draft of drafts) await run.screen.advise(draft, access);
+    for (const piece of paid) await run.screen.screen(piece);
+  }
+  const scopes = run.requests.map((req) => String(req.messages[0]!.content).split("<brief>")[0]!);
+  assert.equal(scopes.length, 6);
+  assert.deepEqual(scopes.slice(0, 2), scopes.slice(2, 4));
+  assert.match(scopes[0]!, /Prepaid limit: 1.05 USDG/);
+  assert.match(scopes[0]!, /up to 0.05 USDG total/);
+  assert.match(scopes[0]!, /Skills the client named: rates/);
+  assert.doesNotMatch(scopes[0]!, /ETH on/);
+  assert.match(scopes[1]!, /API budget 0 USDG/);
+  assert.doesNotMatch(scopes[1]!, /rates|hire_agent|The agent pays in/);
+  assert.deepEqual(shared.paid[1]!.catalog, []);
+  assert.equal(shared.paid[1]!.meter?.specialist, undefined);
+  for (const scope of scopes.slice(4)) assert.match(scope, /No specialist is reserved/);
+});
+
+test("the rules distinguish desk fees from purchases of the same amount, even with no payable assets", async () => {
+  const task = { ...sharedTask, brief: "We pay 1 USDG for this hire. The desk pays the reserved specialist fee of 0.2 USDG. Check the report for accuracy and give sources." };
+  const { drafts, paid } = reviews(task);
+  for (const rules of [policy.rules, []]) {
+    const run = setup([answer(), answer()]);
+    const { advise, screen } = createScreen({ db: run.db, api: run.api, policy: { ...policy, rules }, verifyForecast: null, settings: run.settings, now: () => NOW });
+    assert.equal((await advise(drafts[0]!, access)).decision, "accepted");
+    assert.equal((await screen(paid[0]!)).decision, "take");
+    for (const cost of ["0.2 USDG", "1 USDG", "$1"]) {
+      const brief = `Buy a separate API report for ${cost} and verify its figures.`;
+      for (const draft of drafts) assert.equal((await advise({ ...draft, brief }, access)).code, "over_caps");
+      for (const piece of paid) assert.equal((await screen({ ...piece, brief })).code, "over_caps");
+    }
+    assert.equal(run.requests.length, 2);
+  }
+});
+
+test("the lead can spend its whole API allowance independently of the fee", async () => {
+  for (const brief of [
+    "The desk pays the specialist fee of 0.2 USDG. Buy the rates data for 0.05 USDG and verify its figures.",
+    "The desk pays the specialist fee of 0.2 USDG and you can buy rates data for 0.05 USDG.",
+    "We pay 1.05 USDG for this hire and you can buy the rates data for $0.05.",
+    "We pay $1.05 USDG for this task, the desk pays $0.20 to the specialist and you can buy rates for 0.05 dollars.",
+    "Buy the rates for $0.05, then use hire_agent. The specialist is paid 0.2 USDG from the prepaid limit.",
+    "We pay the specialist $0.20, then you can spend $0.05 on the rates data.",
+  ]) {
+    const run = setup([answer(), answer()]);
+    const { drafts, paid } = reviews({ ...sharedTask, brief, skills: ["rates"], apiBudget: "0.05" });
+    assert.equal((await run.screen.advise(drafts[0]!, access)).decision, "accepted", brief);
+    assert.equal((await run.screen.screen(paid[0]!)).decision, "take", brief);
+    assert.equal((await run.screen.advise({ ...drafts[1]!, brief }, access)).code, "over_caps", brief);
+    assert.equal((await run.screen.screen({ ...paid[1]!, brief })).code, "over_caps", brief);
+    assert.equal(run.requests.length, 2);
+  }
+});
+
+test("only the stated prepaid amounts are exempt in a compound brief", async () => {
+  const run = setup([]);
+  const { drafts, paid } = reviews(sharedTask);
+  for (const brief of [
+    "Use hire_agent once. The specialist is paid 0.25 USDG from the prepaid limit.",
+    "The desk pays the specialist fee of $0.20 and you should buy the data for $0.20.",
+    "We pay 1 USDG for this hire and you can spend 1 USDG on API calls.",
+    "Buy the source data for $0.20 and the desk pays the specialist $0.20.",
+    "We pay the specialist $0.20, then pay the specialist another $0.20.",
+    "Pay the specialist 0.2 USDG directly for the report.",
+    "Buy a separate report for $0.20.",
+    "We pay the specialist 0.20 USDG and you spend another $0.20 USDG on rates.",
+    "The desk pays the specialist fee of 0.2 USDG, then buy a report for 1 dollar.",
+    "Buy the data for $0.00 and $1.",
+  ]) {
+    assert.equal((await run.screen.advise({ ...drafts[0]!, brief }, access)).code, "over_caps", brief);
+    assert.equal((await run.screen.screen({ ...paid[0]!, brief })).code, "over_caps", brief);
+  }
+  assert.equal(run.requests.length, 0);
+});
+
+test("reviews for the same assignment stay bound to the reserved specialist", async () => {
+  const run = setup([answer(), answer(), answer(), answer()]);
+  for (const agent of ["13", "14"]) {
+    const { drafts, paid } = reviews({ ...sharedTask, specialist: { ...specialist, agent } });
+    await run.screen.advise(drafts[1]!, access);
+    await run.screen.screen(paid[1]!);
+  }
+  assert.deepEqual(run.requests.map((req) => String(req.messages[0]!.content).match(/Specialist assignment for agent (\d+)/)?.[1]), ["13", "13", "14", "14"]);
 });
 
 test("a hire worked by subagents is screened whole: its client pays a review for each piece, and one with no room for it reads none", async () => {

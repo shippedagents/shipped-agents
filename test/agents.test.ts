@@ -70,6 +70,14 @@ test("evidence stored without its hash on chain is recorded again, and one agent
     assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
   }
 
+  const proof = JSON.parse(first!.evidence!);
+  const expired = { ...first!, evidence: JSON.stringify({ ...proof, createdAt: 1 }) };
+  assert.equal(pool.expiredForCleanup(first!), false);
+  assert.equal(pool.expiredForCleanup(expired), true);
+  assert.equal(pool.ready(expired), false);
+  for (const change of [{ createdAt: 0 }, { createdAt: -1 }, { createdAt: "1" }, { createdAt: 1, composeHash: "other" }]) {
+    assert.equal(pool.expiredForCleanup({ ...expired, evidence: JSON.stringify({ ...proof, ...change }) }), false);
+  }
   assert.equal(pool.ready(second!), true);
   const original = pool.deskWrites.setRuntime;
   pool.deskWrites.setRuntime = async () => { throw new Error("Runtime submission failed."); };
@@ -151,6 +159,14 @@ test("a wallet rotation waits for the agent's work in flight, and says how much 
   task("busy-2");
   await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 2 tasks in flight or waiting for a reviewer. Rotate it once they finish.` });
   for (const id of ["busy-1", "busy-2"]) store.tasks.update(id, { state: "delivered" });
+  store.tasks.add({ id: "bonded", product: "job", quote_id: "bonded-quote", engagement_id: "1", agent_id: agent, client: w.accounts.desk.address, job_id: "1", payment_key: null, signature: null, parent: null, brief: null, state: "awaiting_funds" });
+  for (const state of ["awaiting_funds", "working", "delivered"] as const) {
+    store.tasks.update("bonded", { state });
+    await assert.rejects(pool.rotate(agent), { code: "busy" });
+  }
+  store.tasks.update("bonded", { released_at: 1 });
+  await assert.rejects(pool.rotate(agent), { code: "busy" }, "acceptance seen, collection or sweep still outstanding");
+  store.tasks.move("bonded", "delivered", "paid", { outcome: "accepted" });
   // A refund order the agent's wallet signed draws on that wallet until it is paid or cancelled.
   openRefunds(store.db).offer("busy-1", agent, { amount: "1", parts: [2], delivery: 1 } as never, 1);
   await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent}'s wallet has a refund for a hire's failed parts out: it is paid or cancelled first. Rotate it once that is done.` });

@@ -6,6 +6,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
+import { gasBook } from "../src/accounts.ts";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
 import { inviteGate, openInvites } from "../src/invites.ts";
@@ -189,7 +190,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     ready,
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
-  const books = openBooks(join(dataDir, "ledgers"));
+  const books = openBooks(join(dataDir, "ledgers"), { bondReturned: gasBook(store.db).bondReturned });
   const policy = deskPolicy(config, chains.registry);
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
@@ -230,7 +231,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}), listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
-  const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
+  const seats = createSeats({ config, store, vault, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail, modelKeys: modelKeys.keys }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };

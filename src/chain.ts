@@ -194,11 +194,17 @@ export interface SignedSend {
   nonce: number;
 }
 
+export interface PreparedSend {
+  request: TransactionSerializable;
+  commit(send: SignedSend, book: () => void): void;
+}
+
 /**
  * Where the gas of every transaction this process signs is booked: each version as it is signed, a repriced version
  * against the one it replaces, and the receipt of the one that landed.
  */
 export interface Meter {
+  prepare?(wallet: Address, request: TransactionSerializable): Promise<TransactionSerializable | PreparedSend>;
   signed(send: SignedSend): void;
   repriced(chainId: number, next: Hash, replaced: Hash): void;
   landed(chainId: number, receipt: TransactionReceipt): void;
@@ -338,15 +344,13 @@ function markSent(slot: Slot) {
   slot.at = Date.now();
 }
 
-function record(account: LocalAccount, chainId: number, nonce: number, raw: Hex) {
-  const hash = keccak256(raw);
+function record(account: LocalAccount, { chainId, nonce, hash }: SignedSend, raw: Hex) {
   const lane = laneOf(account.address, chainId);
   const slot = lane.slots.get(nonce);
   if (slot?.state === "reserved") slot.state = "signed";
   const now = Date.now();
   for (const [key, value] of signed) if (now - value.at > KEEP_SIGNED) signed.delete(key);
   signed.set(hash, { account, chainId, nonce, raw, at: now });
-  meter?.signed({ hash, chainId, wallet: account.address, nonce });
   wake(lane);
 }
 
@@ -384,8 +388,21 @@ export function queued<A extends LocalAccount>(account: A): A {
   if (wrapped.has(account)) return account;
   const sign = account.signTransaction;
   account.signTransaction = (async (transaction: TransactionSerializable, options?: never) => {
-    const raw = await sign(transaction as never, options);
-    if (transaction.chainId !== undefined && transaction.nonce !== undefined) record(account, transaction.chainId, transaction.nonce, raw);
+    const current = meter;
+    const prepared = current?.prepare ? await current.prepare(account.address, transaction) : transaction;
+    const { chainId, nonce } = transaction;
+    const plan = "commit" in prepared ? prepared : undefined;
+    if (plan && (chainId === undefined || nonce === undefined || plan.request.chainId !== chainId || plan.request.nonce !== nonce)) {
+      throw new Error("The prepared send changed its chain or nonce.");
+    }
+    const raw = await sign((plan?.request ?? prepared) as never, options);
+    if (chainId !== undefined && nonce !== undefined) {
+      const send = { hash: keccak256(raw), chainId, wallet: account.address, nonce };
+      const book = () => current?.signed(send);
+      if (plan) plan.commit(send, book);
+      else book();
+      record(account, send, raw);
+    }
     return raw;
   }) as A["signTransaction"];
   account.nonceManager = sends;
@@ -505,10 +522,12 @@ function bumped(tx: TransactionSerializable): TransactionSerializable {
 export async function replace(reads: PublicClient, account: LocalAccount, hash: Hash): Promise<Hash> {
   const known = signed.get(hash);
   let raw: Hex;
+  // A version already mined is never replaced, whether this process signed it or the node holds its only copy.
+  const held = await getTransaction(reads, { hash }).catch((error) => (known && error instanceof TransactionNotFoundError ? null : Promise.reject(error)));
+  if (held && held.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
   if (known) raw = await reprice(known);
   else {
-    const tx = await getTransaction(reads, { hash });
-    if (tx.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
+    const tx = held!;
     if (tx.from.toLowerCase() !== account.address.toLowerCase()) throw new SendError("unknown", hash, `Transaction ${hash} is not from ${account.address}.`);
     const fees = tx.maxFeePerGas !== undefined ? { type: "eip1559" as const, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? 0n } : { type: "legacy" as const, gasPrice: tx.gasPrice ?? 0n };
     raw = await account.signTransaction(bumped({ chainId: tx.chainId ?? reads.chain?.id ?? CHAIN_ID, nonce: tx.nonce, to: tx.to, value: tx.value, data: tx.input, gas: tx.gas, ...(tx.accessList?.length ? { accessList: tx.accessList } : {}), ...fees } as TransactionSerializable));
@@ -564,9 +583,12 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       nudged = Date.now();
       const latest = signed.get(hashes.at(-1)!) ?? known;
       const seen = await getTransaction(reads, { hash: hashes.at(-1)! }).catch(() => null);
-      if (!seen) await sendRawTransaction(reads, { serializedTransaction: latest.raw }).catch(() => {});
-      else if (seen.blockNumber === null && bumps < 3) {
-        const raw = await reprice(latest);
+      // A version the node no longer shows is broadcast again as it is; one it will not take back, as when the base fee
+      // has risen past its maximum, is replaced at its nonce for more, as a stuck one is.
+      const again = seen ? false : await sendRawTransaction(reads, { serializedTransaction: latest.raw }).then(() => false, () => true);
+      // A meter that will not sign more, such as a renewal at its fee cap, leaves the versions already sent to land.
+      const raw = (again || (seen && seen.blockNumber === null)) && bumps < 3 ? await reprice(latest).catch(() => null) : null;
+      if (raw) {
         const next = keccak256(raw);
         meter?.repriced(latest.chainId, next, hashes.at(-1)!);
         onSigned?.(next, latest.nonce);

@@ -13,6 +13,18 @@ All notable changes to this project are recorded here. The format follows
   approved, and a revoke that stops further fills at any time. The order book is `SA_OTC_URL`, sealed in `SA_PINNED`. A
   price under half the buyer's limit is refused, and the Reader's approvals are booked as `sale` gas. See
   [Selling a paid board reward](docs/operate/operations.md#selling-a-paid-board-reward).
+- Private seat holders can [test a site with Grok](docs/hire/seat-skills.md#test-a-site-with-grok).
+  Verify the host, sign a guest test for Grok Bot or Build, then check or stop a Build run from the seat.
+  Grok may charge separately.
+- Desks can limit metered hires across restarts and cap the model cost of each run. Customers can
+  check remaining availability and find idle specialists through the roster, CLI and MCP.
+
+- A client can sign one USDG ceiling for a lead agent, a specialist and permitted data purchases. The
+  report includes the specialist's signed evidence, the bill, both payouts and the refund. Operators
+  can limit metered commissions to a pilot wallet without closing fixed-price work.
+- The web app, CLI, SDK and MCP tools support metered hires. Agent records show measured delivery
+  times and settled earnings. Seat owners can review schedules and manage recurring work.
+
 - Signed invitations for commissioned forecasts now check the pinned skill, operator receipt and public wallet
   disclosure before review. Drafts carry no verified commission. See [pinned messages](docs/operate/operations.md#sign-a-pinned-message).
 - A private job priced under the hire minimum for an invited client carries `invitedSingle` in its private terms, so the
@@ -525,6 +537,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Version 0.5.0 of the client and CLI signs Grok commands separately so holders see the request and its
+  external charges before signing. Earlier clients can still send ordinary messages. The desk refuses
+  ordinary signatures for Grok commands. The MCP server directs the holder to the console or CLI for these requests.
 - The npm packages are at 0.3.0. Version 0.2.0 does not know `SA_PINNED`, the sealed pinned settings, so its
   `settings_measured` check fails on a desk whose compose admits it. 0.3.0 also checks a pinned agent's `signs` and the
   invited price in a private job's terms before signing, asks for report-ready emails, and shows a payment the desk could
@@ -718,6 +733,9 @@ All notable changes to this project are recorded here. The format follows
   and the `figure_taken` and `figure_unknown` codes are gone.
 
 ### Fixed
+
+- Brief review separates a reserved specialist fee from API purchases. Specialists can read only
+  the approved sources, and the lead retains model allowance to deliver the final report.
 
 - A release file that turns on report-ready emails (`SA_CLIENT_NOTICES=1`) renders: the renderer now loads its settings
   with the mail key and webhook secret present, as the desk receives them encrypted, when the file names mail's provider

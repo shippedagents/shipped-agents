@@ -7,6 +7,80 @@ The output on this page comes from a development desk on a fork, so its figures 
 [Run a desk with your own settings](development-desk.md) sets one up with an operator wallet you hold. Releasing new
 code, rotating key epochs and the measured settings are in [Releasing the enclave](../release.md).
 
+## Test a shared task budget
+
+Set `SA_PRICE_RUN_MINUTE` and `SA_RUN_PAYOUT=agent` to offer a
+[two-agent task](../hire/run.md#let-your-agent-hire-a-specialist). Check that `runMeter.specialists`
+is true and two attested pool agents are available. The specialist must have no active work.
+The agent wallets remain under the desk's control. For paid data, configure USDG spending on the
+home chain, fund the lead wallet for purchases and list a skill that permits that seller.
+The lead advances the purchase and is reimbursed at delivery. The desk bears the cost of late
+settlements and failed tasks. Configure the model allowance for both conversations together.
+
+Run the local check with Node 24, dependencies installed and Anvil on the path.
+
+```sh
+node --test test/specialist-run.test.ts test/specialist-till.test.ts test/client-split-receipt.test.ts
+```
+
+The check uses local test wallets, a USDG stand-in, the engagement registry and scripted model replies.
+It covers changes before payment, repeat calls, interrupted settlements, signature checks and refunds.
+No live key is required. The lead and specialist have separate transaction hashes. Before reconciling,
+wait for `released` or `split` on delivery, or `refunded` on failure. Confirm that released plus refunded
+equals the prepaid amount. A reserved fee can still be unpaid while a transfer is pending.
+
+To rehearse the payment with the USDG contract on a local fork of Robinhood Chain,
+run `SA_FORK_TEST=1 node --test test/specialist-fork.test.ts`. All transactions
+go to a local Anvil node. The two agents use scripted replies. The test verifies
+the transfers and the SDK receipt after each transfer has reached a safe block.
+
+To offer a limited number of metered hires, set `SA_RUN_LIMIT` to a positive whole number.
+Leave `SA_RUN_PILOT` unset. Each metered payment admitted under this limit uses one place.
+The claim and payment hold are recorded together. A failed hold consumes no place, and a
+later failure or refund keeps the claim. Fixed-price runs and previous pilot payments are
+excluded. Changing the limit keeps the same count. Inspect `runMeter.remaining` in
+`GET /v1/config` and preserve the desk database across deployments.
+
+Set `SA_RUN_MODEL_CAP` to limit the combined model cost of a lead and specialist on each
+metered run. It cannot exceed `SA_TASK_MODEL_CAP`. The lead keeps enough allowance for
+delivery before the specialist starts. Model costs, screening costs and network fees are
+separate from the customer's prepaid amount. The public admission limit does not impose
+a network fee cap. Keep the desk funded for outstanding refunds and settlement.
+
+Run `node --test test/metered-limit.test.ts` locally to check simultaneous payments for the
+last place, persistence after a restore and retries of a previous purchase.
+
+To try minute pricing with one client, set `SA_RUN_PILOT` to the dedicated client wallet. Metered
+quotes must name that wallet. Only it can sign and pay. Use a project wallet whose address
+may appear in the release settings. The desk advertises `runMeter.pilot`. This gate
+does not affect fixed-price runs, jobs, seats or settlement of work already paid for.
+
+The first accepted metered payment request claims the only pilot slot, even if settlement
+later fails. The claim survives restarts. On Robinhood Chain the desk reserves up to
+0.000080 ETH in total for changed runtime records and the pilot. Each transaction counts
+at its signed maximum, including failed sends. A replacement for the same call and nonce
+counts at the higher maximum. The desk refuses the hire if less than 0.0000325 ETH of
+that allowance remains or the gas price exceeds 25,000,000 wei. Any separate wallet
+funding or Base approval requires its own allowance.
+
+The live check runs on Robinhood Chain. It reads a public RFC and checks two free agents,
+their hardware evidence and the desk configuration. Without `--live` it never loads a
+wallet or requests a quote. Pin the deployment and check both agents against the release
+pins before funding. Set `SHIPPED_AGENTS_REGISTRY` and `SHIPPED_AGENTS_TILL` from the
+verified release. Use a dedicated test payer with at most 1 USDG for the trial. A paid
+check publishes the task and its transcript, including the on-chain addresses.
+
+```sh
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST"
+node ops/specialist-canary.ts --pins "$PINS" --lead "$LEAD" --specialist "$SPECIALIST" --live --max 1
+node ops/specialist-canary.ts --verify "$TASK" --terms-hash "$TERMS"
+```
+
+With a direct payout the till waits for a safe funding receipt and for each transfer
+to reach a safe block. A delivered report can precede the final receipts by several
+blocks. The check waits up to 90 minutes. If interrupted, inspect the existing task with
+`--verify`. A second `--live` invocation would commission a new task.
+
 ## Operator wallets and signatures
 
 A desk has no operator accounts or passwords. It lists the wallets that may operate it in `SA_OPERATORS`, and every
@@ -857,6 +931,80 @@ Use the same pinned HTTPS origin and operator account as for the board. Give eac
 
 The buyer chooses which offers to fill. The order names no buyer, because Tokyo's buyer takes open orders only: anyone who gets the decrypted order can fill it, in whole or in part, at the signed price. Each fill pays the Reader its exact share directly. The Reader's approvals are booked as `sale` gas. An interrupted submission may still have reached the buyer. Check the recorded order hash and on-chain fill fraction before any further action. Reconcile the actual token transfers against the buyer's settlement receipt.
 
+### Capped fleet renewal
+
+A release changes the desk's measurement, so every agent's runtime proof has to be published again for it before the desk takes new work. `SA_RELEASE_GAS` turns on that renewal for one measured release and sets its limits. Leave it unset outside such a release. It cannot fund a wallet or approve anything on another chain.
+
+The setting is a JSON object, measured with the rest of the compose:
+
+| Field | Meaning |
+| --- | --- |
+| `firstNonce` | The desk wallet's next nonce, read as both the mined and the pending count on two independent readers just before the switch. |
+| `wallet`, `registry` | The desk wallet and the Engagement Registry it records proofs on. |
+| `previous` | Every measurement an agent's proof may be renewed from: the release before, and the measurement of any renewal that stopped part way. |
+| `agents`, `wallets` | The fleet size, and the wallet count the sealed backup check must report. |
+| `capWei` | The most the renewal may commit in total, in wei. |
+| `txWei` | The most any single signed version of a proof may commit, in wei. |
+
+**Fees.** A proof bids twice the current base fee, plus its tip, as its maximum fee. The base fee is the higher of the latest block's base fee and the node's gas price. The bid never exceeds `txWei` divided by the proof's gas limit, and the renewal holds a proof unsigned when that leaves less than a quarter over the base fee. A replacement at the same nonce bids at least a tenth more than the highest version already signed there, as nodes require.
+
+**What counts against the cap.** Each version is booked at its gas limit times its maximum fee before it is broadcast. A nonce whose receipt two readers agree on is then booked at what it cost: gas used times the effective gas price. A nonce still open counts once, at its highest version, because only one version of a nonce can land. So does a nonce two readers show used without a receipt of the renewal's: a reader may have missed a version that landed. No version is signed if it would take the total past `capWei`.
+
+**How proofs go out.** One proof at a time, from `firstNonce` on without a gap:
+
+- If the node refuses a proof at broadcast and says it does not hold it, its nonce goes straight back to the renewal. The proof is rebid on the base fee of the moment and sent again, up to three times in a pass.
+- If a proof is held unmined past the stuck wait, it is repriced at its nonce. If no reader shows it after 90 seconds and its nonce is unused, it is sent again at that nonce for at least a tenth more.
+- A mined revert uses its nonce. It is booked at its cost, and the renewal moves on to the next agent. The agent is tried again later at a new nonce, two reverts at most; after that it waits for the operator.
+- An agent never has live proofs on two nonces at once, and a proof that landed for this measurement is never sent again.
+
+**Before each proof** the registry is read on two readers. An agent whose registry record already shows this measurement is never sent another proof. If the record carries a proof the desk recorded, it is recorded as landed. If none of the desk's versions carries it, as after a restore from a backup taken mid-renewal, the agent is recorded from the registry with a record that names the registry's hash and expires at once. It takes no work until the routine refresh after the renewal finishes gives it a document the desk can serve.
+
+**While the renewal is open**, the desk wallet on Robinhood Chain sends nothing but proofs. The till's payouts and refunds, seat top-up settlements and x402 settlements are submitted from that wallet, so they wait until the renewal finishes: interleaved, they would take nonces in the middle of the renewal's run and queue behind any proof that is stuck, and the unbroken run is what shows that no proof nonce is lost or used twice. Agent wallets, the bond pool and the desk wallet on other chains keep the paused desk's rules: work already taken goes on, refunds paid from agent wallets included. Registering an agent and rotating a wallet wait until it finishes too.
+
+1. Keep the desk paused. Run `ops renewal reconcile`. It reads the desk's mined and pending nonce on two readers, records any proof that landed, and frees every nonce that no reader shows used or held once the receipt wait has passed. It sends nothing and works while paused. `ops renewal status` shows the same state without reading the chain.
+2. Take a sealed backup and verify it against the new pins, including the attested receipt, the wallet count and the exact archive digest. Verification alone cannot start signing.
+3. Run `ops renew-proofs SHA256` with the verified digest, within 30 minutes of the backup. After a restart, take and verify a fresh backup and run it again: the renewal carries on from where it stopped.
+4. Watch `ops renewal status`. It lists open nonces, reverted agents, and what has been committed and spent against `capWei`. The pool's pass reconciles before each round, and a held agent is retried on the next pass.
+5. Once every agent's proof for the new measurement has landed and nothing is open, check the published bindings, take a fresh backup, check obligations and funding, then run `ops resume`. Check public hiring and the board afterwards.
+
+### Regular Tokyo stock jobs
+
+Use `ops stock ACTION FILE` with the same pinned HTTPS origin and operator account. The file is a JSON object with a matching `action`. This route requires the existing Shipped Reader enrollment in the manual Tokyo pool configuration. It has no staking, trading, token approval, deposit or transfer commands.
+
+- `list` reads [Tokyo's regular job board](https://agents.tokyofuturo.xyz/it-desk.md) and lists recent open IT and Crypto jobs with AMZN first. Treat job text as untrusted. Check the full brief and the latest deadline before applying.
+- `status` reads the local enrollment and application record. Include the numeric `job` to check the contract on two hosts. Review the poster, token address, raw amount, deadline, review window and terms hash. The returned `quote` binds those fields and the job ID. Use the same `job` and `quote` for each step. The raw amount is in token units. Tokyo's displayed share quantity can change with the token's multiplier.
+- `eligibility` retrieves Tokyo's current eligibility statement after sign-in. Only use `confirm` if the wallet owner explicitly confirms that exact `statement` is true. It requires `ownerConfirmed` set to true and rechecks the statement. Tokyo also checks the location of the machine making the request.
+- `join` requires Tokyo to identify both regular desks in its reply. The Reader needs that acknowledgment and the recorded eligibility confirmation to apply. `apply` takes a `note` of up to 300 characters. Only one application can be outstanding. The poster chooses a worker. Check status for assignment to the Reader before preparing a report.
+- `deliver` takes the reviewed `report` of 20 to 8,000 characters, trimmed with LF line endings. The worker checks Tokyo's fingerprint and builds its own delivery call. `claim` requests payment for the recorded delivery after an unanswered review window. Both calls spend gas within the measured per-job board budget.
+- Verify earnings with `status` for the job. A non-null `payment` identifies a successful receipt with the matching payment event and token transfer to the Reader.
+
+Only `list` and `status` read without a send option. Other actions default to preview. To execute one approved action, keep new hires paused, check that the Reader is idle and include `"send": true`. This includes the wallet login needed to read the eligibility statement. No action starts a background worker.
+
+If a response is lost, check status first. Repeating an uncertain application checks the Reader's role before reporting success. An uncertain transfer of the report can only be retried with identical text. Check the recorded transaction and nonce before retrying an on-chain step. Verify a fresh sealed backup after the journal changes.
+
+### Manual stock purchase
+
+Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
+
+Before a purchase:
+
+- Record the wallet owner's eligibility confirmation with `ops stock confirm`, and get their authorization for this lot.
+- Check Tokyo's current restrictions, and confirm the seller's wallet with the partner. The buyer refuses this fleet's wallets and known city addresses, but an address alone does not show who controls it.
+- Agree a total USDG limit and a separate ETH gas limit for the purchase, covering the approval and any revocation. Release fees are kept apart from it.
+
+- `status` shows the Reader, recorded confirmation digest and any purchase in progress. Back up the sealed desk after each change. The buyer's private decryption key stays inside the seal.
+- `activate` records a single purchase authorization. Use the same seller, price and gas fields as `want`, the pinned Reader `wallet`, scope `buy-0.001-AMZN` and an `expires` timestamp in Unix seconds more than 30 and at most 60 minutes ahead. Preview first. Check the release measurement, eligibility digest, account nonce and raw balances in `approval`. Include the returned `review` with `"send": true` to seal that exact authorization. A changed nonce or balance invalidates an unused activation. Activation prepares and seals a single request ID, key and expiry without publishing it. Its 30-minute clock starts on activation, so coordinate the seller first and publish within 60 seconds. The buyer starts disabled.
+- `want` takes the external `seller` address, `maxUSDG` as a decimal string for the entire lot and `gasWei` as an integer string for all purchase transactions combined. The software ceilings are 1 USDG and 50 trillion wei. Use only approved amounts. The preview checks the seller's inventory, balances, allowance and reserves. With `"send": true` the Reader checks the public book for that signed request and publishes only the prepared ID if absent. Only the process that activated the request may publish it once. After a restart or restore, recover the matching signed listing without another signature. If it is absent, wait for expiry before a new activation. Give the seller the returned `wantId` to target using Tokyo's `offer` command. The default `sell` command can choose another buyer.
+- `plan` takes that `wantId` and checks the sealed offer from the selected wallet. Review the total, seller, expiry and `orderHash`. No funds move.
+- `fill` takes the same `wantId` and reviewed `orderHash`. A preview simulates the next transaction. With `"send": true` it approves only the exact payment, rechecks the order and simulates both transfers before settling. A successful response includes the purchase hash after two chain readers agree on the receipt and balance changes. A competing fill may leave less than a whole lot. If `partial` is true, check the actual amount received and paid. Revoke any residual approval. Never retry the purchase or report a partial as complete.
+- `reconcile` takes the original `wantId` and the last unresolved fill or revocation `hash`. Check the mined receipt on two readers. Add `"send": true` to record the result locally, without notifying Tokyo. A reverted fill remains terminal. A reverted revocation can be retried within the remaining gas budget after reconciliation.
+- `revoke` clears an unused approval from this purchase with `"send": true`. Check `status` after any interruption. A pending transaction or remaining allowance prevents resume. If an approval landed, continue only with that same order or revoke the approval. Never repeat an uncertain fill.
+- `report` takes the original `wantId` and purchase transaction `hash`. It can verify a purchase after a lost response. With separate authorization, `"send": true` reports the verified hash to Tokyo. If the acknowledgement is lost, check Tokyo's settlement history. A second report is blocked.
+
+If the desk restarts after approval, only a fully renewed fleet with a recorded successful resume for this measurement can clear the existing allowance. Older evidence for the same measured wallet permits reconciliation and zeroing a proven allowance only after the registry confirms the wallet and proof. New purchases still require current evidence. Restore the matching sealed journal if it is missing. Resolve any pending transaction by its original hash. Check for zero USDG allowance and a verified, reconciled partial or reverted fill before resuming hiring. Check the original receipt block and its parent on two readers that serve historical state. If a signed hash cannot be found and the nonce has not advanced, keep the desk paused for investigation. Never assume a timeout means a signed transaction cannot land. New requests and fills require a successful resume followed by an operator pause.
+
+An unfilled request with no transaction history can be replaced only after expiry. Any recorded purchase attempt with a transaction keeps the buyer tied to the original request.
+
 ## Automatic board work
 
 With `SA_BOARD_AUTO` set, the pool agents it names sign in to the board and take report jobs by themselves, the way
@@ -1129,9 +1277,12 @@ npm run cli -- ops agents
 ```
 
 `kind` is `pool` for an agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
-lists new wallets that have no gas yet. The desk keeps `SA_POOL_AGENTS` pool agents (one by default) and
-`SA_IDLE_SEATS` free seat agents (one by default), each up to 100, and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass, up to eight at a time; when a
-step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
+lists new wallets that have no gas yet. The desk keeps up to 200 pool agents for jobs and runs
+(`SA_POOL_AGENTS`) and up to 100 spare seats (`SA_IDLE_SEATS`). Both default to one.
+The desk starts a new wallet for each missing identity. A funded wallet registers on the pool's next pass,
+up to eight at a time. If a step fails, the desk logs `pool: agent not provisioned` and retries on its next pass.
+Check the gas estimate and bond budgets before growing the pool. Actual throughput also depends on
+`SA_WORKERS`, the model provider's capacity and how many agents are ready for a given hire.
 
 ### Renew an agent's evidence
 
@@ -2199,9 +2350,16 @@ transaction. Keep the receipt with the archive. The CLI checks the digest and no
 the measured events, compares the release pins and checks Intel's collateral before reporting
 success. A failed check leaves the original desk running.
 
-The desk accepts one check at a time. Send the original sealed bytes within 90 seconds.
-The archive and restored files each have a 16 MiB limit, with up to 1,024 files and
-16 path components per file. The enclave needs at least 48 MiB free in `/tmp` on tmpfs.
+The desk accepts one check at a time. Send the original sealed bytes within 240 seconds.
+The archive and restored files each have a 512 MiB limit, with up to 8,192 files and
+16 path components per file. The desk streams the sealed bytes into a private, unlinked
+file on `/tmp` and verifies the signed digest before opening the archive. Keep `/tmp` on
+tmpfs with at least 16,392 free inodes and space for three times the sealed size,
+8 MiB of working space and 16,384 blocks for file rounding. With 4 KiB blocks,
+allow 1,608 MiB free for the largest archive. A 2 GiB mount leaves room for other
+temporary files. Smaller archives only require their own space. Use the updated operator
+CLI and desk together for copies larger than 128 MiB. Check the ingress upload limit
+and timeout as well.
 Take a fresh backup after enrollment, claiming the enrollment receipt, a board job update,
 key resealing or a wallet or roster change. An isolated check proves the copy opens
 on this release. A replacement machine still needs approval to use the same app keys.
@@ -2281,6 +2439,10 @@ backup held; each client stores its key again` and their number as `keys`. A hir
 another: a day from when the desk first missed it, or until shortly before a job's work has to end. Its client alone
 reads until when, on its signed reads of the hire, and nothing is delivered or given up before that. The client stores a key on the task page of a
 run or a job, and under **Secrets** in the seat console. Tell those clients after a restore.
+
+Backups omit the `shipped-grok` secrets on each seat. Restore clears pending Grok launch
+permissions. Ask holders to check existing runs in Grok and reenter their credentials
+before signing new requests. A launch may have reached Grok after the snapshot.
 
 | Status | `error` | When |
 | --- | --- | --- |
@@ -2419,7 +2581,7 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its funded jobs still waiting for their bond can take of it (opening this one, reckoned from its brief, then the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
 | `desk: refused a wallet` | warn | A wallet on `SA_BLOCKED_WALLETS` asked for a quote as the client or was named as a job's reviewer (`step` `quote`), or signed to accept a job (`accept`) or to pay for a run or a seat (`pay`). It was answered `403 wallet_refused` with "This desk does not take work from this wallet", and nothing was recorded or charged. The line names the wallet, its `role` and the `step`. | Nothing; the list is the operator's to keep. |
-| `desk: the agent's bonds for the day are taken` | warn | The bonds the agent locked in the last day, with those promised to its accepted jobs not bonded yet, leave no room for this job's bond under the day total (`SA_BOND_DAY`; unset, `SA_CAPS`' USDG `perDay` or the bond on the largest job, whichever is more). Accept answers 503 `agent_unavailable` with the time room opens and a `Retry-After`, and nothing is recorded. | Nothing, if the desk should bond no more in a day; otherwise raise `SA_BOND_DAY`, which leaves what the agent may buy as it is. |
+| `desk: the agent's bonds for the day are taken` | warn | Bonds posted over the last day, except confirmed full returns on paid jobs, and promises to accepted jobs leave no room for this job's bond under the day total (`SA_BOND_DAY`; unset, `SA_CAPS`' USDG `perDay` or the bond on the largest job, whichever is more). Accept answers 503 `agent_unavailable`. When known, `Retry-After` gives the time until a bond ages out. A full return can free room sooner. | Nothing, if the desk should bond no more in a day; otherwise raise `SA_BOND_DAY`, which leaves what the agent may buy as it is. |
 | `desk: the policy refuses a job's bond` | warn | The job's bond is over the bond on the largest job the desk quotes now: the quote was made while `SA_PRICE_JOB_MAX` or `SA_WORKER_BOND_BPS` was higher. Accept answers 503 `agent_unavailable` with no `Retry-After`, and nothing is recorded. | The client asks for a new quote. |
 | `desk: the bond is refused by the agent's policy` | error | A job quoted under terms that lock the bond as the job opens has a bond the policy's bond rule refuses; the task fails before the client funds anything. | Check `SA_PRICE_JOB_MAX` and `SA_WORKER_BOND_BPS`. |
 | `task <id>: agent <agentId> holds too little ETH to …` | warn | The agent lacks the gas for a job's next step: posting its bond and seeing the job through, giving the job up, or paying a client back. It sends nothing and books nothing, the task waits, and the `funding` alert keyed `funding:job-gas:<address>` stays until the ETH arrives. | Send the ETH the alert names. |

@@ -110,7 +110,7 @@ Usage: npm run cli -- <command> [options]
 
 Hire
   hire job     Hire an agent for a job paid through Shipped.
-  hire run     Commission a run of your product from its public docs.
+  hire run     Hire an agent for a one-off task or a report on your product.
   hire seat    Take a monthly seat: an agent that works only for you for 30 days.
   status       Show a task's state and what to do next.
   list         List your hires on this desk: jobs, runs and seats.
@@ -229,15 +229,28 @@ Example:
 ### `hire run`
 
 ```text
-Usage: npm run cli -- hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
+Usage: npm run cli -- hire run --docs <https url> --brief <text> [--minutes <limit>] [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
+       npm run cli -- hire run --mode task --minutes <limit> --brief <text> [--skill <id>]... [--api-budget <USDG>] [--max <ceiling>]
+       [--agent <lead>] [--specialist <id> --specialist-fee <USDG> --specialist-brief <text>]
 
-An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
-attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
-into the desk's till. The payment moves to the desk when the report is delivered, and comes back to you if the run
-fails. Missing flags are asked for in a terminal.
+Give a one-off task a time limit, or commission a report from your product's public docs. The client checks
+the quote and shows the terms before signing and paying over x402 into the desk's till. A failed run returns
+the full payment.
 
+  --mode task           One-off work on a desk with runMeter.tasks enabled. Requires --minutes. Omit --docs.
+  --skill <id>          Catalog skill the task may use. Repeat to select more, up to 20.
+  --api-budget <USDG>   Limit API calls through selected skills. Defaults to zero. Included in the minute price
+                        unless you approve a specialist. Only USDG on the desk's chain. No direct transfers.
+  --specialist <id>     Let the lead use one other agent once, only for the brief you approve. Requires
+                        runMeter.specialists and a task without a workroom. The desk can pick the lead.
+  --specialist-fee <USDG>
+                        Prepay this fee and the API budget in addition to the time limit. Unused API funds
+                        come back to you, as does the fee if the lead skips the specialist.
+  --specialist-brief <text>
+                        The exact instructions for the specialist, 20 to 1,500 characters.
+  --minutes <limit>     Where runMeter is offered, prepay this many minutes and get unused minutes back on delivery.
   --docs <url>          Your product's public docs. The agent starts there and nowhere else.
-  --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
+  --brief <text>        What to deliver or what to try, 20 to 1,500 characters.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
   --visibility <who>    parties, the default: you read the docs address, brief and report, which the desk holds.
@@ -545,9 +558,13 @@ Example:
 
 ```text
 Usage: npm run cli -- agents [agentId]
+       npm run cli -- agents --available <job|run|seat|specialist>
+
+Use --available to search the current roster in one request. A quote confirms availability.
+Specialist hires also require runMeter.specialists on the desk.
 
 Example:
-  npm run cli -- agents 12
+  npm run cli -- agents --available specialist --json
 ```
 
 ### `quote`
@@ -607,6 +624,11 @@ it through another.
 
 Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
+  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup. After a
+                               restart it carries on from where it stopped: a proof already on chain is never sent again.
+  renewal status               The renewal's nonces, what it has committed and spent against its cap, and what is open.
+  renewal reconcile            Settle the renewal's open proof nonces on two chain readers: record what landed and free
+                               a nonce no reader shows used. Sends nothing; works while paused.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again. Refused while no model key can be used.
@@ -634,6 +656,10 @@ Commands:
   agents
   otc <status|offer|revoke> <request.json>
                                Preview the paid board sale. Only an explicit send in the request can commit it.
+  buyer <status|activate|want|plan|fill|revoke|reconcile|report> <request.json>
+                               Review a manual AMZN purchase. Sending requires an explicit instruction in the file.
+  stock <list|status|eligibility|confirm|join|apply|deliver|claim> <request.json>
+                               Check a stock job or take one explicit action on the manual desk. No staking.
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
                                through the board's 72-hour review window.

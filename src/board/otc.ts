@@ -238,8 +238,3 @@ export function openOtc({ config, enclave, pool, store, books, pause }: Context,
     }
   });
 }
-
-/** The manual seller, on a desk that takes board work by hand only: none beside SA_BOARD_AUTO or without a board. */
-export function otcSeller(ctx: Context, chains: Chains, board: unknown, boardAuto: unknown) {
-  return board && !boardAuto ? openOtc(ctx, chains) : undefined;
-}

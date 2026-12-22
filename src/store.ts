@@ -214,7 +214,7 @@ export interface PeriodRow {
 
 type HoldingPatch = Partial<Omit<HoldingRow, "id" | "agent_id" | "client" | "opened_at">>;
 
-export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state">;
+export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state"> & { grokLaunch?: string };
 
 type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "delivery" | "released_at" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "job_ended_at" | "engagement_ended_at" | "earned">>;
 
@@ -247,6 +247,9 @@ create index if not exists tasks_state on tasks(state);
 create index if not exists tasks_client on tasks(client);
 create index if not exists tasks_agent on tasks(agent_id);
 create index if not exists tasks_engagement on tasks(engagement_id);
+create table if not exists metered_admissions (
+  task_id text not null primary key, payment_id text not null unique
+);
 create table if not exists task_events (
   task_id text not null, at integer not null, from_state text, to_state text not null, note text
 );
@@ -283,6 +286,9 @@ const BACKFILL: Record<string, string> = {
 };
 
 const ADDED: Record<string, Record<string, string>> = {
+  metered_admissions: {
+    model_nanos: "integer check (model_nanos >= 0)",
+  },
   pending: {
     block: "integer",
   },
@@ -293,6 +299,7 @@ const ADDED: Record<string, Record<string, string>> = {
     sized: "text",
   },
   tasks: {
+    grok_launch: "text",
     envelope: "text",
     delivery: "text",
     released_at: "integer",
@@ -428,11 +435,13 @@ export function openStore(dataDir: string) {
       add: (row: NewTask) =>
         tx(() => {
           run(
-            "insert into tasks (id, product, quote_id, engagement_id, agent_id, client, job_id, payment_key, signature, parent, brief, state, deliverable, report, error, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, null, null, null, ?, ?)",
-            row.id, row.product, row.quote_id, row.engagement_id, row.agent_id, row.client, row.job_id, row.payment_key, row.signature, row.parent, row.brief, row.state, now(), now(),
+            "insert into tasks (id, product, quote_id, engagement_id, agent_id, client, job_id, payment_key, signature, parent, brief, state, grok_launch, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            row.id, row.product, row.quote_id, row.engagement_id, row.agent_id, row.client, row.job_id, row.payment_key, row.signature, row.parent, row.brief, row.state, row.grokLaunch ?? null, now(), now(),
           );
           event(row.id, null, row.state, null);
         }),
+      // Consume the authorization before contacting Grok. Recovery must never depend on an intact provider response.
+      claimGrok: (id: string, revision: string) => run("update tasks set grok_launch = null where id = ? and state = 'working' and grok_launch = ?", id, revision).changes === 1,
       get: getTask,
       byPaymentKey: (key: string) => one<TaskRow>("select * from tasks where payment_key = ?", key),
       forQuote: (quoteId: string) => one<TaskRow>("select * from tasks where quote_id = ?", quoteId),
@@ -525,7 +534,7 @@ export function openStore(dataDir: string) {
       },
       /** Removes what a client wrote and what came back from these tasks. The rows stay for the accounts. */
       forget: (ids: readonly string[]) => {
-        for (const id of ids) run("update tasks set brief = null, deliverable = null, report = null, envelope = null, delivery = null, notice = null, updated_at = ? where id = ?", now(), id);
+        for (const id of ids) run("update tasks set brief = null, grok_launch = null, deliverable = null, report = null, envelope = null, delivery = null, notice = null, updated_at = ? where id = ?", now(), id);
       },
       /** How many of these tasks still hold content `forget` removes. */
       remembered: (ids: readonly string[]) =>

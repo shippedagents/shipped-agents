@@ -5,7 +5,7 @@ import { z } from "zod";
 import { plural } from "./plural.ts";
 import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
-import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
+import { USDG, chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
 import { spending } from "./gas.ts";
 import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
@@ -22,11 +22,12 @@ import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
 import { guard, type Net } from "./net.ts";
 import type { Notebook } from "./notes.ts";
 import { chainOfOffer, offerKey, payFetch, resolve, shapeOf, type Offer } from "./payments.ts";
-import { blocks, checkPayee, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
+import { blocks, checkPayee, DOLLAR_DECIMALS, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
 import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
 import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
 import type { Store } from "./store.ts";
+import type { CatalogPin } from "./quote.ts";
 import type { Refund } from "./refund.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import type { Line } from "./transcript.ts";
@@ -46,10 +47,18 @@ export interface ActiveSkill {
   /** The catalog product the skill belongs to, which decides the mark of a card bought for one of its hosts. */
   product?: { id: string; owner: Address; version?: number } | null;
   mode?: "full" | "index";
+  version?: string;
   hash?: string;
   source?: "catalog" | "upload" | "built-in";
   /** The EIP-712 domains the skill's steps sign typed data under, by name, version and salt. */
   sign?: readonly DomainRef[];
+}
+
+export function taskSkill(skill: ActiveSkill, pin: CatalogPin): boolean {
+  if (!Number.isSafeInteger(pin.version) || !pin.skillVersion || !/^0x[0-9a-f]{64}$/i.test(pin.hash)) return false;
+  return !skill.builtIn && skill.source === "catalog" && skill.mode === "full" &&
+    skill.name === pin.id && skill.product?.id === pin.id && skill.product.version === pin.version &&
+    skill.version === pin.skillVersion && skill.hash?.toLowerCase() === pin.hash.toLowerCase();
 }
 
 export interface Delivery {
@@ -58,6 +67,8 @@ export interface Delivery {
   stuck: string[];
   /** A commissioned run's report as findings: the desk renders the body and the stuck list from the record. */
   run?: RunDelivery;
+  /** The worker's clock at handover, stored with a metered run's delivery before it seals the report. */
+  activeSeconds?: number;
   /** A hire worked by subagents: where each part's section stands, and the manifest the agent signed over them. */
   parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
   subagents?: Manifest;
@@ -109,6 +120,8 @@ export interface ToolContext {
   book: Ledger;
   products: readonly Product[];
   skills: readonly ActiveSkill[];
+  /** A one-off research task's signed catalog pins and total API budget, in USDG base units. */
+  taskMode?: { pins: readonly CatalogPin[]; apiBudget: bigint };
   signingPins?: readonly { id: string; version: number; hash: string }[];
   /**
    * Hosts of the hirer's own product (a commissioned run's docs). Payments made through their site are commissioned,
@@ -192,6 +205,8 @@ export interface ToolContext {
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
 export interface Call {
   id: string;
+  /** Model allowance the lead still needs for delivery, in nanodollars. */
+  deliveryReserve?: number;
 }
 
 export interface ToolSpec {
@@ -307,8 +322,26 @@ const DECLINED_ORDER: Declined["kind"][] = ["probe", "call_cap", "task_cap", "da
 /** What is left of a part of the budget; a count that is not a number leaves nothing, never the whole of it. */
 const remaining = ({ used, limit }: { used: number; limit: number }) => (Number.isFinite(used) ? Math.max(0, limit - used) : 0);
 
+const TASK_TOOLS = new Set(["http_request", "wallet_status", "time_left", "shipped_record", "notes_list", "notes_read", "notes_write", "deliver"]);
+
+function taskPolicy(policy: Policy, home: number, budget: bigint): Policy {
+  const cap = <T extends { perPayment: bigint; perJob: bigint }>(r: T, max: bigint) => ({
+    ...r,
+    perPayment: r.perPayment < max ? r.perPayment : max,
+    perJob: r.perJob < max ? r.perJob : max,
+  });
+  // The ledger still needs every asset's decimals to count prior payments against the desk's daily dollar limit.
+  const rules = policy.rules.map((r) => r.chainId === home && r.asset === USDG ? cap(r, budget) : r);
+  const dollars = policy.dollars && { ...policy.dollars, caps: cap(policy.dollars.caps, budget * 10n ** BigInt(DOLLAR_DECIMALS - 6)) };
+  return { ...policy, rules, dollars };
+}
+
 export function buildTools(ctx: ToolContext): ToolSpec[] {
-  const { config, policy, book, account } = ctx;
+  const { config, book, account, taskMode } = ctx;
+  const policy = taskMode ? taskPolicy(ctx.policy, config.chainId, taskMode.apiBudget) : ctx.policy;
+  if (taskMode) {
+    ctx = { ...ctx, ownHosts: [], preferPaid: false, signingPins: [], pinned: undefined, cards: undefined, vault: undefined, seat: null };
+  }
   const self = account.address;
   // A report goes back to the model once; a restart that finds it already sent back does not send it again.
   let sentBack = (ctx.history ?? []).some((line) => line.type === "tool_result" && line.name === "deliver" && !line.ok && (line.output as { error?: string } | null)?.error === "report_not_backed");
@@ -382,10 +415,11 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const slugOf = (chainId: number) => specOf(registry, chainId)?.slug ?? `chain-${chainId}`;
   const symbolOf = (rule: AssetRule) => (rule.asset === NATIVE ? "ETH" : rule.symbol);
 
-  const connected = [...new Set([home, ...policy.rules.map((r) => r.chainId)])].filter((id) => clients(id) !== null);
-  const payable = policy.rules.filter((r) => connected.includes(r.chainId));
+  const available = taskMode ? policy.rules.filter((r) => taskMode.apiBudget > 0n && r.chainId === home && r.asset === USDG && r.decimals === 6) : policy.rules;
+  const connected = [...new Set([home, ...available.map((r) => r.chainId)])].filter((id) => clients(id) !== null);
+  const payable = available.filter((r) => connected.includes(r.chainId));
   // A chain where agents hold no gas is paid on by signed authorizations only, and so is the chain a payer pays on.
-  const transferable = payable.filter((r) => specOf(registry, r.chainId)?.gas !== false && clients(r.chainId)?.writes && r.chainId !== ctx.payer?.chainId);
+  const transferable = taskMode ? [] : payable.filter((r) => specOf(registry, r.chainId)?.gas !== false && clients(r.chainId)?.writes && r.chainId !== ctx.payer?.chainId);
   const transferChains = [...new Set(transferable.map((r) => r.chainId))];
   const symbolsOn = (chainId: number) => transferable.filter((r) => r.chainId === chainId).map(symbolOf);
   const payNetworks = [...new Set(payable.filter((r) => r.asset !== NATIVE).map((r) => `eip155:${r.chainId}` as const))];
@@ -428,6 +462,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     asset: Address;
     value: bigint;
     skill: ActiveSkill | null;
+    named?: string;
     purpose: string;
     viaOwnHost: boolean;
     call: string | null;
@@ -437,6 +472,11 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
 
   /** The skill's limits, then the policy, in the ledger's single step. With `dry`, the same checks and no record. */
   function authorize(p: Payment, dry = false): Authorized | null {
+    if (taskMode) {
+      const pin = taskMode.pins.find((pin) => pin.id === p.named);
+      if (!pin || !p.skill || !taskSkill(p.skill, pin)) throw new PolicyError("skill_needed", "A task can pay only through a catalog skill named explicitly in the call and pinned in its quote.");
+      if (!payable.some((r) => r.chainId === p.chainId && r.asset === p.asset)) throw new PolicyError("asset_not_allowed", "This task has no budget for that asset or chain.");
+    }
     const from = walletOn(p.chainId).address;
     checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, from);
     checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
@@ -452,6 +492,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const allowedHost = (host: string) => declaring(host).length > 0 || ownSite(host);
 
   const pinned = (chainId: number, asset: Address) => {
+    if (taskMode && !payable.some((r) => r.chainId === chainId && r.asset === asset)) return null;
     const rule = ruleFor(policy, chainId, asset);
     const domain = rule && rule.asset !== NATIVE ? domainOf(registry, chainId, asset) : null;
     return domain ? { ...domain, symbol: rule!.symbol } : null;
@@ -738,14 +779,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   tools.push(
     tool({
       name: "http_request",
-      description: "Call an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). If the server answers 402, the request is paid over x402 once, within your caps and the skill's limits, in the offer your wallet can cover at the lowest price on any chain you pay on; set maxPay to refuse anything dearer. Redirects are not followed: you get the status and the location. Bodies over 100,000 characters are cut off (truncated: true). Never write a key, password or card number yourself. Put {{secret:NAME}} in a header value and set skill to the skill that lists NAME; put {{card:ID:FIELD}} in a header value or the body of a request to the card's own merchant host. The runtime fills them in on the way out and removes them from anything that comes back. Other cookie and authorization headers are dropped.",
+      description: taskMode ? "Call an HTTPS API on a host an active skill declares. Only a catalog skill pinned in this task can pay over x402. Set skill explicitly for paid calls. Only USDG on the home chain is available, within the task's API budget. Set maxPay to cap this request. Redirects are not followed." : "Call an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). If the server answers 402, the request is paid over x402 once, within your caps and the skill's limits, in the offer your wallet can cover at the lowest price on any chain you pay on; set maxPay to refuse anything dearer. Redirects are not followed: you get the status and the location. Bodies over 100,000 characters are cut off (truncated: true). Never write a key, password or card number yourself. Put {{secret:NAME}} in a header value and set skill to the skill that lists NAME; put {{card:ID:FIELD}} in a header value or the body of a request to the card's own merchant host. The runtime fills them in on the way out and removes them from anything that comes back. Other cookie and authorization headers are dropped.",
       input: z.object({
         url: z.url({ protocol: /^https$/ }).describe("The full https URL"),
         method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).default("GET"),
         headers: z.record(z.string(), z.string()).optional(),
         body: z.string().max(100_000).optional().describe("The request body, as text; set content-type in headers"),
         purpose: z.string().min(3).max(200).describe("Why this call is needed; it labels any payment"),
-        skill: z.string().optional().describe("The active skill this call is made under; its payees, limits and secrets apply. Needed only when several active skills declare the host: otherwise the one that declares it applies"),
+        skill: z.string().optional().describe(taskMode ? "The catalog skill pinned for this task. Required for any payment." : "The active skill this call is made under; its payees, limits and secrets apply. Needed only when several active skills declare the host: otherwise the one that declares it applies"),
         maxPay: amount.optional().describe("The most this call may pay, in the asset of the payment: USDG and USDC are dollars, e.g. 0.25"),
       }),
       run: async (input, call) => {
@@ -776,7 +817,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const sent = { headers: Object.fromEntries(Object.keys(headers).map((name) => [name, wrote.get(name) ?? ""])) };
         let answered: Record<string, unknown>;
         try {
-          answered = redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null })) as Record<string, unknown>;
+          answered = redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, named: input.skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null })) as Record<string, unknown>;
         } catch (error) {
           const failed = scrubbed(error, redact);
           if (!numbered(false, { error: failed.code, detail: failed.message })) throw failed;
@@ -817,13 +858,17 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const stablecoins = room ? { perPayment: usd(room.perPayment), leftThisTask: usd(room.job), leftToday: usd(room.day), moreFreesAt: room.dayFreesAt ? iso(room.dayFreesAt) : null } : null;
         const cardRoom = ctx.cards ? book.cardRoom(ctx.cards.limits, who) : null;
         const cards = ctx.cards && cardRoom ? { perCard: usd(cardRoom.perCard), leftThisTask: usd(cardRoom.job), leftToday: usd(cardRoom.day), held: ctx.cards.held(who).map((c) => cardView(c, ctx.cards!.seller)) } : null;
-        const skills = ctx.skills.filter((s) => !s.builtIn && s.spend.length > 0).map((s) => ({
+        const entitled = taskMode ? ctx.skills.filter((s) => taskMode.pins.some((pin) => taskSkill(s, pin))) : ctx.skills;
+        const skills = entitled.filter((s) => !s.builtIn && s.spend.length > 0).map((s) => ({
           skill: s.name,
-          left: s.spend.map((limit) => {
+          left: s.spend.filter((limit) => !taskMode || payable.some((r) => r.chainId === limit.chainId && r.asset === getAddress(limit.asset))).map((limit) => {
             const rule = ruleFor(policy, limit.chainId, limit.asset);
             const used = skillSpent(s, limit.chainId, limit.asset);
             const show = (v: bigint) => (rule ? format(v > 0n ? v : 0n, rule) : (v > 0n ? v : 0n).toString());
-            return { chain: nameOf(limit.chainId), asset: rule ? symbolOf(rule) : limit.asset, perCall: show(limit.perCall), leftThisTask: show(limit.perJob - used.job), leftToday: limit.perDay === undefined || limit.perDay === null ? null : show(limit.perDay - used.day) };
+            const room = taskMode && rule ? book.headroom(rule, who) : null;
+            const perCall = room && room.perPayment < limit.perCall ? room.perPayment : limit.perCall;
+            const left = limit.perJob - used.job;
+            return { chain: nameOf(limit.chainId), asset: rule ? symbolOf(rule) : limit.asset, perCall: show(perCall), leftThisTask: show(room && room.job < left ? room.job : left), leftToday: limit.perDay === undefined || limit.perDay === null ? null : show(limit.perDay - used.day) };
           }),
         }));
         // A part of a hire sees its own payments alone: the others are another subagent's, with its words on them.
@@ -1046,7 +1091,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return new ToolError("waiting_for_funds", `${held === null ? `Your wallet holds too little ETH to pay the gas for this payment of ${amount}.` : `Your wallet holds ${held}, less than this payment of ${amount}.`} Nothing was paid. The desk tops the wallet up from its treasury; until then this payment cannot be made. Note under stuck that it waited for funds, then carry on without it or deliver what you have.`);
   }
 
-  return tools;
+  if (!taskMode) return tools;
+  const hasHosts = ctx.skills.some((skill) => skill.hosts.length > 0);
+  return tools.filter((t) => TASK_TOOLS.has(t.name) && (t.name !== "http_request" || hasHosts));
 }
 
 const shortError = (error: unknown) => ((error as { shortMessage?: string }).shortMessage ?? (error as Error).message ?? String(error)).slice(0, 200);

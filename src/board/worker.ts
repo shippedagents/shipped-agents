@@ -74,6 +74,8 @@ export type BoardWorker = {
   canResume?: (funded: () => Promise<boolean>) => Promise<boolean>;
   /** Whether this agent holds a board identity, so its wallet must not change. */
   holds?: (agentId: string) => boolean;
+  /** Read the sealed names once for the whole funding pass, including interrupted enrollments. */
+  assigned?: () => ReadonlySet<string>;
 };
 /** A pool agent's own board journal when the board is open to the pool, and the time it first signed in under an earlier release. */
 type Own = { path: string; verifyZeni: (source: string) => Promise<string>; enrolled?: number; wait?: (seconds: number) => Promise<void> };
@@ -214,6 +216,7 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
       }
     },
     holds: (agentId) => bound()[agentId] !== undefined,
+    assigned: () => new Set(Object.keys(bound())),
     // Board jobs run beside desk work and may take days to settle, so a held job does not keep the desk paused. A
     // sign-in or other board operation under way, an unreadable journal or an allowance not yet spent does.
     async canResume() {

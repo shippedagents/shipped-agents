@@ -7,12 +7,13 @@ import { requireBoard, zeniJob as job } from "./contract.ts";
 
 export const seaport = getAddress("0x0000000000000068f116a894984e2db1123eb395");
 export const seaportDomain = { name: "Seaport", version: "1.6", chainId: CHAIN_ID, verifyingContract: seaport } as const;
-const domain = { name: "TokyoOTC", version: "1", chainId: CHAIN_ID } as const;
-const addresses = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((s) => getAddress(s)).refine((v) => v !== zeroAddress);
+export const domain = { name: "TokyoOTC", version: "1", chainId: CHAIN_ID } as const;
+export const service = "https://206-189-237-229.sslip.io/otc/v0/wants";
+export const addresses = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((s) => getAddress(s)).refine((v) => v !== zeroAddress);
 const whole = job.reward / 10n ** BigInt(job.decimals);
-const uint = z.union([z.int().nonnegative(), z.string().regex(/^(0|[1-9]\d{0,77})$/)]).transform(BigInt).refine((n) => n < 1n << 256n);
+export const uint = z.union([z.int().nonnegative(), z.string().regex(/^(0|[1-9]\d{0,77})$/)]).transform(BigInt).refine((n) => n < 1n << 256n);
 const hash = z.string().regex(/^0x[0-9a-f]{64}$/).transform((v) => v as Hash);
-const wantSchema = z.strictObject({
+export const wantSchema = z.strictObject({
   maker: addresses, token: addresses, payToken: addresses, qtyWei: uint, maxPayPerWholeWei: uint,
   expiry: uint, nonce: uint, encPubKey: z.string().regex(/^0[23][a-fA-F0-9]{64}$/),
 });
@@ -36,7 +37,7 @@ export const wants = {
     { name: "expiry", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "encPubKey", type: "string" },
   ],
 } as const;
-const envelopes = {
+export const envelopes = {
   Envelope: [
     { name: "wantId", type: "bytes32" }, { name: "seller", type: "address" },
     { name: "ctHash", type: "bytes32" }, { name: "expiry", type: "uint256" },
@@ -46,7 +47,7 @@ const item = [
   { name: "itemType", type: "uint8" }, { name: "token", type: "address" }, { name: "identifierOrCriteria", type: "uint256" },
   { name: "startAmount", type: "uint256" }, { name: "endAmount", type: "uint256" },
 ] as const;
-const orders = {
+export const orders = {
   OfferItem: item,
   ConsiderationItem: [...item, { name: "recipient", type: "address" }],
   OrderComponents: [
@@ -58,7 +59,7 @@ const orders = {
   ],
 } as const;
 
-async function exchange(request: typeof fetch, url: string, post?: object): Promise<unknown> {
+export async function exchange(request: typeof fetch, url: string, post?: object): Promise<unknown> {
   const reply = await request(url, {
     method: post ? "POST" : "GET", signal: AbortSignal.timeout(10_000), redirect: "error", cache: "no-store", credentials: "omit",
     headers: post ? { "content-type": "application/json" } : { accept: "application/json" },
