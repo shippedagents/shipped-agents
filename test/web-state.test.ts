@@ -16,7 +16,7 @@ import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";
 import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
-import { agentTransfer, following, leadProceeds, moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
+import { agentTransfer, following, leadProceeds, moneyIn, paymentTransfer, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
 import { elsewhere } from "../web/work.ts";
 import { skillFolder } from "./web-flows.ts";
@@ -261,6 +261,11 @@ test("a specialist's transfer comes out of aggregate proceeds and an unused fee 
   assert.match(phaseOf({ ...delivered, payment: unused }, view).next!, /specialist fee was unused.*1.25 USDG refunded/);
   assert.equal(agentTransfer({ ...payment, released: specialist.paid }), null);
   assert.match(phaseOf({ ...delivered, payment: { ...payment, state: "releasing" } }, view).next!, /settlement is pending/);
+  // The Payment line links the return to the payer: named in a refund-first split, the latest transfer in an older one.
+  assert.equal(paymentTransfer("run", { ...payment, splitOrder: "refund_first", refundTx: "0xe" }), "0xe");
+  assert.equal(paymentTransfer("run", { ...payment, splitOrder: "payouts_first" }), "0xc");
+  assert.equal(paymentTransfer("run", { ...payment, state: "releasing", splitOrder: "refund_first", refundTx: "0xe" }), "0xb");
+  assert.equal(paymentTransfer("job", { ...payment, splitOrder: "refund_first", refundTx: "0xe" }), "0xb");
 });
 
 test("run settlement follows the till through release and refund, even after delivery or failure", () => {
