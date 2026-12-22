@@ -253,6 +253,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `funding` | `ops funding` lists a need of the desk's wallet or the card wallet, one alert per need | `funding:<chain>:<token>:<address>` |
 | `funding` | `ops funding` lists agents' wallets short of one token on one chain: one alert for all the seat agents and one for all the pool agents. `wallets` counts them and the detail gives their total | `funding:<chain>:<token>:<seats or pool>` |
 | `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
+| `funding_unread` | The funding pass could not read the wallets' balances, as when a desk with more than 128 wallets gets no complete balance snapshot. The `funding` alerts stay as last read, so a wallet that ran short since is missing from them. The alert pass reads again each time it runs and clears this once a read works | `funding:unread` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
 | `rotation_stopped` | An agent's wallet rotation began 15 minutes ago or more and has not finished, so the agent takes no new work; run `ops rotate` for it again ([Rotate an agent's wallet](#rotate-an-agents-wallet)). Cleared when the rotation finishes | `rotation:<agentId>` |
@@ -614,6 +615,12 @@ a seat keeps it whole: its messages, its top-ups and its renewal are taken, sinc
 already holds, and refusing a renewal would put the seat into grace and toward a wipe for a pause the client did not
 cause. A new seat is refused like any other new hire.
 
+Grok QA launches are the one exception, since each spends on the client's own Grok account. While paused, a seat's
+`/grok bot` and `/grok build` are refused with the same `503 paused`, and a launch queued before the pause fails with
+"The desk is paused, so it sends no Grok launch. Nothing was sent to Grok." Site proofs, status and cancel still work.
+`SA_GROK_LAUNCHES=0` switches launches off the same way and pauses nothing else; its refusal is `400 bad_request`:
+"This desk has Grok QA launches switched off. Nothing was recorded."
+
 ```sh
 npm run cli -- ops pause "Model provider incident: hold new work"
 npm run cli -- ops status
@@ -920,16 +927,16 @@ An entry written before the desk kept nonces waits only while the node has it. A
 
 The manual board worker can take one reserved ZENI assignment. It checks the poster, token, Reader, reservation, deadline and listing hash against the measured terms. It reads a finalized receipt on two hosts and checks the seller guide against its reviewed digest. The writer sees only plain text. Review the attested report before acceptance and use its review hash again for delivery. Automatic job selection still accepts only USDG.
 
-The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data.
+The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data. The seller is off until `SA_OTC_URL`, the buyer's order book, arrives sealed in `SA_PINNED`. The release measures it there, and no current file in this repository names the partner's host.
 
 Use the same pinned HTTPS origin and operator account as for the board. Give each command a private JSON file with a matching action.
 
 - `ops otc status FILE` takes `{"action":"status"}`. Check the payment, balances, pending transaction, existing order and allowance.
-- `ops otc offer FILE` takes `action` set to `offer`, the buyer's `wantId`, their `buyer` wallet and a decimal string `price` in USDG per whole token. The desk checks the request digest, wallet, assets, quantity, ceiling, expiry and any signature. Confirm the request ID through the partner channel, especially if the public listing omits the signature. The digest binds the encryption key. Check the preview and total before sending.
+- `ops otc offer FILE` takes `action` set to `offer`, the buyer's `wantId`, their `buyer` wallet and a decimal string `price` in USDG per whole token. The desk checks the request digest, wallet, assets, quantity, ceiling, expiry and any signature. A price under half the buyer's limit is refused as a likely slip of unit. Confirm the request ID through the partner channel, especially if the public listing omits the signature. The digest binds the encryption key. Check the preview and total before sending.
 - To submit the reviewed offer, pause new hires, confirm the Reader is idle, and repeat the same request with `"send": true`. The Reader approves exactly the reward and encrypts the order for the buyer. Check status before reopening. The order can settle while the desk is open.
-- `ops otc revoke FILE` takes `{"action":"revoke"}` for a preview. After expiry, pause new hires and add `"send": true` to clear any remaining allowance. Confirm zero allowance and reopen.
+- `ops otc revoke FILE` takes `{"action":"revoke"}` for a preview. With new hires paused, add `"send": true` to set the Reader's Seaport allowance to zero. That stops any further fill at once, before or after the order expires. A new offer waits until the last one has expired unsold, with no allowance left. Confirm zero allowance and reopen.
 
-The buyer chooses which offers to fill. Seaport permits partial fills and anyone holding the decrypted order can settle it at the signed terms. Each fill pays the Reader directly. An interrupted submission may still have reached the buyer. Check the recorded order hash and on-chain fill fraction before any further action. Reconcile the actual token transfers against the buyer's settlement receipt.
+The buyer chooses which offers to fill. The order names no buyer, because Tokyo's buyer takes open orders only: anyone who gets the decrypted order can fill it, in whole or in part, at the signed price. Each fill pays the Reader its exact share directly. The Reader's approvals are booked as `sale` gas. An interrupted submission may still have reached the buyer. Check the recorded order hash and on-chain fill fraction before any further action. Reconcile the actual token transfers against the buyer's settlement receipt.
 
 ### Capped fleet renewal
 
@@ -984,7 +991,7 @@ If a response is lost, check status first. Repeating an uncertain application ch
 
 ### Manual stock purchase
 
-Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
+Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. It reads and posts to the order book in `SA_OTC_URL`, the one the seller uses. If that is unset, `status`, `revoke` and `reconcile` still work and every other action is refused. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
 
 Before a purchase:
 
@@ -1585,9 +1592,9 @@ request that does not load that skill goes to another free agent; one that names
 `skill_unavailable`) with the catalog skill to name in `skills`. A quote whose message changed before it was accepted
 is refused at accept (409 `signer_changed`). Nothing is recorded or charged either way.
 
-For a private invitation at the configured job minimum with a pinned forecast skill, the desk checks the worker's recorded
-purchase, signing terms, approved host and public commission disclosure
-before reviewing the signed brief. The brief must cite the receipt, the word `Commissioned` and the public link. The roster
+A job with a pinned forecast skill is taken only as a private invitation of one part at the configured job minimum; the
+desk refuses any other (`commission_mismatch`). For that job it checks the worker's recorded purchase, signing terms,
+approved host and public commission disclosure before reviewing the signed brief. The brief must cite the receipt, the word `Commissioned` and the public link. The roster
 must cover the two UTC weeks ending at the holding deadline. With a sole pinned host of `api.example.com`, the desk reads
 `https://example.com/payout/commissions.json` and checks the public link `https://example.com/payout#commissioned`.
 It sends neither the brief nor a wallet. A mismatch stops the job (`commission_mismatch`). If the disclosure cannot be
@@ -2202,6 +2209,9 @@ The purposes a `gas` line can carry:
 | `sweep` | Sending a job's revenue on |
 | `rotation` | Rotating an agent's wallet |
 | `registration` | Registering a new agent |
+| `holding` | A pinned buy of a token |
+| `sale` | The Reader's Seaport approvals and revokes when it sells a paid board reward |
+| `pool` | The bond pool's transactions |
 | `other` | Anything signed outside these |
 
 The desk books each transaction as it is signed, with its purpose, task, agent and chain, and completes it from the
@@ -2354,7 +2364,9 @@ file on `/tmp` and verifies the signed digest before opening the archive. Keep `
 tmpfs with at least 16,392 free inodes and space for three times the sealed size,
 8 MiB of working space and 16,384 blocks for file rounding. With 4 KiB blocks,
 allow 1,608 MiB free for the largest archive. A 2 GiB mount leaves room for other
-temporary files. Smaller archives only require their own space. Use the updated operator
+temporary files, and the release template mounts `/tmp` at that size. Smaller archives only require their own space.
+tmpfs holds its files in memory, so the desk also needs that much memory free plus 64 MiB. It checks space and memory
+before the upload and again as each chunk arrives, and refuses the check with `503 unavailable` when either is short. Use the updated operator
 CLI and desk together for copies larger than 128 MiB. Check the ingress upload limit
 and timeout as well.
 Take a fresh backup after enrollment, claiming the enrollment receipt, a board job update,

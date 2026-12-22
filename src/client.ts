@@ -17,7 +17,7 @@ import type { AcceptedView, Advice, bundleQuoteSchema, bundleViewSchema, Capacit
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
-import { engagementTypedData, readRegistry, type EngagementMessage } from "./registry.ts";
+import { engagementTypedData, identityAbi, readRegistry, type EngagementMessage } from "./registry.ts";
 import { seatTerms } from "./team.ts";
 import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
@@ -270,12 +270,12 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions" | "parts">> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions" | "parts" | "review">> & { notice?: string | null }) => {
   // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
   // delivered job with a notice has settled and waits on a payback, which the notice describes.
-  const ending = endingLine(task);
+  const ending = endingLine(task, task.review);
   if (ending && !(task.state === "delivered" && task.notice)) return ending;
   if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment. The agent starts next.";
@@ -460,6 +460,17 @@ export function createClient(options: ClientOptions = {}) {
       const wallet = (record.identity as { wallet?: string } | undefined)?.wallet;
       if (record.agentId !== second.agentId || !wallet || wallet.toLowerCase() !== second.wallet.toLowerCase()) {
         throw new CheckFailed("agent", "The specialist wallet does not match the agent's public record. Nothing was signed.");
+      }
+      // Both workers are paid straight from the till, so each wallet has to be the one the identity registry names.
+      const wallets = await (async () => {
+        const identity = await readRegistry(chain(), f.registry).identity();
+        return Promise.all([view.terms.agentId, second.agentId].map((id) =>
+          chain().readContract({ address: identity, abi: identityAbi, functionName: "getAgentWallet", args: [BigInt(id)] })));
+      })().catch(() => {
+        throw new CheckFailed("agent", "The identity registry could not be read to check the lead's and the specialist's wallets. Nothing was signed. Try again.");
+      });
+      if (!isAddressEqual(wallets[0]!, view.terms.agentWallet as Address) || !isAddressEqual(wallets[1]!, second.wallet as Address)) {
+        throw new CheckFailed("agent", "The lead's or the specialist's wallet is not the one the identity registry names for that agent. Nothing was signed.");
       }
     }
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };

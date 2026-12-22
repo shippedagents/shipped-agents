@@ -18,8 +18,8 @@ const run = () => ({ product: "run", client: buyer.address, docsUrl: "https://do
 
 const BOOM = "00000000-0000-4000-8000-00000000b00b";
 
-function setup() {
-  const desk = fakeDesk();
+function setup(env: Record<string, string> = {}) {
+  const desk = fakeDesk({ env });
   const remote = remoteHiring("https://desk.test", desk.fetch);
   const hiring: Omit<Hiring, "quote"> = {
     ...remote,
@@ -91,6 +91,19 @@ test("a signed acceptance continues the job: the task waits for funding and carr
   const stranger = await send("SendMessage", [{ data: { signature: await privateKeyToAccount(generatePrivateKey()).signMessage({ message: "no" }) } }], { taskId: started.id });
   assert.equal(stranger.result.task.status.state, "TASK_STATE_INPUT_REQUIRED");
   assert.match(stranger.result.task.status.message.parts[0].text, /not the client's/);
+});
+
+test("a job with no bond says the agent takes it once the payment lands, at signing and while it waits for funding", async () => {
+  for (const [env, bond] of [[{ SA_WORKER_BOND_BPS: "0" }, /The agent takes the job once your payment lands; it posts no bond\./], [{}, /The agent posts its bond once your payment lands\./]] as const) {
+    const { send } = setup(env);
+    const started = (await send("SendMessage", [{ data: job() }])).result.task;
+    assert.match(started.status.message.parts[0].text, bond);
+    const quote = started.artifacts[0].parts[0].data;
+    const { result } = await send("SendMessage", [{ data: { signature: await sign(quote) } }], { taskId: started.id });
+    assert.match(result.task.status.message.parts[0].text, /Job 77 is open/);
+    assert.match(result.task.status.message.parts[0].text, bond);
+    if (env.SA_WORKER_BOND_BPS) assert.doesNotMatch(JSON.stringify([started.status, result.task.status]), /posts its bond/);
+  }
 });
 
 test("a run is paid through the task: the requirement comes back as an artifact, the payment in a data part (A2A 0.3)", async () => {

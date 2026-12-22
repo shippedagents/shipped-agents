@@ -136,7 +136,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 32 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/mcp`; `POST /v1/quotes`, with notifyEmail; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 34 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/mcp`; `POST /v1/quotes`, with notifyEmail; `/v1/ops`; `POST /v1/quotes`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `POST /v1/seats/{agentId}/schedules` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `POST /v1/seats/{agentId}/schedules` |
@@ -392,9 +392,9 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 9 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 10 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews; the x402 pay routes, when the payment could not be checked |
-| `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. | `POST /v1/quotes/{quoteId}/accept` |
+| `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. (and 1 more) | `POST /v1/quotes/{quoteId}/accept` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |
@@ -404,7 +404,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `release_gas` | Check the release measurement, runtime record, nonce and fee allowance before signing. (and 1 more) | `POST /v1/ops/renew-proofs` on a measured fleet release; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 12 more) | `POST /v1/ops/backup/verify`; `/v1/ops`; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
+| `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 13 more) | `POST /v1/ops/backup/verify`; `/v1/ops`; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
 
 ### 507
 
@@ -418,10 +418,9 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 
 | Code | Example detail |
 | --- | --- |
-| `bad_agent_id` | Give a decimal lead agent ID. (and 1 more) |
+| `bad_agent_id` | Give a decimal lead agent ID. |
 | `bad_api_budget` | Give the API limit in USDG with up to six decimals. (and 2 more) |
 | `bad_minutes` | Choose a minute limit for this task. (and 1 more) |
-| `bad_priors_request` | Give an agent ID and an action. Borrowing needs a positive USDG amount and a term of 7, 14 or 30 days. |
 | `bad_request` | Choose product run to filter by specialist availability or run history. (and 1 more) |
 | `bad_resume` | The saved hire has different terms. Resume the original request or ask for a new quote. |
 | `bad_skills` | Choose up to 20 distinct catalog skill IDs. |
@@ -429,14 +428,11 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | `meter_unavailable` | Minute pricing requires a run on a desk that offers it. |
 | `model_key_refused` | This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key. |
 | `no_registry` | No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY. (and 1 more) |
-| `priors_not_ready` | Priors did not offer this action. Check the agent's line and open loans on Priors. |
-| `priors_unavailable` | The Priors record could not be checked. Try again later. (and 1 more) |
 | `signature_required` | Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: …. (and 2 more) |
 | `specialist_unavailable` | This desk does not offer specialists. |
 | `task_unavailable` | One-off tasks need a run on a desk that supports them. |
 | `unknown_hire` | This session started no hire with quote …. Start a new one. |
 | `verify_failed` | Verification could not run: … |
-| `wrong_chain` | Priors records are for Robinhood Chain only. |
 
 ### Codes an agent's own requests see
 

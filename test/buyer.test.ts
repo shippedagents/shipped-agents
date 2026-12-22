@@ -14,6 +14,8 @@ import { stockTokens } from "../src/board/stock-chain.ts";
 import { withBoardLock } from "../src/board/worker.ts";
 
 const digest = (s: string) => keccak256(stringToBytes(s));
+/** The order book, as SA_OTC_URL names it inside SA_PINNED: the one the reward sale's seller posts to. */
+const BOOK = "https://otc.example.test/otc/v0/wants";
 const seller = "0x0000000000000000000000000000000000000081";
 const want = { action: "want", seller, maxUSDG: "0.270000", gasWei: "30000000000000" } as const;
 type Terms = Omit<typeof want, "gasWei"> & { gasWei: string };
@@ -46,7 +48,8 @@ function fixture(t: TestContext) {
   const agent = { id: BigInt(reader.agentId), row: { kind: "pool", status: "idle" }, account: { address: reader.wallet } };
   const ctx = {
     config: { env: { SA_REPORT_BOARD: JSON.stringify(fleet) }, chainId: CHAIN_ID, operators: [reader.poster],
-      paused: true, dev: false, prices: { jobMax: 500000000n }, workerBondBps: 0, bondDay: null, bondCap: null, caps: [], blocked: [], blockedWallets: flags.blocked },
+      paused: true, dev: false, prices: { jobMax: 500000000n }, workerBondBps: 0, bondDay: null, bondCap: null, caps: [], blocked: [], blockedWallets: flags.blocked,
+      otcUrl: BOOK as string | null },
     enclave: { mode: "tdx", composeHash: digest("release"), sealer: { seal: (v: Buffer) => v, open: (v: Uint8Array) => Buffer.from(v) } },
     store: { db, tx: (work: () => unknown) => work(), tasks: { forAgent: () => flags.busy ? [{ state: "paid", job_id: 1, outcome: null }] : [] } },
     pool: { get: () => agent, ready: () => flags.ready, expiredForCleanup: () => flags.expired, rotating: () => flags.rotating },
@@ -73,6 +76,8 @@ function fixture(t: TestContext) {
   const posts: BuyerWant[] = [];
   const writes: string[] = [];
   const reports: Hash[] = [];
+  /** The order book each read or post of the wire went to, by step. */
+  const books: string[] = [];
   const choice = { orderHash, priceMicro: price, expiry: clock + 1600, counter: 1n, data: "0x87201b41" as const };
   function start() {
     return openBuyer(ctx, chains, {
@@ -91,17 +96,20 @@ function fixture(t: TestContext) {
       exposure: async tx => ({ block: 91n, value: {
         nonce: at.nonce, allowance: at.allowance, result: !tx ? null : flags.reverted === tx.action ? "reverted" as const : "success" as const,
       } }),
-      listed: async state => posts.some(p => p.wantId === state.wantId),
-      publish: async state => {
+      listed: async (state, _, __, book) => (books.push(`listed ${book}`), posts.some(p => p.wantId === state.wantId)),
+      publish: async (state, _, __, book) => {
+        books.push(`publish ${book}`);
         posts.push(state);
         if (flags.lostPost) throw new Error(state.secret);
       },
-      offer: async (state, who) => {
+      offer: async (state, who, _, __, book) => {
+        books.push(`offer ${book}`);
         assert.deepEqual(state, posts.at(-1));
         assert.equal(who, seller);
         return choice;
       },
-      report: async (id, hash) => {
+      report: async (id, hash, _, book) => {
+        books.push(`report ${book}`);
         assert.equal(id, posts.at(-1)?.wantId);
         reports.push(hash);
         if (flags.lostReport) throw new Error("Missing gateway acknowledgement.");
@@ -160,7 +168,7 @@ function fixture(t: TestContext) {
     const { wantId } = await run({ ...terms, send: true }) as { wantId: Hash };
     return { action: "fill", wantId, orderHash, send: true } as const;
   }
-  return { ctx, start, run, confirm, open, activate, posts, reports, writes, flags, at, choice };
+  return { ctx, start, run, confirm, open, activate, posts, reports, books, writes, flags, at, choice };
 }
 
 test("the manual buyer accepts only an exact fixed lot, bounded decimal total and bounded aggregate gas", () => {
@@ -263,6 +271,32 @@ test("one reviewed seller order, exact approval, full execution, two-reader sett
   await run({ ...report, send: true });
   await assert.rejects(run({ ...report, send: true }), /prior/);
   assert.deepEqual(reports, [result.hash]);
+});
+
+test("the buyer reads and posts to the order book in SA_OTC_URL, the seller's own", async t => {
+  const { ctx, open, run, books } = fixture(t);
+  const elsewhere = "https://book.example.test/otc/v1/wants";
+  (ctx.config as { otcUrl: string | null }).otcUrl = elsewhere;
+  const fill = await open();
+  await run({ action: "plan", wantId: fill.wantId });
+  const { hash } = await run(fill) as { hash: Hash };
+  await run({ action: "report", hash, wantId: fill.wantId, send: true });
+  assert.deepEqual(books, ["listed", "publish", "offer", "offer", "report"].map((step) => `${step} ${elsewhere}`));
+});
+
+test("without SA_OTC_URL the buyer starts no request and reports nothing, and still reads its record and clears an allowance", async t => {
+  const { ctx, confirm, run, activate, books, writes, posts } = fixture(t);
+  confirm();
+  (ctx.config as { otcUrl: string | null }).otcUrl = null;
+  const refused = /Set SA_OTC_URL, sealed in SA_PINNED/;
+  await assert.rejects(activate(), refused);
+  for (const req of [{ ...want, send: true }, { action: "plan", wantId: digest("want") }, { action: "fill", wantId: digest("want"), orderHash, send: true },
+    { action: "report", wantId: digest("want"), hash: digest("fill"), send: true }] as const) {
+    await assert.rejects(run(req), refused, req.action);
+  }
+  assert.equal((await run({ action: "status" }) as { wantId: null }).wantId, null);
+  await assert.rejects(run({ action: "revoke", send: true }), /No AMZN request/);
+  assert.deepEqual([books, writes, posts], [[], [], []]);
 });
 
 test("do not approve an expired, unavailable, repriced or substituted order or a changed eligibility statement", async t => {

@@ -119,6 +119,13 @@ export function openBuyer(ctx: Context, chains: Chains, {
     requireBoard(fleet && fleet.origin === reader.origin && fleet.site === "tokyofuturo.xyz" && fleet.title === "Tokyo Futuro"
       && config.operators.length === 1 && config.paused && !config.dev && !pool.dedicated && config.chainId === CHAIN_ID
       && chains.chain.id === CHAIN_ID && enclave.mode === "tdx" && enclave.composeHash !== zeroHash, "AMZN requires the measured Tokyo pool desk.");
+    // The order book is the one the reward sale's seller posts to. Reading the record and clearing an allowance need none;
+    // every other step is refused before it starts without it.
+    const book = () => {
+      requireBoard(config.otcUrl, "Set SA_OTC_URL, sealed in SA_PINNED, to the buyer's order book.");
+      return config.otcUrl;
+    };
+    if (req.action !== "status" && req.action !== "revoke" && req.action !== "reconcile") book();
     const known = fleet.signedIn.find(a => a.agentId === reader.agentId);
     requireBoard(known && known.name === reader.name && isAddressEqual(known.wallet, wallet) && known.enrolled <= now(),
       "Check the Reader's existing Tokyo enrollment.");
@@ -221,14 +228,14 @@ export function openBuyer(ctx: Context, chains: Chains, {
         && BigInt(state.want.maxPayPerWholeWei) === max * 1000n && activation.nonce === at.nonce
         && activation.usdg === String(at.usdg) && activation.amzn === String(at.amzn),
         "The Reader has changed since activation. Check for an earlier purchase.");
-      const posted = await listed(state, start, request);
+      const posted = await listed(state, start, request, book());
       requireBoard(posted || publishable === state.wantId, "Only the original activation session may publish an unlisted request.");
       requireBoard(posted || now() <= Number(state.want.nonce) + 60, "The activation posting window has closed.");
       ready();
       publishable = undefined;
       delete previous.prepared;
       save(previous);
-      if (!posted) await publish(state, account, request);
+      if (!posted) await publish(state, account, request, book());
       previous.posted = true;
       save(previous);
       return { ...terms, wantId: state.wantId, expiry: state.want.expiry, seconds: state.want.expiry - now(), posted: true, recovered: posted };
@@ -289,7 +296,7 @@ export function openBuyer(ctx: Context, chains: Chains, {
       ready();
       journal.report = "pending";
       save(journal);
-      await report(wantId, tx.hash, request);
+      await report(wantId, tx.hash, request, book());
       journal.report = "sent";
       save(journal);
       return { ...receipt, reported: true };
@@ -376,7 +383,7 @@ export function openBuyer(ctx: Context, chains: Chains, {
     authorized(BigInt(want.maxPayPerWholeWei) / 1000n, journal.gasWei, want.expiry);
     requireBoard(activation && !tx && !journal.verified && confirmation === journal.confirmation && time + 60 <= want.expiry,
       "Check for an existing purchase, expired request or changed eligibility.");
-    const choice = await offer(journal.state, seller, time, request);
+    const choice = await offer(journal.state, seller, time, request, book());
     const { orderHash, priceMicro, expiry, data, counter } = choice;
     requireBoard((req.action === "plan" || orderHash === req.orderHash) && (!order || order.hash === orderHash)
       && priceMicro > 0n && priceMicro * 1000n <= BigInt(want.maxPayPerWholeWei) && expiry <= want.expiry,

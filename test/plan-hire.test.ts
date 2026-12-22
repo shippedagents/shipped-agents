@@ -7,7 +7,7 @@ import { fakeDesk } from "./fake-desk.ts";
 const task = { product: "run", mode: "task", minutes: 10 } as const;
 
 function setup() {
-  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent" } });
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" } });
   desk.tamper.config = config => ({ ...config, takesWork: true });
   desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents"
     ? Response.json({ agents: [{ agentId: "1", free: true, takes: ["run"] }] }) : undefined;

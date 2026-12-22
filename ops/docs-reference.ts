@@ -158,7 +158,8 @@ const MONEY: Record<string, [string, string | null]> = {
   SA_RUN_LIMIT: ["Maximum metered admissions across restarts. A refund does not restore a slot. Incompatible with SA_RUN_PILOT.", "`runMeter.remaining`"],
   SA_RUN_MODEL_CAP: ["Optional dollar limit on model use per metered run, shared by both agents. Requires a minute rate and cannot exceed SA_TASK_MODEL_CAP.", null],
   SA_RUN_PILOT: ["Optional public pilot wallet. Limits metered quotes and payment to that client and payer for one attempt. Fixed-price work is unaffected.", "`runMeter.pilot`"],
-  SA_RUN_PAYOUT: ["Use desk by default or set agent to pay the signed worker wallets directly and enable a specialist on one-off tasks.", "`runMeter.payout`"],
+  SA_RUN_PAYOUT: ["Use desk by default or set agent to pay the signed worker wallets directly.", "`runMeter.payout`"],
+  SA_SPECIALIST_FEE_MAX: ["The most a specialist's fee may be, in USDG, published as `runMeter.specialistFeeMax`. Setting it lets a one-off task authorize one specialist; unset, the desk takes no specialist hire. Needs SA_RUN_PAYOUT=agent.", "`runMeter.specialistFeeMax`"],
   SA_PRICE_SEAT: ["The price of a month of a seat, in USDG. Required outside development mode.", "`prices.seat`"],
   SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and while `SA_BOND_DAY` is unset USDG's `perDay` also bounds the bonds an agent locks in a day.", "`caps`"],
   SA_CAPS_TOTAL: ["Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
@@ -262,6 +263,7 @@ const ROUTES: Record<string, string> = {
   "src/modelkeys.ts": "`POST /v1/quotes`, `POST /v1/bundles`, `POST /v1/quotes/{quoteId}/pay` and the model-key routes, on a client's own model key",
   "src/operator.ts": "`/v1/ops`",
   "src/pinned/commission.ts": "`POST /v1/quotes/{quoteId}/accept`",
+  "src/screen.ts": "`POST /v1/quotes/{quoteId}/accept`",
   "src/pinned/holdings.ts": "`/v1/ops/holdings`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
@@ -342,7 +344,7 @@ const SPANS: { file: string; from: string; to: string; reach: Failure["reach"] }
 ];
 
 function reachOf(file: string, text: string, index: number): Failure["reach"] {
-  if (file === "src/plan-hire.ts" || file === "src/priors.ts") return "mcp";
+  if (file === "src/plan-hire.ts") return "mcp";
   for (const span of SPANS.filter((s) => s.file === file)) {
     const from = text.indexOf(span.from);
     if (from < 0) throw new Error(`ops/docs-reference.ts: ${JSON.stringify(span.from)} is no longer in ${file}. Update SPANS.`);

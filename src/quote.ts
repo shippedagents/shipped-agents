@@ -351,8 +351,11 @@ type Run = Extract<QuoteRequest, { product: "run" }>;
 export function taskPrice(request: Pick<Run, "minutes" | "specialist" | "apiBudget">, config: Pick<Config, "prices" | "runMeter">) {
   const time = runPrice(request.minutes, config);
   if (!request.specialist) return time;
-  if (!config.runMeter?.specialists || config.runMeter.payout !== "agent") throw new QuoteError("agent_unavailable", "This desk does not offer specialist hires.");
-  return time + usdgToUnits(request.specialist.fee, "specialist.fee") + usdgToUnits(request.apiBudget ?? "0", "apiBudget");
+  if (!config.runMeter?.specialists || config.runMeter.payout !== "agent" || !config.runMeter.specialistFeeMax) throw new QuoteError("agent_unavailable", "This desk does not offer specialist hires.");
+  const fee = usdgToUnits(request.specialist.fee, "specialist.fee");
+  const most = BigInt(config.runMeter.specialistFeeMax);
+  if (fee > most) throw new QuoteError("bad_request", `A specialist's fee is at most ${Number(most) / 1e6} USDG on this desk.`);
+  return time + fee + usdgToUnits(request.apiBudget ?? "0", "apiBudget");
 }
 
 export function runMeterFor(request: Pick<Run, "mode" | "minutes" | "apiBudget" | "skills">, rate: Config["runMeter"]): Terms["meter"] {

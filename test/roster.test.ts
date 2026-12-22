@@ -120,7 +120,7 @@ test("a failed runtime refresh withdraws the seat and any unspent quote until it
 });
 
 test("the roster and quotes allow a busy agent to lead but require an idle specialist", async (t) => {
-  const desk = await deskWorld({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_WORKER_BOND_BPS: "0" } });
+  const desk = await deskWorld({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5", SA_WORKER_BOND_BPS: "0" } });
   t.after(() => desk.stop());
   const busy = await desk.addAgent("pool");
   const idle = await desk.addAgent("pool");

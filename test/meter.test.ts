@@ -149,7 +149,7 @@ test("drafts and signed reviews keep the minute limit even when two prices are i
   t.after(() => db.close());
   const prompts: string[] = [];
   const screen = createScreen({
-    db, policy: { rules: [], blocked: [] },
+    db, policy: { rules: [], blocked: [] }, verifyForecast: null,
     api: {
       async create(params) {
         prompts.push(String(params.messages[0]!.content));
@@ -193,6 +193,7 @@ async function paidRuns(t: TestContext, now = () => Math.floor(Date.now() / 1000
   const agent = { id: BigInt(id), row: d.store.agents.get(id)!, account, shipped: { jobs: {} } } as unknown as Agent;
   const client = await d.client(5_000_000n);
   const work = (run: Driver["run"], clock = now) => createWorker({
+    pause: null,
     config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
     pool: { get: () => agent, all: () => [agent] }, driver: { run }, hooks: d.desk.hooks, clock,
     skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),

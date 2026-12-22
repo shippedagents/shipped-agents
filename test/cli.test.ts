@@ -16,7 +16,7 @@ import type { Io } from "../src/client/terminal.ts";
 import { catalogMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
-import { fakeDesk } from "./fake-desk.ts";
+import { fakeDesk, registryNode } from "./fake-desk.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 import { checkedPart, MARKUP, record } from "./runreport.fixture.ts";
 
@@ -198,9 +198,11 @@ test("hire run --mode task sends the same skill and API cap for review and quote
   assert.equal(desk.requests.length, before);
 });
 
-test("a task can preapprove one specialist with a fixed fee and a separate brief", async () => {
-  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" } });
-  const env = { SHIPPED_AGENTS_HOME: join(home, "specialist"), SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663" };
+test("a task can preapprove one specialist with a fixed fee and a separate brief", async (c) => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" } });
+  const node = await registryNode();
+  c.after(() => node.close());
+  const env = { SHIPPED_AGENTS_HOME: join(home, "specialist"), SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_CHAIN_ID: "4663", SHIPPED_AGENTS_RPC: node.url };
   const key = generatePrivateKey();
   const brief = "Compare the closing prices for the last two Fridays.";
   const specialist = ["--specialist", "13", "--specialist-fee", "0.2", "--specialist-brief", brief];

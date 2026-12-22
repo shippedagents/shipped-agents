@@ -7,9 +7,12 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { alreadyListed, createWant, fillAbi, publishWant, readOffer, reportFill, verifySimulation, type BuyerWant } from "../src/board/buyer-wire.ts";
 import { zeniJob as reader } from "../src/board/contract.ts";
-import { domain, envelopes, orders, seaportDomain, service, wants, wantSchema } from "../src/board/otc-wire.ts";
+import { domain, envelopes, orders, seaportDomain, wants, wantSchema } from "../src/board/otc-wire.ts";
 import { stockTokens } from "../src/board/stock-chain.ts";
 
+/** The order book, as SA_OTC_URL names it inside SA_PINNED, and the settlement record beside it. */
+const BOOK = "https://otc.example.test/otc/v0/wants";
+const SETTLED = "https://otc.example.test/otc/v0/settled";
 const seller = privateKeyToAccount(generatePrivateKey());
 const other = privateKeyToAccount(generatePrivateKey());
 const now = 1_800_000_000;
@@ -82,13 +85,13 @@ test("restoring a buyer request requires one matching, active and authenticated 
   const unrelated = await listing({ ...expected.want, token: reader.token });
   const foreign = await listing({ ...expected.want, maker: other.address }, other);
   const check = (rows: unknown[]) => alreadyListed(expected, now, async (url, init) => {
-    assert.equal(url, service);
+    assert.equal(url, BOOK);
     assert.equal(init?.method, "GET");
     assert.equal(init.body, undefined);
     assert.equal(init.credentials, "omit");
     assert.equal(init.redirect, "error");
     return Response.json(rows);
-  });
+  }, BOOK);
   assert.equal(await check([]), false);
   assert.equal(await check([stale, unrelated, foreign]), false);
   assert.equal(await check([stale, exact, unrelated, foreign]), true);
@@ -104,13 +107,13 @@ test("restoring a buyer request requires one matching, active and authenticated 
 test("invalid recovery state and malformed book responses never count as absence", async () => {
   let queried = false;
   const empty = async () => { queried = true; return Response.json([]); };
-  await assert.rejects(alreadyListed({ ...state, wantId: zeroHash }, now, empty));
-  await assert.rejects(alreadyListed({ ...state, secret: generatePrivateKey() }, now, empty));
-  await assert.rejects(alreadyListed(state, now - 1, empty));
-  await assert.rejects(alreadyListed(state, state.want.expiry, empty));
+  await assert.rejects(alreadyListed({ ...state, wantId: zeroHash }, now, empty, BOOK));
+  await assert.rejects(alreadyListed({ ...state, secret: generatePrivateKey() }, now, empty, BOOK));
+  await assert.rejects(alreadyListed(state, now - 1, empty, BOOK));
+  await assert.rejects(alreadyListed(state, state.want.expiry, empty, BOOK));
   assert.equal(queried, false);
-  await assert.rejects(alreadyListed(state, now, async () => Response.json({})));
-  await assert.rejects(alreadyListed(state, now, async () => Response.json([], { status: 500 })));
+  await assert.rejects(alreadyListed(state, now, async () => Response.json({}), BOOK));
+  await assert.rejects(alreadyListed(state, now, async () => Response.json([], { status: 500 }), BOOK));
 });
 
 test("publish and settlement requests include no decryption secret or remote instructions", async () => {
@@ -129,54 +132,54 @@ test("publish and settlement requests include no decryption secret or remote ins
     assert.deepEqual(args, { domain, types: wants, primaryType: "Want", message: wantSchema.parse(state.want) });
     return signature;
   } } as PrivateKeyAccount;
-  await assert.rejects(publishWant(state, seller, stub));
-  await assert.rejects(publishWant({ ...state, wantId: zeroHash }, account, stub));
-  await assert.rejects(reportFill(state.wantId, zeroHash, stub));
+  await assert.rejects(publishWant(state, seller, stub, BOOK));
+  await assert.rejects(publishWant({ ...state, wantId: zeroHash }, account, stub, BOOK));
+  await assert.rejects(reportFill(state.wantId, zeroHash, stub, BOOK));
   assert.equal(posts.length, 0);
-  await publishWant(state, account, stub);
-  await reportFill(state.wantId, orderHash, stub);
+  await publishWant(state, account, stub, BOOK);
+  await reportFill(state.wantId, orderHash, stub, BOOK);
   assert.deepEqual(posts, [
-    { url: service, body: { want: state.want, signature } },
-    { url: "https://206-189-237-229.sslip.io/otc/v0/settled", body: { wantId: state.wantId, txHash: orderHash } },
+    { url: BOOK, body: { want: state.want, signature } },
+    { url: SETTLED, body: { wantId: state.wantId, txHash: orderHash } },
   ]);
   const listed = { id: state.wantId, want: state.want, signature };
   const lookup = (rows: unknown[]) => publishWant(state, account, async (url, init) => {
-    assert.equal(url, service);
+    assert.equal(url, BOOK);
     return Response.json(init?.method === "POST" ? { ok: true } : rows);
-  });
+  }, BOOK);
   await lookup([listed]);
   for (const rows of [[], [listed, listed], [{ ...listed, signature: zeroHash }],
     [{ ...listed, want: { ...state.want, qtyWei: "1" } }]]) await assert.rejects(lookup(rows), /listing/);
-  await assert.rejects(publishWant(state, account, async () => Response.json({ ok: true, id: zeroHash })));
-  await assert.rejects(reportFill(state.wantId, orderHash, async () => Response.json({ ok: true, txHash: zeroHash })));
+  await assert.rejects(publishWant(state, account, async () => Response.json({ ok: true, id: zeroHash }), BOOK));
+  await assert.rejects(reportFill(state.wantId, orderHash, async () => Response.json({ ok: true, txHash: zeroHash }), BOOK));
 });
 
 test("only sealed local state selects the seller, token, ceiling and offer URL", async () => {
   let calls = 0;
   const request = async () => { calls++; return Response.json([]); };
   for (const change of [{ wantId: zeroHash }, { secret: zeroHash }, { secret: generatePrivateKey() }]) {
-    await assert.rejects(readOffer({ ...state, ...change }, seller.address, now, request));
+    await assert.rejects(readOffer({ ...state, ...change }, seller.address, now, request, BOOK));
   }
   for (const override of [{ qtyWei: "1" }, { token: reader.token }, { payToken: stockTokens.AMZN }, { maker: other.address },
     { nonce: String(now - 1) }, { expiry: now + 1900 }, { maxPayPerWholeWei: "1000000001" }, { maxPayPerWholeWei: "0" }, { maxPayPerWholeWei: "248001" }]) {
     const want = { ...state.want, ...override };
     const wantId = hashStruct({ types: wants, primaryType: "Want", data: wantSchema.parse(want) });
-    await assert.rejects(readOffer({ ...state, wantId, want } as BuyerWant, seller.address, now, request));
+    await assert.rejects(readOffer({ ...state, wantId, want } as BuyerWant, seller.address, now, request, BOOK));
   }
-  await assert.rejects(readOffer(state, seller.address, now + 1741, request));
-  await assert.rejects(readOffer(state, reader.wallet, now, request));
-  await assert.rejects(readOffer(state, zeroAddress, now, request));
+  await assert.rejects(readOffer(state, seller.address, now + 1741, request, BOOK));
+  await assert.rejects(readOffer(state, reader.wallet, now, request, BOOK));
+  await assert.rejects(readOffer(state, zeroAddress, now, request, BOOK));
   assert.equal(calls, 0);
 });
 
 test("the verified single fill binds the seller, full quantity, counter and Reader recipient", async () => {
   const box = await seal(state);
   const plan = await readOffer(state, seller.address, now, async (url, init) => {
-    assert.equal(url, service + "/" + state.wantId + "/offers");
+    assert.equal(url, BOOK + "/" + state.wantId + "/offers");
     assert.equal(init?.method, "GET");
     assert.equal(init?.body, undefined);
     return Response.json([{ ...box, seller: other.address }, box]);
-  });
+  }, BOOK);
   assert.equal(plan.priceMicro, max);
   assert.equal(plan.counter, 7n);
   assert.equal(plan.expiry, now + 1750);
@@ -197,7 +200,7 @@ test("the verified single fill binds the seller, full quantity, counter and Read
   assert.equal(conduit, zeroHash);
   assert.equal(recipient, reader.wallet);
   const short = await seal(state, { expiry: now + 60 });
-  assert.equal((await readOffer(state, seller.address, now, async () => Response.json([short]))).expiry, now + 60);
+  assert.equal((await readOffer(state, seller.address, now, async () => Response.json([short]), BOOK)).expiry, now + 60);
 });
 
 test("a simulation must fill exactly the selected order with just the two agreed transfers", () => {
@@ -229,7 +232,7 @@ test("damaged, ambiguous, stale or cross-request envelopes never produce fill da
   for (const rows of [[], [box, box], [foreignKey], [altered], [{ ...box, wantId: zeroHash }], [{ ...box, signature: zeroHash }], [await seal(createWant(max, now))],
     ...await Promise.all([{ author: other }, { signer: other }, { expiry: now + 59 }, { expiry: now + 1801 },
       { counter: 8n }, { count: 2n }].map(async change => [await seal(state, change)]))]) {
-    await assert.rejects(readOffer(state, seller.address, now, async () => Response.json(rows)));
+    await assert.rejects(readOffer(state, seller.address, now, async () => Response.json(rows), BOOK));
   }
 });
 
@@ -246,6 +249,6 @@ test("validly signed orders cannot redirect funds, charge above the cap or alter
       { startAmount: 0n, endAmount: 0n }, { startAmount: max + 1n, endAmount: max + 1n }, { identifierOrCriteria: 1n }]
       .map(v => ({ consideration: [{ ...pay, ...v }] }))]) {
     const box = await seal(state, { terms: { ...params, ...change } });
-    await assert.rejects(readOffer(state, seller.address, now, async () => Response.json([box])));
+    await assert.rejects(readOffer(state, seller.address, now, async () => Response.json([box]), BOOK));
   }
 });

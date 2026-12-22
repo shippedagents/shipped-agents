@@ -220,7 +220,12 @@ export function zeniReader(s: BoardSettings) {
     && s.poster === zeniJob.poster && s.board === board && s.origin === zeniJob.origin && s.site === "tokyofuturo.xyz" && s.title === "Tokyo Futuro";
 }
 
-export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: BoardFloor) {
+/**
+ * The board as one worker sees it. `agreed` reads a job on two hosts and `tokenCode` is the ZENI token's code hash; both
+ * have their measured defaults, and tests stand in their own.
+ */
+export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: BoardFloor,
+  { agreed: read, tokenCode = zeniJob.tokenCode as Hash }: { agreed?: Witness["job"]; tokenCode?: Hash } = {}) {
   const { reads } = chains;
   const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
   const bond = BigInt(s.rewardMicro / 20);
@@ -232,14 +237,14 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
     return { wallet: zeni, bond: zeniJob.bond };
   }
   let readers: Witness | undefined;
-  const agreed = (jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId);
+  const agreed = read ?? ((jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId));
 
   async function job(jobId: number) {
     if (jobId === zeniJob.id) {
       account(jobId);
       const at = await agreed(jobId);
       const code = await reads.getCode({ address: zeniJob.token, blockNumber: at.block });
-      requireBoard(code && keccak256(code) === zeniJob.tokenCode, "Unrecognized ZENI code.");
+      requireBoard(code && keccak256(code) === tokenCode, "Unrecognized ZENI code.");
       requireBoard(at.code && at.kind === 255 && isAddressEqual(at.poster, zeniJob.poster) && isAddressEqual(at.token, zeniJob.token)
         && at.paramsHash === zeniJob.paramsHash && at.created === zeniJob.created && at.deadline === zeniJob.deadline
         && at.reward === zeniJob.reward, "Job terms differ from the approved ZENI report.");
