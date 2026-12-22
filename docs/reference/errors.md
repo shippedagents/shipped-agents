@@ -313,8 +313,8 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `pilot_used` | The desk has already accepted its pilot run. Fixed-price runs are still available. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
 | `quote_paid` | This quote is paid, so nothing more is staged for it. Upload the folder from the seat console's Skills tab once the seat is recorded. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `quote_used` | That quote has already been used. Ask for a new one. (and 5 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/quotes/{quoteId}/secrets`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
-| `readers_disagree` | The chain readers do not agree at block …. Nothing was sent. Try again shortly. | `/v1/ops/holdings` |
-| `release_gas` | Pause the desk before renewing proofs. (and 3 more) | `/v1/ops`; `POST /v1/ops/renew-proofs` on a measured fleet release |
+| `readers_disagree` | The chain readers do not agree at block …. Nothing was sent. Try again shortly. (and 1 more) | `/v1/ops/holdings`; `POST /v1/ops/renewal/reconcile` and the renewal's proofs on a measured fleet release |
+| `release_gas` | Pause the desk before renewing proofs. (and 3 more) | `/v1/ops`; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
 | `releasing` | This seat is already being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `renewal_not_open` | This seat runs until …. Renewal opens … days before that. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -337,7 +337,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `too_many_schedules` | A seat keeps at most … schedules. Delete one first. | `POST /v1/seats/{agentId}/schedules` |
 | `too_often` | A seat runs at most … scheduled instructions a day, and this would make … on …. | `POST /v1/seats/{agentId}/schedules` |
 | `topup_used` | Varies. | `/v1/seats/{agentId}/topups` |
-| `two_readers` | A pinned buy reads the pool on chain readers on two hosts. Give the desk a second RPC host for the chain. (and 1 more) | `/v1/ops/holdings` |
+| `two_readers` | A pinned buy reads the pool on chain readers on two hosts. Give the desk a second RPC host for the chain. (and 2 more) | `/v1/ops/holdings`; `POST /v1/ops/renewal/reconcile` and the renewal's proofs on a measured fleet release |
 | `uploading` | … is being uploaded already. Wait for that upload to end, then try again if it failed. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `usage_cap` | … Top up with POST …/v1/seats/…/topups. | `/v1/seats` |
 | `wrong_chain` | The holding is pinned to chain …, and the desk runs on …. (and 1 more) | `/v1/ops/holdings` |
@@ -418,12 +418,12 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `paused` | This desk is not taking new work at the moment. Nothing was recorded or charged. Try again later: /v1/config shows paused false once it takes work again. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `pilot_gas` | The pilot fee allowance is unavailable. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot |
-| `release_gas` | Check the release measurement, runtime record, nonce and fee allowance before signing. | `POST /v1/ops/renew-proofs` on a measured fleet release |
+| `release_gas` | Check the release measurement, runtime record, nonce and fee allowance before signing. (and 1 more) | `POST /v1/ops/renew-proofs` on a measured fleet release; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `runner_desk_limit` | The desk's test machine has taken all the hires it takes in a day. … Ask again later. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `runner_unavailable` | The desk's test machine, where its workrooms run, is offline right now. Nothing was quoted or charged. Ask again in a few minutes. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
+| `unavailable` | The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space. (and 12 more) | `POST /v1/ops/backup/verify`; `/v1/ops`; `POST /v1/ops/renew-proofs`, `/v1/ops/renewal` on a measured fleet release |
 
 ### 507
 

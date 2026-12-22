@@ -522,10 +522,12 @@ function bumped(tx: TransactionSerializable): TransactionSerializable {
 export async function replace(reads: PublicClient, account: LocalAccount, hash: Hash): Promise<Hash> {
   const known = signed.get(hash);
   let raw: Hex;
+  // A version already mined is never replaced, whether this process signed it or the node holds its only copy.
+  const held = await getTransaction(reads, { hash }).catch((error) => (known && error instanceof TransactionNotFoundError ? null : Promise.reject(error)));
+  if (held && held.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
   if (known) raw = await reprice(known);
   else {
-    const tx = await getTransaction(reads, { hash });
-    if (tx.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
+    const tx = held!;
     if (tx.from.toLowerCase() !== account.address.toLowerCase()) throw new SendError("unknown", hash, `Transaction ${hash} is not from ${account.address}.`);
     const fees = tx.maxFeePerGas !== undefined ? { type: "eip1559" as const, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? 0n } : { type: "legacy" as const, gasPrice: tx.gasPrice ?? 0n };
     raw = await account.signTransaction(bumped({ chainId: tx.chainId ?? reads.chain?.id ?? CHAIN_ID, nonce: tx.nonce, to: tx.to, value: tx.value, data: tx.input, gas: tx.gas, ...(tx.accessList?.length ? { accessList: tx.accessList } : {}), ...fees } as TransactionSerializable));
@@ -581,9 +583,12 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       nudged = Date.now();
       const latest = signed.get(hashes.at(-1)!) ?? known;
       const seen = await getTransaction(reads, { hash: hashes.at(-1)! }).catch(() => null);
-      if (!seen) await sendRawTransaction(reads, { serializedTransaction: latest.raw }).catch(() => {});
-      else if (seen.blockNumber === null && bumps < 3) {
-        const raw = await reprice(latest);
+      // A version the node no longer shows is broadcast again as it is; one it will not take back, as when the base fee
+      // has risen past its maximum, is replaced at its nonce for more, as a stuck one is.
+      const again = seen ? false : await sendRawTransaction(reads, { serializedTransaction: latest.raw }).then(() => false, () => true);
+      // A meter that will not sign more, such as a renewal at its fee cap, leaves the versions already sent to land.
+      const raw = (again || (seen && seen.blockNumber === null)) && bumps < 3 ? await reprice(latest).catch(() => null) : null;
+      if (raw) {
         const next = keccak256(raw);
         meter?.repriced(latest.chainId, next, hashes.at(-1)!);
         onSigned?.(next, latest.nonce);

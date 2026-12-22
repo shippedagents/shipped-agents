@@ -158,7 +158,25 @@ function hasTable(db: DatabaseSync, name: string) {
   return !!entry;
 }
 
+/** Every renewal window and every proof version with its state: a restore must carry them all, settled or open. */
+function renewalDigest(db: DatabaseSync) {
+  if (!hasTable(db, "renewal_window") || !hasTable(db, "renewal_sends")) return null;
+  const digest = createHash("sha256");
+  const windows = db.prepare("select measurement, first_nonce, opened_at, handed_back from renewal_window order by measurement");
+  for (const row of windows.iterate()) digest.update(JSON.stringify(row)).update("\n");
+  const sends = db.prepare("select hash, measurement, agent_id, nonce, call, evidence, kind, gas, wei, state, spent, block, at from renewal_sends order by nonce, hash");
+  sends.setReadBigInts(true);
+  for (const row of sends.iterate()) digest.update(JSON.stringify(row, (_, v) => (typeof v === "bigint" ? v.toString() : v))).update("\n");
+  return digest.digest("hex");
+}
+
 function releaseDigest(db: DatabaseSync, desk: string) {
+  const renewal = renewalDigest(db);
+  const legacy = legacyDigest(db, desk);
+  return renewal === null && legacy === null ? null : { renewal, legacy };
+}
+
+function legacyDigest(db: DatabaseSync, desk: string) {
   if (!hasTable(db, "release_gas")) return null;
   const reservations = db.prepare("select agent_id, nonce, call, evidence, kind, gas, wei from release_gas order by nonce");
   // The new desk creates its nonce window at boot, before it verifies the previous release's backup.

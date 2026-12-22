@@ -933,14 +933,39 @@ The buyer chooses which offers to fill. Seaport permits partial fills and anyone
 
 ### Capped fleet renewal
 
-`SA_RELEASE_GAS` binds one measured upgrade to the desk’s verified first transaction nonce. Leave it unset outside this release. The deployment must preserve the fleet, working volume and operator. Check the starting nonce, fee estimates and operating reserves on two independent readers before the switch. Abort on any discrepancy. This setting cannot fund a wallet or approve a release on Base.
+A release changes the desk's measurement, so every agent's runtime proof has to be published again for it before the desk takes new work. `SA_RELEASE_GAS` turns on that renewal for one measured release and sets its limits. Leave it unset outside such a release. It cannot fund a wallet or approve anything on another chain.
 
-The release reserves at most 0.00290 ETH across 1,100 Robinhood Chain renewals, including retries. Check that the desk can cover this amount above its current operating reserve. Each identity gets one nonce. Every version of its signed call must fit its share, including the original gas margin. Allow at most 0.000002 ETH for the separate Base approval, including L1 fees and retries. Count funding costs and both networks toward the 0.003 ETH total.
+The setting is a JSON object, measured with the rest of the compose:
 
-1. Keep the desk paused. Verify the full sealed backup against the new pins, including the attested receipt, 1,102 wallets and the exact archive digest. A verification alone cannot start signing.
-2. Run `ops renew-proofs SHA256` with that digest within 30 minutes of the backup. A restart during renewal requires a new check and authorization. Ordinary sends remain blocked during the renewal.
-3. The desk stores the proof reservation and transaction hash together before broadcast. A lone reservation is an error and must never be treated as permission to resend. If a receipt is missing, two independent readers must agree on the original transaction and proof. A transaction that never landed or reverted requires operator reconciliation. Preserve the journal and original nonce. Never release the reservation, retry with a new nonce, or roll back across a partial renewal.
-4. Verify all 1,100 published bindings, a fresh post-release backup, obligations and funding before `ops resume`. Recheck public hiring and the board afterward.
+| Field | Meaning |
+| --- | --- |
+| `firstNonce` | The desk wallet's next nonce, read as both the mined and the pending count on two independent readers just before the switch. |
+| `wallet`, `registry` | The desk wallet and the Engagement Registry it records proofs on. |
+| `previous` | Every measurement an agent's proof may be renewed from: the release before, and the measurement of any renewal that stopped part way. |
+| `agents`, `wallets` | The fleet size, and the wallet count the sealed backup check must report. |
+| `capWei` | The most the renewal may commit in total, in wei. |
+| `txWei` | The most any single signed version of a proof may commit, in wei. |
+
+**Fees.** A proof bids twice the current base fee, plus its tip, as its maximum fee. The base fee is the higher of the latest block's base fee and the node's gas price. The bid never exceeds `txWei` divided by the proof's gas limit, and the renewal holds a proof unsigned when that leaves less than a quarter over the base fee. A replacement at the same nonce bids at least a tenth more than the highest version already signed there, as nodes require.
+
+**What counts against the cap.** Each version is booked at its gas limit times its maximum fee before it is broadcast. A nonce whose receipt two readers agree on is then booked at what it cost: gas used times the effective gas price. A nonce still open counts once, at its highest version, because only one version of a nonce can land. So does a nonce two readers show used without a receipt of the renewal's: a reader may have missed a version that landed. No version is signed if it would take the total past `capWei`.
+
+**How proofs go out.** One proof at a time, from `firstNonce` on without a gap:
+
+- If the node refuses a proof at broadcast and says it does not hold it, its nonce goes straight back to the renewal. The proof is rebid on the base fee of the moment and sent again, up to three times in a pass.
+- If a proof is held unmined past the stuck wait, it is repriced at its nonce. If no reader shows it after 90 seconds and its nonce is unused, it is sent again at that nonce for at least a tenth more.
+- A mined revert uses its nonce. It is booked at its cost, and the renewal moves on to the next agent. The agent is tried again later at a new nonce, two reverts at most; after that it waits for the operator.
+- An agent never has live proofs on two nonces at once, and a proof that landed for this measurement is never sent again.
+
+**Before each proof** the registry is read on two readers. An agent whose registry record already shows this measurement is never sent another proof. If the record carries a proof the desk recorded, it is recorded as landed. If none of the desk's versions carries it, as after a restore from a backup taken mid-renewal, the agent is recorded from the registry with a record that names the registry's hash and expires at once. It takes no work until the routine refresh after the renewal finishes gives it a document the desk can serve.
+
+**While the renewal is open**, the desk wallet on Robinhood Chain sends nothing but proofs. The till's payouts and refunds, seat top-up settlements and x402 settlements are submitted from that wallet, so they wait until the renewal finishes: interleaved, they would take nonces in the middle of the renewal's run and queue behind any proof that is stuck, and the unbroken run is what shows that no proof nonce is lost or used twice. Agent wallets, the bond pool and the desk wallet on other chains keep the paused desk's rules: work already taken goes on, refunds paid from agent wallets included. Registering an agent and rotating a wallet wait until it finishes too.
+
+1. Keep the desk paused. Run `ops renewal reconcile`. It reads the desk's mined and pending nonce on two readers, records any proof that landed, and frees every nonce that no reader shows used or held once the receipt wait has passed. It sends nothing and works while paused. `ops renewal status` shows the same state without reading the chain.
+2. Take a sealed backup and verify it against the new pins, including the attested receipt, the wallet count and the exact archive digest. Verification alone cannot start signing.
+3. Run `ops renew-proofs SHA256` with the verified digest, within 30 minutes of the backup. After a restart, take and verify a fresh backup and run it again: the renewal carries on from where it stopped.
+4. Watch `ops renewal status`. It lists open nonces, reverted agents, and what has been committed and spent against `capWei`. The pool's pass reconciles before each round, and a held agent is retried on the next pass.
+5. Once every agent's proof for the new measurement has landed and nothing is open, check the published bindings, take a fresh backup, check obligations and funding, then run `ops resume`. Check public hiring and the board afterwards.
 
 ### Regular Tokyo stock jobs
 
@@ -957,11 +982,15 @@ Only `list` and `status` read without a send option. Other actions default to pr
 
 If a response is lost, check status first. Repeating an uncertain application checks the Reader's role before reporting success. An uncertain transfer of the report can only be retried with identical text. Check the recorded transaction and nonce before retrying an on-chain step. Verify a fresh sealed backup after the journal changes.
 
-### One AMZN purchase
+### Manual stock purchase
 
-Use `ops buyer ACTION FILE` for one 0.001 AMZN lot on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). Only the enrolled Shipped Reader on the manual pool desk can buy. The buyer has no background loop. A file contains the matching `action` and the fields for that action. Omit `send` for a preview. Every send requires the operator, a paused desk and an idle Reader.
+Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
 
-Obtain the owner's explicit eligibility confirmation and purchase authorization first. Check Tokyo's current restrictions and verify the external seller's wallet with the partner. The buyer excludes this fleet's wallets and known city addresses. An address alone cannot establish who controls it. Agree on a total USDG limit and a separate ETH gas limit for this purchase, including approval and any revocation. Keep release fees separate.
+Before a purchase:
+
+- Record the wallet owner's eligibility confirmation with `ops stock confirm`, and get their authorization for this lot.
+- Check Tokyo's current restrictions, and confirm the seller's wallet with the partner. The buyer refuses this fleet's wallets and known city addresses, but an address alone does not show who controls it.
+- Agree a total USDG limit and a separate ETH gas limit for the purchase, covering the approval and any revocation. Release fees are kept apart from it.
 
 - `status` shows the Reader, recorded confirmation digest and any purchase in progress. Back up the sealed desk after each change. The buyer's private decryption key stays inside the seal.
 - `activate` records a single purchase authorization. Use the same seller, price and gas fields as `want`, the pinned Reader `wallet`, scope `buy-0.001-AMZN` and an `expires` timestamp in Unix seconds more than 30 and at most 60 minutes ahead. Preview first. Check the release measurement, eligibility digest, account nonce and raw balances in `approval`. Include the returned `review` with `"send": true` to seal that exact authorization. A changed nonce or balance invalidates an unused activation. Activation prepares and seals a single request ID, key and expiry without publishing it. Its 30-minute clock starts on activation, so coordinate the seller first and publish within 60 seconds. The buyer starts disabled.
