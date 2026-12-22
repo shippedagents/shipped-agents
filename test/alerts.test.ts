@@ -282,6 +282,17 @@ test("balances that cannot be read raise an alert at once, keep the needs from b
   assert.deepEqual(alerts.list().alerts, [], "read again on the next pass, not ten minutes later");
 });
 
+test("balances that could not be read are read again on the next pass, even with no need open", async () => {
+  const { alerts, state } = setup({ webhook: null });
+  state.unread = "Incomplete balance response.";
+  await alerts.pass();
+  assert.deepEqual(kinds(alerts.list().alerts), ["funding_unread"]);
+  state.unread = null;
+  state.clock += 60;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "a minute later, not at the next ten-minute read");
+});
+
 const ETH = { token: "ETH", chain: "Robinhood Chain", chainId: 4663, asset: null, decimals: 18 } as const;
 const seatNeed = (n: number): Need => ({ ...ETH, address: `0x${n.toString(16).padStart(40, "0")}`, amount: "0.000008", why: `agent ${n}: gas`, floor: "8000000000000", units: "8000000000000", agent: "seat" });
 
