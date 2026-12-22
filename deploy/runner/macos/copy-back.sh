@@ -79,7 +79,10 @@ made() {
   chmod "$2" "$1"
   chmod -N "$1"
   xattr -c "$1" 2>/dev/null || true
-  if xattr "$1" | grep -qvx com.apple.provenance; then die "$1 kept extended attributes after copying; nothing was copied."; fi
+  # Read first, then searched: grep -q in a pipe may stop xattr early, and pipefail would then hide what it found.
+  local attrs
+  attrs=$(xattr "$1") || die "Could not read the extended attributes of $1; nothing was copied."
+  if [ -n "$attrs" ] && grep -qvx com.apple.provenance <<<"$attrs"; then die "$1 kept extended attributes after copying; nothing was copied."; fi
 }
 mkdir "$tmp" "$tmp/keys" "$tmp/images"
 for dir in "$tmp" "$tmp/keys" "$tmp/images"; do made "$dir" 700; done
