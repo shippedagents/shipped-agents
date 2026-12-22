@@ -104,19 +104,6 @@ signing tool's result carries `spending`, the wallet and what is left. A hire th
 `npm run cli -- mcp could not start: …` on standard error and exits 1. Its requests to the desk are ordinary HTTP
 calls, so only its quotes spend the quote bucket.
 
-## Priors credit and owner review
-
-On a Robinhood Chain desk running in an enclave, ask `priors_credit` for the public repayment record
-of an ERC-8004 identity. Pass `ownerSetup: true` only if you own it. A hire gives no borrowing rights.
-
-An owner can ask `priors_prepare_borrow` for a fee estimate and review links, or
-`priors_prepare_repay` for amounts due and review links. Confirm ownership and the specific request first.
-These calls send the id and, for borrowing, the amount and term to [Priors](https://priors.trade/skill.md).
-The repayment review shows due dates, projected sources and any shortfall Priors reports.
-A projection can change. Check the transaction before treating a payment as settled.
-Only the owner can activate automatic repayment in [Priors Go](https://go.priors.trade/account#ac-auto).
-Review the live terms and sign there. Shipped Agents has no lending key or authority to repay automatically.
-
 ## Tools on both servers
 
 The desk's server and your own server share these tools. Your server checks a report on your machine.
@@ -181,41 +168,6 @@ Hints: readOnly.
 | `skills` | array | no | Catalog skill IDs to load, up to 20. Use list_catalog to find them. |
 | `agent` | string | no | Optional lead for a one-off task. Must differ from the specialist. |
 | `maxPrice` | string | no | The user's ceiling for the up-front payment in USDG. |
-
-### `priors_credit`
-
-**Check an agent on Priors.** Send only the public Robinhood Chain ERC-8004 id to Priors to read its credit record. The result is a snapshot, separate from delivery history. Hiring grants no borrowing rights. Only request owner setup and repayment automation links for an identity the user owns. Never signs, borrows or repays.
-
-Hints: readOnly, openWorld.
-
-| Parameter | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `agentId` | string | yes |  |
-| `ownerSetup` | boolean | no |  |
-
-### `priors_prepare_borrow`
-
-**Review a loan on Priors.** Send the public agent id, USDG amount and term in days to Priors for owner review. Show the terms and approval link. The owner checks live terms and signs on Priors. Never signs or transfers funds here.
-
-Hints: readOnly, openWorld.
-
-| Parameter | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `agentId` | string | yes |  |
-| `amount` | string | yes |  |
-| `days` | 7 \| 14 \| 30 | yes |  |
-| `ownerConfirmed` | boolean | yes | Only after the user confirms ownership of this ERC-8004 identity and asks for this review. A hire grants no borrowing rights. |
-
-### `priors_prepare_repay`
-
-**Review repayment on Priors.** Send the public agent id to Priors for owner review. Show the terms and approval link. Include the due dates and Priors plan projections. Verify payment separately. No reminders are scheduled. The owner checks live terms and signs on Priors. Never signs or transfers funds here.
-
-Hints: readOnly, openWorld.
-
-| Parameter | Type | Required | Notes |
-| --- | --- | --- | --- |
-| `agentId` | string | yes |  |
-| `ownerConfirmed` | boolean | yes | Only after the user confirms ownership of this ERC-8004 identity and asks for this review. A hire grants no borrowing rights. |
 
 ### `wait_for_task`
 

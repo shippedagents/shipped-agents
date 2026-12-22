@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canary, receipt } from "../ops/specialist-canary.ts";
 import { IDENTITY_REGISTRY } from "../src/chain.ts";
 import { createClient, type ReportResult } from "../src/client.ts";
-import { AGENT_WALLET, fakeDesk, PROVIDER, recording, REGISTRY, SPECIALIST_WALLET, TILL } from "./fake-desk.ts";
+import { AGENT_WALLET, fakeDesk, PROVIDER, recording, REGISTRY, SPECIALIST_WALLET, TILL, registryNode } from "./fake-desk.ts";
 
 const source = "https://www.rfc-editor.org/rfc/rfc2606.txt";
 const findings = `Section 2 lists .test, .example, .invalid and .localhost. See ${source}`;
@@ -30,8 +30,12 @@ function report(id: string, termsHash: string, payer: string) {
   } as unknown as ReportResult;
 }
 
+/** The registries the client reads before it signs, naming both workers' wallets. */
+const node = await registryNode();
+after(() => node.close());
+
 function setup() {
-  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" } });
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" } });
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
   const env = { SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_TILL: TILL, SHIPPED_AGENTS_REGISTRY: REGISTRY };
   const log: string[] = [];
@@ -42,7 +46,7 @@ function setup() {
   desk.tamper.config = current => ({ ...current, ...config });
   const changed: Record<string, unknown> = {};
   const makeClient: typeof createClient = options => ({
-    ...createClient({ ...options, fetch: desk.fetch }),
+    ...createClient({ ...options, rpc: options?.rpc ?? node.url, fetch: desk.fetch }),
     async verifyAgent(agentId) {
       seen.rpc = options?.rpc;
       seen.workers.push(agentId);

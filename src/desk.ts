@@ -15,7 +15,7 @@ import { checkRun } from "./runreport.ts";
 import { envelopeOf, type Deliverable } from "./envelope.ts";
 import { verifiesSpecialist } from "./specialist-proof.ts";
 import { matchesRunBill, runSeconds } from "./meter.ts";
-import { admitRun, runCount, runLimitReached } from "./metered-limit.ts";
+import { admitRun, releaseRun, runCount, runLimitReached } from "./metered-limit.ts";
 import { DeskError } from "./errors.ts";
 import { fundedUnbonded, promisedJobs } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -655,7 +655,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     const offer = config.runMeter;
     if (terms.product === "run" && meter && (
       !offer || meter.perMinute !== offer.perMinute || meter.minutes < offer.minMinutes || meter.minutes > offer.maxMinutes ||
-      meter.payout !== offer.payout || (meter.specialist && !offer.specialists) ||
+      meter.payout !== offer.payout || (meter.specialist && (!offer.specialists || BigInt(meter.specialist.fee) > BigInt(offer.specialistFeeMax ?? "0"))) ||
       (terms.mode === "task" && (!offer.tasks || BigInt(meter.apiBudget ?? "0") > BigInt(offer.apiMax ?? "0")))
     )) {
       throw new DeskError(409, "meter_changed", "The desk no longer offers the metered terms on this quote. Nothing was charged. Ask for a new quote.");
@@ -830,9 +830,10 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
       .filter((t) => bondPool?.promised(t) ?? true)
       .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
 
-  // A verified return can free the bond before its rolling deadline. Recheck on the next funds refresh.
+  // A verified return can free the bond before its rolling deadline. Recheck on the next funds refresh. A day full of
+  // bonds still only promised frees none with time: it waits for those jobs to start or close.
   const fundsRefresh = 15;
-  const bondRecheck = (expires: number | null) => Math.min(expires ?? Infinity, now() + fundsRefresh);
+  const bondRecheck = (expires: number) => Math.min(expires, now() + fundsRefresh);
 
   /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
   function jobBlocked(row: AgentRow, price: bigint, bond = jobBond(price, config)): number | null | undefined {
@@ -841,7 +842,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
       try {
         books(row.agent_id).previewBond(policy, address, bondAuth(row.agent_id, bond), promised(row.agent_id));
       } catch (error) {
-        if (error instanceof PolicyError) return error.code === "over_bond_day_cap" ? bondRecheck(error.at) : error.at;
+        if (error instanceof PolicyError) return error.code === "over_bond_day_cap" && error.at !== null ? bondRecheck(error.at) : error.at;
         throw error;
       }
     }
@@ -1004,6 +1005,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
         } catch (error) {
           if (error instanceof PolicyError && error.code === "over_bond_day_cap") {
             log.warn("desk: the agent's bonds for the day are taken", { agent: agent.row.agent_id, error });
+            if (error.at === null) throw new DeskError(503, "agent_unavailable", `${error.message} Nothing was recorded. Ask again once the agent's other accepted jobs have started or closed.`, null);
             const retry = Math.max(1, bondRecheck(error.at) - now());
             throw new DeskError(503, "agent_unavailable", `${error.message} Nothing was recorded. Check availability again in ${seconds(retry)}.`, retry);
           }
@@ -1309,6 +1311,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
 
   function unpaid(task: TaskRow) {
     if (!store.tasks.move(task.id, "paying", "failed", { error: "The payment did not go through, and nothing was charged. Ask for a new quote." })) return;
+    releaseRun(store, task.id);
     releaseSeat(task);
   }
 

@@ -46,6 +46,15 @@ export function agentTransfer(p: TaskView["payment"]) {
     ? { wallet: p.agentWallet, tx: p.agentTx } : null;
 }
 
+/**
+ * The transfer that settled a run's payment for the page's Payment line: the funding until money came back, then the
+ * return to the payer. A refund-first split names that return; any other run's return is its latest transfer.
+ */
+export function paymentTransfer(product: TaskView["product"], p: NonNullable<TaskView["payment"]>) {
+  if (product !== "run" || (p.state !== "split" && p.state !== "refunded")) return p.settledTx;
+  return p.splitOrder === "refund_first" ? p.refundTx ?? null : p.movedTx;
+}
+
 function runSettlement(p: TaskView["payment"]) {
   if (!p || p.state === "void") return "Nothing was charged.";
   if (p.specialist && (p.state === "released" || p.state === "split")) {

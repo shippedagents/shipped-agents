@@ -9,7 +9,8 @@ import type { JobAlertKind } from "./alerts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { isGrok } from "./grok/command.ts";
-import { runGrok } from "./grok/tool.ts";
+import { grokHeld, runGrok } from "./grok/tool.ts";
+import type { Pause } from "./pause.ts";
 import type { BondPool } from "./pool/pool.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
@@ -493,7 +494,7 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, jobSkill, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, pause, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; jobSkill?: (pins: readonly CatalogPin[], hash: Hex) => boolean; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp" | "promised" | "claim" | "fuel"> | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; pause: Pick<Pause, "state"> | null; clock?: () => number }) {
   const now = clock;
   if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
   /** Tasks on a client's own key whose report waits for a desk key to read it. */
@@ -1485,7 +1486,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (task.product === "seat" && isGrok(task.brief)) {
       if (!privateHire(terms) || !vault || !secrets || !task.parent || !task.quote_id.startsWith("msg:grok:")) return "Grok QA needs an individually signed message on a private seat.";
       const stopped = () => shutdown.signal.aborted || now() >= limits.cutoff || store.tasks.get(id)?.state !== "working";
-      const result = await runGrok({ task, store, vault, tx, net: net(), resolve: secrets.resolve, stopped, now, transcriptOf });
+      const result = await runGrok({ task, store, vault, tx, net: net(), resolve: secrets.resolve, stopped, held: () => grokHeld(config, pause), now, transcriptOf });
       if (typeof result === "string") return String(redact(result));
       if (store.tasks.get(id)?.state === "working") slot.put(redact(result) as Delivery);
       return "The task stopped before the Grok receipt could be delivered.";

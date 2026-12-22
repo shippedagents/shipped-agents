@@ -486,7 +486,7 @@ const sharedTask = { product: "run", mode: "task", minutes: 8, brief: "First hir
 const access = { wallet: "client", admit: () => null };
 
 function reviews(request: Extract<DraftInput, { product: "run" }>) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" });
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" });
   const quote = buildQuote(quoteRequest.parse({ ...request, client: terms().client }), {
     config, now: NOW, provider: zeroAddress, agentId: 12n, agentWallet: "0x0000000000000000000000000000000000000012",
     pins: [{ id: "rates", version: 1, skillVersion: "1.0.0", hash: "ab".repeat(32) }],

@@ -1093,6 +1093,12 @@ test("a job delivered in two steps says at each point what is sealed and what ea
   assert.match(describeState({ ...job, state: "refunded", outcome: "silence" }), /^Nobody ruled before the review window closed\. .* The report stays sealed; the client keeps step one\.$/);
   assert.match(describeState({ ...job, state: "refunded", outcome: "invalid" }), /^The reviewer ruled that the job cannot be judged, which settles as if nobody had ruled: .* The report stays sealed; the client keeps step one\.$/);
   assert.equal(describeState({ ...job, delivery: null, sealed: null, state: "delivered" }), "The report is delivered.", "a job from before v2 is delivered whole");
+  // A job with no bond names none, whichever way it ends.
+  const unbonded = { ...job, state: "refunded", review: { workerBond: "0", reviewerFee: "0" } } as const;
+  for (const outcome of ["rejected", "silence", "invalid"] as const) {
+    assert.doesNotMatch(describeState({ ...unbonded, outcome }), /bond/, outcome);
+  }
+  assert.match(describeState({ ...unbonded, outcome: "rejected" }), /^The reviewer rejected the work\. Shipped's registry credits the client the price\. /);
   assert.equal(describeState({ ...job, state: "delivered", notice: "The agent pays you back 0.04 USDG as soon as it can." }), "The report is delivered.", "a settled job waiting on a payback is told by its notice");
 });
 

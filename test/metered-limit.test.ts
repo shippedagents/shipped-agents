@@ -15,7 +15,7 @@ import { openStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
-const meter = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" };
+const meter = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" };
 const brief = "Check the documentation and cite each source.";
 const task = { product: "run", mode: "task", minutes: 8, brief };
 const fixed = { product: "run", docsUrl: "https://docs.example.com/", brief };
@@ -51,6 +51,7 @@ test("two verified payments compete for the tenth run and the loser is never cha
       const lead = { id: BigInt(agent), row: store.agents.get(agent)!, account, shipped: { jobs: {} } } as Agent;
       try {
         const worker = createWorker({
+          pause: null,
           config: { ...d.config, env: d.config.env, runLimit: undefined, runMeter: undefined, runModelNanos: undefined, taskCostNanos },
           store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave, hooks: d.desk.hooks,
           pool: { get: () => lead, all: () => [lead] },
@@ -90,10 +91,13 @@ test("two verified payments compete for the tenth run and the loser is never cha
     assert.equal((await old.pay(seen)).status, 409);
     assert.equal(seen.length, 1);
     assert.equal((await first.pay()).status, 200);
-    for (const changes of [{ perMinute: "200000" }, { minMinutes: 9 }, { maxMinutes: 7 }, { payout: undefined }, { specialists: undefined }, { tasks: undefined }]) {
+    for (const changes of [{ perMinute: "200000" }, { minMinutes: 9 }, { maxMinutes: 7 }, { payout: undefined }, { specialists: undefined }, { tasks: undefined }, { specialistFeeMax: "199999" }]) {
       d.config.runMeter = { ...offer, ...changes };
       await assert.rejects(d.desk.payable(old.quoteId, old.signature), { status: 409, code: "meter_changed" });
     }
+    // A specialist fee at the desk's maximum is still offered.
+    d.config.runMeter = { ...offer, specialistFeeMax: "200000" };
+    assert.equal(await d.desk.payable(old.quoteId, old.signature), null);
     d.config.runMeter = offer;
     assert.equal(d.store.quotes.get(old.quoteId)?.status, "open");
     assert.equal(await d.balance(buyers[0]!.address), 2_000_000n);
@@ -174,7 +178,7 @@ test("two verified payments compete for the tenth run and the loser is never cha
   }
 });
 
-test("the admission count excludes historical hires, failed holds and duplicate authorizations", async (t) => {
+test("the admission count excludes historical hires, failed holds, duplicate authorizations and holds that lapsed unpaid", async (t) => {
   const d = await deskWorld({ env: meter });
   t.after(() => d.stop());
   await d.addAgent("pool");
@@ -210,4 +214,14 @@ test("the admission count excludes historical hires, failed holds and duplicate 
   assert.equal((await prior.pay()).status, 200);
   await assert.rejects(d.quote({ ...task, client: payer.address }), /run_limit/);
   assert.throws(() => pilot.available(), { code: "pilot_used" });
+
+  // The first hold's authorization lapses without landing: that run never happens, so its slot goes to the next hire.
+  await d.travel(181);
+  await d.desk.tick();
+  await d.desk.idle();
+  assert.equal(d.store.tasks.forQuote(first.quoteId)?.state, "failed");
+  assert.equal(runCount(d.store), 1);
+  const next = await order(d, await d.client(1_000_000n));
+  assert.equal((await next.pay()).status, 202);
+  assert.equal(runCount(d.store), 2);
 });

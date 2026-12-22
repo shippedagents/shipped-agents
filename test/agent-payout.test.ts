@@ -12,7 +12,7 @@ import { deskWorld } from "./desk-world.ts";
 test("the quoted worker wallet receives only the metered charge", async (t) => {
   let offline = false;
   const d = await deskWorld({
-    env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" },
+    env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" },
     submit: (send) => async (request) => {
       if (offline) throw new Error("offline before broadcast");
       return send(request);
@@ -44,6 +44,7 @@ test("the quoted worker wallet receives only the metered charge", async (t) => {
   const deliver = async (seconds: number, defer = false) => {
     let at = Math.floor(Date.now() / 1000);
     const worker = createWorker({
+      pause: null,
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
       pool: { get: () => agent, all: () => [agent] }, hooks: defer ? { ...d.desk.hooks, delivered: async () => undefined } : d.desk.hooks, clock: () => at,
       skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),

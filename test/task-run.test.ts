@@ -12,7 +12,7 @@ import { createWorker } from "../src/worker.ts";
 import { deskWorld } from "./desk-world.ts";
 import { fakeDesk, recording } from "./fake-desk.ts";
 
-const env = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" };
+const env = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" };
 const task = { product: "run", mode: "task", minutes: 10, brief: "Compare the two published freight rates and cite your sources." } as const;
 
 test("task drafts and quotes require a duration and cannot fall back to a product test", () => {
@@ -37,7 +37,7 @@ test("task drafts and quotes require a duration and cannot fall back to a produc
   assert.throws(() => spend("0.01", []), /catalog skill/);
   assert.throws(() => spend("0.100001", ["rates"]), /at most/);
   assert.deepEqual(spend("0.1", ["rates"]).own, [1_000_000n]);
-  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_RUN_PAYOUT: "agent" }), /SA_PRICE_RUN_MINUTE/);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" }), /SA_PRICE_RUN_MINUTE/);
   assert.throws(() => loadConfig({ ...DEV_PRICES, SA_RUN_PAYOUT: "other" }), /desk or agent/);
 });
 
@@ -100,6 +100,7 @@ test("one-off task settlement", async (t) => {
     let at = Math.floor(Date.now() / 1000);
     const tools: string[] = [];
     const worker = createWorker({
+      pause: null,
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
       pool: { get: () => agent, all: () => [agent] }, hooks: d.desk.hooks, clock: () => at,
       skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),

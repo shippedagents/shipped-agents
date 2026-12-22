@@ -42,7 +42,7 @@ export interface Config {
   runPilot?: Address | null;
   runLimit?: number;
   runModelNanos?: number;
-  runMeter?: { remaining?: number; pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; apiMax?: string; payout?: "agent" };
+  runMeter?: { remaining?: number; pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; specialistFeeMax?: string; apiMax?: string; payout?: "agent" };
   workerBondBps: number;
   /**
    * The most an agent locks in bonds over a day, in USDG units, or null for the USDG day cap or one bond on the largest
@@ -77,6 +77,8 @@ export interface Config {
   councilReadsStepOne: boolean;
   /** Start paused: the desk takes no new work until an operator runs ops resume (src/pause.ts). */
   paused: boolean;
+  /** Whether a seat may launch Grok QA, which spends on the client's own Grok account. A pause stops launches too. */
+  grokLaunches: boolean;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
@@ -271,6 +273,12 @@ export const MAX_SEATS = 1_000;
 /** Jobs and commissioned runs share a separate pool, apart from the dedicated board agent. */
 export const MAX_POOL_AGENTS = 200;
 
+function grokLaunches(value: string | undefined) {
+  if (value === undefined || value === "1") return true;
+  if (value === "0") return false;
+  throw new Error("SA_GROK_LAUNCHES is 1, the default, to let seats launch Grok QA, or 0 to switch launches off.");
+}
+
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
 
@@ -305,6 +313,11 @@ function runMeter(env: NodeJS.ProcessEnv, chainId: number, caps: AssetRule[]): C
   if (env.SA_RUN_PILOT && (!env.SA_PRICE_RUN_MINUTE || address(env, "SA_RUN_PILOT") === zeroAddress)) {
     throw new Error("SA_RUN_PILOT needs a nonzero client wallet and SA_PRICE_RUN_MINUTE.");
   }
+  // Specialist hires have their own switch: off unless the desk names the most a specialist's fee may be.
+  const feeMax = env.SA_SPECIALIST_FEE_MAX === undefined ? null : usdgToUnits(env.SA_SPECIALIST_FEE_MAX, "SA_SPECIALIST_FEE_MAX");
+  if (feeMax !== null && (feeMax <= 0n || env.SA_RUN_PAYOUT !== "agent")) {
+    throw new Error("SA_SPECIALIST_FEE_MAX is the most a specialist's fee may be, in USDG, above zero. It turns specialist hires on and needs SA_RUN_PAYOUT=agent, which pays both workers directly.");
+  }
   if (!env.SA_PRICE_RUN_MINUTE) {
     if (env.SA_RUN_PAYOUT === "agent") throw new Error("SA_RUN_PAYOUT=agent needs SA_PRICE_RUN_MINUTE.");
     return;
@@ -320,7 +333,8 @@ function runMeter(env: NodeJS.ProcessEnv, chainId: number, caps: AssetRule[]): C
     perMinute: rate.toString(), minMinutes, maxMinutes, tasks: true,
     ...(env.SA_RUN_PILOT ? { pilot: true as const } : {}),
     ...(usd ? { apiMax: (usd.perJob < rate ? usd.perJob : rate).toString() } : {}),
-    ...(env.SA_RUN_PAYOUT === "agent" ? { payout: "agent" as const, specialists: true as const } : {}),
+    ...(env.SA_RUN_PAYOUT === "agent" ? { payout: "agent" as const } : {}),
+    ...(feeMax !== null ? { specialists: true as const, specialistFeeMax: feeMax.toString() } : {}),
   };
 }
 
@@ -721,6 +735,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     councilReadsStepOne: env.SA_COUNCIL_READS_STEP_ONE === "1",
     paused: env.SA_PAUSED === "1",
+    grokLaunches: grokLaunches(env.SA_GROK_LAUNCHES),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),

@@ -204,6 +204,7 @@ function workerIn(w: World, driver: Driver, extra: { jobSkill?: (pins: readonly 
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
+    pause: null,
     config,
     chains: w.chains,
     store: w.store,
@@ -2813,7 +2814,7 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   ]);
   const body = await calls[1]!.json() as { text: string };
   assert.deepEqual(Object.keys(body), ["text"]);
-  for (const expected of ["1440x900", "390x844", "returning visit", "screenshot", "video", "console errors", "failed requests", "practice fill"]) assert.ok(body.text.includes(expected));
+  for (const expected of ["1440x900", "390x844", "returning visit", "screenshot", "video", "console errors", "failed requests", "clearly simulated"]) assert.ok(body.text.includes(expected));
   assert.ok(!body.text.includes(client));
   const record = JSON.stringify([task.report, task.deliverable, openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines()]);
   for (const secret of [key, url]) assert.ok(!record.includes(secret));
@@ -2936,7 +2937,7 @@ test("Grok Build keeps each launch with its seat and checks key rotation before 
       run.agentId = ((await req.clone().json()) as { agentId: string }).agentId;
       return Response.json({ agent: { id: run.agentId }, run });
     }
-    if (req.url.endsWith("/runs?limit=2")) {
+    if (req.url.endsWith("/runs?limit=1")) {
       if (rotate) vault.put("7", "shipped-grok", "BUILD_KEY", "rotated-key");
       return Response.json({ items: [run], nextCursor: null });
     }

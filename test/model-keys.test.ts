@@ -266,6 +266,7 @@ const accounts = new Map<string, PrivateKeyAccount>();
 const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
 const worker = () =>
   createWorker({
+    pause: null,
     config: d.config,
     chains: d.chains,
     store: d.store,
