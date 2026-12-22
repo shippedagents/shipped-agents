@@ -67,9 +67,14 @@ export async function checkSplitReceipt(reads: PublicClient | null, task: TaskVi
   const paidWorker = worker.tx != null;
   const paidBack = p.refunded !== "0";
   const allPaid = paidLead && (fee === "0" || paidWorker);
+  // A desk that returns the payer's unused funds before the payouts names that transfer; an earlier one returns them
+  // last, as its latest transfer.
+  const first = p.refundTx !== undefined;
+  const refundTx = first ? p.refundTx : p.movedTx;
   if ((paidLead && !hash(p.agentTx)) || (paidWorker && (!hash(worker.tx) || !paidLead || fee === "0")) ||
       worker.paid !== (paidWorker ? fee : "0") || p.released !== (paidWorker ? bill.charge : paidLead ? lead : "0") ||
-      (paidBack && (!allPaid || p.refunded !== bill.refund || !hash(p.movedTx)))) {
+      (paidBack && (p.refunded !== bill.refund || !hash(refundTx) || (!first && !allPaid))) ||
+      (first && ((p.refundTx !== null) !== paidBack || (paidLead && bill.refund !== "0" && !paidBack)))) {
     return fail("The recorded amounts or transaction references do not match the worker payouts and refund.");
   }
 
@@ -80,14 +85,17 @@ export async function checkSplitReceipt(reads: PublicClient | null, task: TaskVi
   }
   if (!address(p.payer) || same(p.payer, till) || !hash(p.settledTx)) return fail("The payment lacks a valid payer or funding transaction.");
   legs.push({ name: "funding", hash: p.settledTx, from: p.payer, to: till, units: p.amount, paymentId: p.id });
+  const refund: Leg | null = paidBack && hash(refundTx) ? { name: "refund", hash: refundTx, from: till, to: p.payer, units: bill.refund } : null;
+  if (first && refund) legs.push(refund);
   if (hash(p.agentTx)) legs.push({ name: "lead payout", hash: p.agentTx, from: till, to: terms.agentWallet, units: lead });
   if (hash(worker.tx)) legs.push({ name: "specialist payout", hash: worker.tx, from: till, to: reserved.wallet, units: fee });
-  if (paidBack && hash(p.movedTx)) legs.push({ name: "refund", hash: p.movedTx, from: till, to: p.payer, units: bill.refund });
+  if (!first && refund) legs.push(refund);
 
   const final = allPaid && (paidBack || bill.refund === "0");
-  const expected = final ? (paidBack ? "split" : "released") : allPaid ? "refunding" : "releasing";
-  if (p.state !== expected && !(p.state === "held" && !paidLead)) return fail("The payment state is inconsistent with its confirmed transfers.");
-  if ((paidLead ? !same(p.movedTx, legs.at(-1)!.hash) : p.movedTx !== null) ||
+  const owed = bill.refund !== "0" && !paidBack;
+  const expected = final ? (paidBack ? "split" : "released") : (first ? owed : allPaid) ? "refunding" : "releasing";
+  if (p.state !== expected && !(p.state === "held" && !paidLead && !paidBack)) return fail("The payment state is inconsistent with its confirmed transfers.");
+  if ((legs.length > 1 ? !same(p.movedTx, legs.at(-1)!.hash) : p.movedTx !== null) ||
       new Set(legs.map((leg) => leg.hash.toLowerCase())).size !== legs.length) return fail("The latest transfer is incorrect or a transaction was counted twice.");
 
   if (!reads) return unknown("No RPC was provided to verify the payment and payouts.");

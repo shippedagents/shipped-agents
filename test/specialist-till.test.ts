@@ -51,7 +51,7 @@ async function setup() {
   return { lead, specialist, task, payment, balances, payer, request };
 }
 
-test("one x402 payment resumes at the unpaid worker after expiry and refunds only once", async () => {
+test("the payer's unused funds go back first, so a specialist payout that cannot land holds none of them, and it resumes after expiry", async () => {
   const { lead, specialist, task, payment, balances, payer } = await setup();
   const pool = agentPool({ ...d, desk: d.w.accounts.desk });
   const row = d.store.agents.get(specialist.agentId)!;
@@ -59,37 +59,33 @@ test("one x402 payment resumes at the unpaid worker after expiry and refunds onl
   await assert.rejects(pool.rotate(row.agent_id), /run payment still in the till/);
   offline = specialist.wallet;
   d.till.toward(task, 485_000n, true, "delivered", lead.address, specialist);
+  assert.equal(paymentView(d.till.get(payment.id)!).state, "refunding", "the change is the first step");
   await assert.rejects(d.till.drive(payment.id), /offline before broadcast/);
+  // The specialist's payout is stuck; the change and the lead's payout landed anyway.
   const first = paymentView(d.till.get(payment.id)!);
-  assert.deepEqual([first.released, first.refunded, first.specialist?.paid], ["235000", "0", "0"]);
+  assert.deepEqual([first.state, first.released, first.refunded, first.specialist?.paid], ["releasing", "235000", "765000", "0"]);
   assert.match(first.agentTx!, /^0x[0-9a-f]{64}$/);
-  assert.deepEqual(await balances(), [235_000n, 0n, 750_000n, 1_015_000n, 0n, 0n]);
+  assert.match(first.refundTx!, /^0x[0-9a-f]{64}$/);
+  assert.deepEqual(await balances(), [235_000n, 0n, 1_515_000n, 250_000n, 0n, 0n]);
   assert.throws(() => d.till.decide(task, "refund", "override"), /approved split/);
   assert.throws(() => d.store.db.prepare("update till_payments set agent_tx = null where id = ?").run(payment.id), /payer or receipts/);
+  assert.throws(() => d.store.db.prepare("update till_payments set refund_tx = null where id = ?").run(payment.id), /payer or receipts/);
   assert.throws(() => d.store.db.prepare("update till_payments set payer = ? where id = ?").run(d.revenue, payment.id), /payer or receipts/);
   assert.throws(() => d.store.db.prepare("update till_payments set specialist_due = '0' where id = ?").run(payment.id), /fixed/);
+  assert.equal(d.till.specialistBusy(row.agent_id), true);
   await d.travel(MOVE_TTL + 1);
-  offline = payer.address;
-  const retry = d.makeTill();
-  await assert.rejects(retry.drive(payment.id), /offline before broadcast/);
-  const second = paymentView(retry.get(payment.id)!);
-  assert.equal(second.state, "refunding");
-  assert.deepEqual([second.released, second.refunded, second.specialist?.paid], ["485000", "0", "250000"]);
-  assert.notEqual(first.agentTx, second.specialist?.tx);
-  assert.equal(retry.specialistBusy(row.agent_id), true);
   offline = null;
   const recovered = d.makeTill();
   await Promise.all([recovered.push(), recovered.drive(payment.id), recovered.drive(payment.id)]);
   const final = paymentView(recovered.get(payment.id)!);
-  assert.deepEqual([final.state, final.released, final.refunded], ["split", "485000", "765000"]);
-  assert.equal(final.agentTx, first.agentTx);
-  assert.deepEqual(final.specialist, second.specialist);
-  assert.notEqual(final.movedTx, final.specialist!.tx);
+  assert.deepEqual([final.state, final.released, final.refunded, final.specialist?.paid], ["split", "485000", "765000", "250000"]);
+  assert.deepEqual([final.agentTx, final.refundTx], [first.agentTx, first.refundTx]);
+  assert.equal(final.movedTx, final.specialist!.tx);
   assert.equal(recovered.specialistBusy(row.agent_id), false);
   assert.equal(recovered.toward(task, 485_000n, true, "replay", lead.address, specialist), null);
   assert.deepEqual(await balances(), [235_000n, 250_000n, 1_515_000n, 0n, 0n, 0n]);
   assert.deepEqual(recovered.moves(payment.id).map((m) => [m.to_address, m.state, m.value]), [
-    [lead.address, "done", "235000"], [specialist.wallet, "dead", "250000"], [specialist.wallet, "done", "250000"], [payer.address, "done", "765000"],
+    [payer.address, "done", "765000"], [lead.address, "done", "235000"], [specialist.wallet, "dead", "250000"], [specialist.wallet, "done", "250000"],
   ]);
   const accounts = accountsOf(d);
   const totals = accounts.report(periodOf({}), { task }).totals;
@@ -164,6 +160,6 @@ test("independent settlement loops racing equal payouts cannot release either sh
   await other.push();
   const result = paymentView(d.till.get(payment.id)!);
   assert.deepEqual([result.state, result.released, result.refunded], ["split", "500000", "750000"]);
-  assert.deepEqual(d.till.moves(payment.id).map((m) => m.tx), [result.agentTx, result.specialist?.tx, result.movedTx]);
+  assert.deepEqual(d.till.moves(payment.id).map((m) => m.tx), [result.refundTx, result.agentTx, result.specialist?.tx]);
   assert.deepEqual(await balances(), [250_000n, 250_000n, 1_500_000n, 0n, 0n, 0n]);
 });

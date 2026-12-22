@@ -60,6 +60,7 @@ export const paymentSchema = z.strictObject({
   refunded: units.describe("What has gone back to the payer so far."),
   settledTx: nullable(text),
   movedTx: nullable(text).describe("The latest transfer out of the till, including a refund."),
+  refundTx: nullable(text).optional().describe("With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed."),
 });
 
 export const fundSchema = z.strictObject({
