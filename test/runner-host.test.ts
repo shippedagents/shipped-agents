@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { zstdCompressSync } from "node:zlib";
 import { parseRunnerKeys } from "../src/runner/wire.ts";
 import { main, parseMaps } from "../runner/cli.ts";
-import { configSchema, deskRefusal, diskRefusal, loadConfig, machineRefusal } from "../runner/config.ts";
+import { configSchema, deskRefusal, diskRefusal, loadConfig, machineRefusal, RUNNER_USER } from "../runner/config.ts";
 import { homeOf, jobDir, socketsOf } from "../runner/home.ts";
 import { addImage, imageCheck, imageIdOf, removeImage, verifyImage } from "../runner/images.ts";
 import { loadKeys } from "../runner/keys.ts";
@@ -190,6 +190,29 @@ test("serve takes --map only with a scripted desk on this machine and SHIPPED_RU
   assert.match((await run("http://127.0.0.1:4100", {})).err, /https only/, "a plain http desk needs the test switch before anything else");
   const passed = await run("http://127.0.0.1:4100", { SHIPPED_RUNNER_TEST_DESK: "1" });
   assert.match(passed.err, /keys.sign\.pem is missing/, "the map is let through, and serve goes on to the keys");
+});
+
+test("a real desk is served only as the runner's own user; any other login serves only a test desk on this Mac", async () => {
+  const dir = scratch();
+  const root = join(dir, "h");
+  mkdirSync(root, { recursive: true });
+  const run = async (argv: string[], desk: string, user: string, extra: Record<string, string> = {}) => {
+    writeFileSync(join(root, "config.json"), JSON.stringify({ desk, cpus: 1, memoryMiB: 1024 }));
+    const err: string[] = [];
+    const code = await main(argv, { out: () => {}, err: (line) => err.push(line) }, { SHIPPED_RUNNER_HOME: root, SHIPPED_RUNNER_LOGS: join(dir, "logs"), ...extra }, user);
+    return { code, err: err.join("\n") };
+  };
+  const refused = await run(["serve"], "https://desk.shippedagents.com", "someone");
+  assert.equal(refused.code, 1);
+  assert.equal(refused.err, "The runner serves https://desk.shippedagents.com only as _shippedrunner, the hidden user deploy/runner/macos/install-user.sh makes, not as someone. Under any other login it serves only a test desk on this Mac.");
+  assert.match((await run(["serve"], "https://desk.shippedagents.com", RUNNER_USER)).err, /keys.sign\.pem is missing/, "as the runner's user, serve goes on to the keys");
+  assert.match((await run(["serve"], "http://127.0.0.1:4100", "someone", { SHIPPED_RUNNER_TEST_DESK: "1" })).err, /keys.sign\.pem is missing/, "a test desk on this Mac, under any login");
+  assert.equal((await run(["boot"], "https://desk.shippedagents.com", RUNNER_USER)).err, "No VM image is installed. Add one with: shipped-runner image add <dir>");
+  const bundle = join(dir, "shipped-runner.mjs");
+  writeFileSync(bundle, "");
+  const agent = await run(["install", "--bundle", bundle], "https://desk.shippedagents.com", "someone");
+  assert.equal(agent.code, 1);
+  assert.match(agent.err, /^The launchd agent runs the runner under this login, for a test desk on this Mac\. For https:\/\/desk\.shippedagents\.com, move the runner to its own user: sudo deploy\/runner\/macos\/install-user\.sh/);
 });
 
 test("the image check hashes once, then notices a file that changed", BOUNDED, async () => {

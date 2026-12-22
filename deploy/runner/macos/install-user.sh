@@ -84,6 +84,23 @@ free_id() {
   die "No id from 400 to 499 is free for the runner's user and group."
 }
 
+# Dies unless an existing id is in the range this script makes ids in: an account made elsewhere, at a low id such as
+# root's or staff's, would run the runner with what that id may do.
+in_range() {
+  case $2 in '' | *[!0-9]*) die "$1 has no numeric id." ;; esac
+  [ "$2" -ge 400 ] && [ "$2" -le 499 ] || die "$1 has id $2, outside 400 to 499 where this script makes it. Remove it, then run this again."
+}
+
+# Dies when the runner's user is in a group beyond its own and those every account is in, as macOS's nobody is.
+check_groups() {
+  local every group extra=
+  every=$(id -Gn nobody 2>/dev/null | tr ' ' '\n' | grep -vx nobody || printf 'everyone\nlocalaccounts\n_lpoperator\n')
+  for group in $(id -Gn "$RUNNER_USER"); do
+    if [ "$group" != "$RUNNER_USER" ] && ! grep -qx "$group" <<<"$every"; then extra="$extra $group"; fi
+  done
+  [ -z "$extra" ] || die "$RUNNER_USER is also in:$extra. Take it out of those groups, then run this again."
+}
+
 # A directory-service attribute, set only when it differs.
 ensure_attr() {
   local current
@@ -93,16 +110,18 @@ ensure_attr() {
   run dscl . -create "$1" "$2" "$3"
 }
 
-# A folder with its owner (user:group) and mode, each set only when it differs.
+# A folder with its owner (user:group) and mode, each set only when it differs. Folders in the runner's home are its
+# user's to change, so a symlink there is refused, never followed.
 ensure_dir() {
+  [ ! -L "$1" ] || die "$1 is a symlink. Remove it, then run this again."
   if [ ! -d "$1" ]; then
     run mkdir -p "$1"
-    run chown "$2" "$1"
+    run chown -h "$2" "$1"
     run chmod "$3" "$1"
     return
   fi
-  if [ "$(stat -f %Su:%Sg "$1")" != "$2" ]; then run chown "$2" "$1"; fi
-  if [ "$(stat -f %Lp "$1")" != "$3" ]; then run chmod "$3" "$1"; fi
+  if [ "$(stat -f %Su:%Sg "$1")" != "$2" ]; then run chown -h "$2" "$1"; fi
+  if [ "$(stat -f %Lp "$1")" != "$3" ]; then run chmod -h "$3" "$1"; fi
 }
 
 # A root-owned copy of a file, made only when the copy is missing, differs or has another owner or mode.
@@ -160,6 +179,7 @@ grep -q "$ENTITLEMENT" <<<"$(codesign -d --entitlements - "$vfkit" 2>/dev/null)"
 
 echo "The runner's user and group"
 if gid=$(dscl . -read "/Groups/$RUNNER_USER" PrimaryGroupID 2>/dev/null | awk '{print $2}') && [ -n "$gid" ]; then
+  in_range "group $RUNNER_USER" "$gid"
   note "group $RUNNER_USER is there, gid $gid"
 else
   gid=$(free_id)
@@ -169,6 +189,7 @@ fi
 ensure_attr "/Groups/$RUNNER_USER" RealName "Shipped runner"
 ensure_attr "/Groups/$RUNNER_USER" Password "*"
 if uid=$(id -u "$RUNNER_USER" 2>/dev/null); then
+  in_range "user $RUNNER_USER" "$uid"
   note "user $RUNNER_USER is there, uid $uid"
 else
   # Not the group's id either: a dry run has made no group to hold it.
@@ -185,6 +206,7 @@ ensure_attr "/Users/$RUNNER_USER" Password "*"
 if [ "$dry" = 0 ] && grep -q "is a member" <<<"$(dsmemberutil checkmembership -U "$RUNNER_USER" -G admin)"; then
   die "$RUNNER_USER is an admin. Take it out of the admin group, then run this again."
 fi
+if [ "$dry" = 0 ] || id "$RUNNER_USER" >/dev/null 2>&1; then check_groups; fi
 
 echo "The launchd agent of $owner"
 if launchctl print "gui/$owner_uid/$LABEL" >/dev/null 2>&1; then
@@ -200,22 +222,26 @@ if [ -e "$agent" ]; then run rm -f "$agent"; else note "no agent plist"; fi
 
 echo "The runner's home, $RUNNER_HOME"
 ensure_dir "$RUNNER_HOME" "$RUNNER_USER:$RUNNER_USER" 700
-if [ -e "$target" ]; then
+# Once moved, the folder is the runner's user's to change, and nothing in it is changed recursively again: a hard link
+# it planted would hand it the file linked to. So the operator's folder is made the runner's before the move, while
+# it is still in the operator's home, where the runner's user cannot reach it.
+if [ -e "$target" ] || [ -L "$target" ]; then
   [ ! -e "$from" ] || die "Both $from and $target exist. Move one aside, then run this again."
   note "the runner's folder is in $target"
-elif [ -d "$from" ]; then
+elif [ -d "$from" ] && [ ! -L "$from" ]; then
+  run chown -R "$RUNNER_USER:$RUNNER_USER" "$from"
   run mv "$from" "$target"
 else
   die "There is no runner folder at $from. Make the runner's keys first (shipped-runner keys), or name the folder with --from."
-fi
-if [ ! -d "$target" ] || [ -n "$(find "$target" \( ! -user "$RUNNER_USER" -o ! -group "$RUNNER_USER" \) -print -quit)" ]; then
-  run chown -R "$RUNNER_USER:$RUNNER_USER" "$target"
 fi
 if [ -d "$target" ]; then
   ensure_dir "$target" "$RUNNER_USER:$RUNNER_USER" 700
   for dir in jobs images tmp keys; do ensure_dir "$target/$dir" "$RUNNER_USER:$RUNNER_USER" 700; done
   for key in sign.pem seal.pem desk.secret; do
-    if [ -f "$target/keys/$key" ] && [ "$(stat -f %Lp "$target/keys/$key")" != 600 ]; then run chmod 600 "$target/keys/$key"; fi
+    file=$target/keys/$key
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then continue; fi
+    [ ! -L "$file" ] && [ -f "$file" ] && [ "$(stat -f %l "$file")" = 1 ] || die "$file is not a plain file with one link. Move it aside, then run this again."
+    if [ "$(stat -f %Lp "$file")" != 600 ]; then run chmod 600 "$file"; fi
   done
 else
   note "after the move: its folders 700 and its keys 600, each set only where it differs"
@@ -223,16 +249,21 @@ fi
 logs=$RUNNER_HOME/Library/Logs/shipped-runner
 ensure_dir "$RUNNER_HOME/Library" "$RUNNER_USER:$RUNNER_USER" 700
 ensure_dir "$RUNNER_HOME/Library/Logs" "$RUNNER_USER:$RUNNER_USER" 700
-if [ ! -e "$logs" ] && [ -d "$owner_home/Library/Logs/shipped-runner" ]; then
-  run mv "$owner_home/Library/Logs/shipped-runner" "$logs"
-  run chown -R "$RUNNER_USER:$RUNNER_USER" "$logs"
+old_logs=$owner_home/Library/Logs/shipped-runner
+if [ ! -e "$logs" ] && [ ! -L "$logs" ] && [ -d "$old_logs" ] && [ ! -L "$old_logs" ]; then
+  run chown -R "$RUNNER_USER:$RUNNER_USER" "$old_logs"
+  run mv "$old_logs" "$logs"
 fi
 ensure_dir "$logs" "$RUNNER_USER:$RUNNER_USER" 700
 
 echo "What the daemon runs, in $PREFIX"
-# Its parent is left as it is: on an Intel Mac, Homebrew owns the folders in /usr/local.
-if [ ! -d "$(dirname "$PREFIX")" ]; then run mkdir -p "$(dirname "$PREFIX")"; fi
+# Its parents are left as they are: on an Intel Mac, Homebrew owns the folders in /usr/local. Those this run makes are
+# listed in $PREFIX/made-folders, so the undo removes them once they are empty.
+made=
+for dir in /usr/local /usr/local/libexec; do [ -d "$dir" ] || made="$made$dir"$'\n'; done
+if [ -n "$made" ]; then run mkdir -p "$(dirname "$PREFIX")"; fi
 ensure_dir "$PREFIX" root:wheel 755
+if [ -n "$made" ]; then write_file "$PREFIX/made-folders" 644 "${made%$'\n'}"; fi
 install_file "$vfkit" "$PREFIX/vfkit" 755
 install_file "$node" "$PREFIX/node" 755
 install_file "$bundle" "$PREFIX/shipped-runner.mjs" 644

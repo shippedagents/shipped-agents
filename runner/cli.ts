@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { hostRefusal } from "../src/runner/wire.ts";
 import { pause, wallClock } from "./clock.ts";
-import { loadConfig, loopbackDesk, saveConfig } from "./config.ts";
+import { loadConfig, loopbackDesk, RUNNER_USER, saveConfig, serveRefusal } from "./config.ts";
 import { deskClient } from "./desk.ts";
 import { systemPolicy } from "./egress.ts";
 import { BUNDLE_NAME, homeOf, LABEL, type Home } from "./home.ts";
@@ -17,23 +17,27 @@ import { logger, type Log } from "./log.ts";
 import { ownAddresses } from "./own.ts";
 import { caffeinate, gib, processStart, thisMac, vfkitVersion } from "./machine.ts";
 import { DAEMON_PLIST, describe, installPlan, plistArguments, plistPath, plistText, runPlan, uninstallPlan } from "./plist.ts";
+import { bootCheck } from "./room.ts";
 import { realPath, realPaths, sandboxProfile } from "./sandbox.ts";
 import { runnerService } from "./service.ts";
-import { alive, clearLeftovers, readState, writeState } from "./state.ts";
+import { alive, clearLeftovers, readState, stopProcess, writeState } from "./state.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `shipped-runner runs Shipped Agents workrooms in VMs on this Mac.
 
   shipped-runner keys [--show-secret]      make the runner's keys and print SA_RUNNER_KEYS
   shipped-runner image add <dir>           check a VM image and install it
-  shipped-runner serve                     take work from the desk (launchd runs this)
+  shipped-runner serve                     take work from the desk, as ${RUNNER_USER} (launchd runs this)
   shipped-runner doctor [--desk]           check this install; --desk also sends the desk a beat
+  shipped-runner boot                      boot the installed image once, with no network and no work, then stop it
   shipped-runner status                    whether the runner serves, and its VMs
   shipped-runner stop [--now]              drain and stop; --now destroys live VMs first
   shipped-runner plist [--daemon <user>]   print the launchd agent, or the LaunchDaemon for the runner's own user
   shipped-runner sandbox                   print the sandbox profile the runner serves under
-  shipped-runner install [--bundle <file>] install the bundle, its sandbox profile and the launchd agent
+  shipped-runner install [--bundle <file>] install a launchd agent under this login, for a test desk on this Mac
   shipped-runner uninstall                 remove the launchd agent and the bundle
+
+A real desk is served only as ${RUNNER_USER}: sudo deploy/runner/macos/install-user.sh moves the runner there.
 
 Home: ${homeOf({}).root} (SHIPPED_RUNNER_HOME). Log: ${join(homeOf({}).logs, "runner.log")}.`;
 
@@ -77,9 +81,9 @@ export function mapRefusal(desk: string, env: NodeJS.ProcessEnv): string | null 
   return "--map is for a rehearsal against a scripted desk on this machine: it needs SHIPPED_RUNNER_TEST_DESK=1 and a desk at http://127.0.0.1. A runner with any other desk refuses it.";
 }
 
-async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io): Promise<number> {
+async function serve(home: Home, maps: string[], env: NodeJS.ProcessEnv, io: Io, user: string): Promise<number> {
   const config = loadConfig(home.config, thisMac, { testDesk: env.SHIPPED_RUNNER_TEST_DESK === "1" });
-  const refused = maps.length ? mapRefusal(config.desk, env) : null;
+  const refused = (maps.length ? mapRefusal(config.desk, env) : null) ?? serveRefusal(config.desk, user);
   if (refused) throw new Error(refused);
   const map = parseMaps(maps);
   const log = logger(home.logs, { echo: Boolean(process.stderr.isTTY) });
@@ -163,7 +167,7 @@ async function doctor(home: Home, withDesk: boolean, env: NodeJS.ProcessEnv, io:
   }
   const daemon = existsSync(DAEMON_PLIST);
   const plist = daemon ? DAEMON_PLIST : plistPath();
-  if (!existsSync(plist)) line("note", `The launchd agent is not installed (${plist}). Install it with: shipped-runner install`);
+  if (!existsSync(plist)) line("note", `The runner is not installed as a launchd job (${plist}). For a real desk: sudo deploy/runner/macos/install-user.sh; for a test desk on this Mac: shipped-runner install`);
   else {
     const text = readFileSync(plist, "utf8");
     const args = plistArguments(text);
@@ -180,6 +184,49 @@ async function doctor(home: Home, withDesk: boolean, env: NodeJS.ProcessEnv, io:
   }
   if (existsSync(home.stop)) line("note", `${home.stop} is in place: the runner takes no work and stays stopped.`);
   return failed ? 1 : 0;
+}
+
+/**
+ * Boots the installed image once, as the user and in the sandbox this runs as. The VM's pid is kept in boot.json while
+ * it runs, so a check that was cut short has its VM stopped by the next one; its console log is kept in the logs.
+ */
+async function boot(home: Home, env: NodeJS.ProcessEnv, io: Io, user: string): Promise<number> {
+  const config = loadConfig(home.config, thisMac, { testDesk: env.SHIPPED_RUNNER_TEST_DESK === "1" });
+  if (!config.image) throw new Error("No VM image is installed. Add one with: shipped-runner image add <dir>");
+  const image = join(home.images, config.image);
+  const broken = await verifyImage(image, config.image);
+  if (broken) throw new Error(broken);
+  const launcher = vfkitLauncher({ vfkit: config.vfkit, image, cpus: config.cpus, memoryMiB: config.memoryMiB, workDiskMiB: config.workDiskMiB, rootDiskMiB: config.rootDiskMiB, processStart });
+  const refused = await launcher.refusal();
+  if (refused) throw new Error(refused);
+  const record = join(home.root, "boot.json");
+  const dir = join(home.root, "boot");
+  if (existsSync(record)) {
+    const left = JSON.parse(readFileSync(record, "utf8")) as { pid: number; started: string };
+    if (!(await stopProcess(left, processStart))) throw new Error(`The VM of an earlier check (vfkit, pid ${left.pid}) did not stop.`);
+    rmSync(record, { force: true });
+  }
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(home.logs, { recursive: true, mode: 0o700 });
+  const kept = join(home.logs, "boot-console.log");
+  const stop = new AbortController();
+  const quit = () => stop.abort(new Error("The check was stopped."));
+  process.once("SIGINT", quit);
+  process.once("SIGTERM", quit);
+  io.out(`Booting image ${config.image} as ${user}, with no network and no work.`);
+  try {
+    const { bootMs, protocol } = await bootCheck(launcher, dir, {
+      signal: stop.signal,
+      keep: kept,
+      started: (vm) => writeFileSync(record, `${JSON.stringify({ pid: vm.pid, started: vm.started })}\n`, { mode: 0o600 }),
+    });
+    io.out(`ok    the VM booted in ${(bootMs / 1000).toFixed(1)} s, its guest speaks protocol ${protocol}, and it was stopped and deleted. Its console: ${kept}`);
+    return 0;
+  } finally {
+    process.off("SIGINT", quit);
+    process.off("SIGTERM", quit);
+    rmSync(record, { force: true });
+  }
 }
 
 async function status(home: Home, io: Io): Promise<number> {
@@ -224,7 +271,7 @@ async function stop(home: Home, now: boolean, io: Io): Promise<number> {
   return 0;
 }
 
-export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEnv = process.env, user = userInfo().username): Promise<number> {
   const [command, ...rest] = argv;
   const home = homeOf(env);
   try {
@@ -251,9 +298,10 @@ export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEn
       io.err(added ? `Installed image ${id}. The runner boots it from its next start.` : `Image ${id} was already installed, and it still matches its SHA256SUMS.`);
       return 0;
     }
-    if (command === "serve") return await serve(home, (parse(rest, { map: { type: "string", multiple: true } }).values.map as string[] | undefined) ?? [], env, io);
+    if (command === "serve") return await serve(home, (parse(rest, { map: { type: "string", multiple: true } }).values.map as string[] | undefined) ?? [], env, io, user);
     if (command === "doctor") return await doctor(home, Boolean(parse(rest, { desk: { type: "boolean" } }).values.desk), env, io);
     if (command === "status") return await status(home, io);
+    if (command === "boot") return await boot(home, env, io, user);
     if (command === "stop") return await stop(home, Boolean(parse(rest, { now: { type: "boolean" } }).values.now), io);
     if (command === "plist") {
       const { values } = parse(rest, { daemon: { type: "string" }, node: { type: "string" }, bundle: { type: "string" }, profile: { type: "string" }, "test-desk": { type: "boolean" } });
@@ -281,6 +329,10 @@ export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEn
       const uid = process.getuid!();
       const bundle = resolve((values.bundle as string | undefined) ?? defaultBundle());
       if (command === "install" && !existsSync(bundle)) throw new Error(`There is no bundle at ${bundle}. Build it with: npm run runner:bundle`);
+      if (command === "install") {
+        const { desk } = loadConfig(home.config, thisMac, { testDesk: true });
+        if (!loopbackDesk(desk)) throw new Error(`The launchd agent runs the runner under this login, for a test desk on this Mac. For ${desk}, move the runner to its own user: sudo deploy/runner/macos/install-user.sh --bundle <file> --node "$(command -v node)"`);
+      }
       const steps = command === "install" ? installPlan({ bundle, node: process.execPath, home, uid, profile: profileFor(home, process.execPath, home.profile) }) : uninstallPlan({ home, uid });
       runPlan(steps);
       for (const step of steps) io.out(describe(step));

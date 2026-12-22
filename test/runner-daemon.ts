@@ -1,7 +1,8 @@
 /**
  * The runner moved onto a hidden user of its own for real, on a throwaway CI Mac with passwordless sudo: the install
  * script runs, the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read this user's
- * files, a second run changes nothing, and the undo script puts everything back. No VM boots: hosted Apple Silicon
+ * files, a second run changes nothing, the undo refuses a folder the runner planted a hard link in, and otherwise
+ * copies the keys, settings and images back and removes the rest. No VM boots: hosted Apple Silicon
  * runners have no nested virtualization. CI's macOS job runs it; never run it on a Mac someone uses.
  *
  *   RUNNER_DAEMON=1 node --test test/runner-daemon.ts
@@ -9,7 +10,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { bundleRunner } from "../ops/runner-bundle.ts";
@@ -35,8 +36,9 @@ after(() => {
   for (const cleanup of cleanups.reverse()) cleanup();
 });
 
-test("the runner moves to its own user, serves as it in its sandbox, cannot read another user's files, and moves back", { timeout: 600_000 }, async () => {
+test("the runner moves to its own user, serves as it in its sandbox, cannot read another user's files, and comes back", { timeout: 600_000 }, async () => {
   const bundle = await bundleRunner();
+  const libexec = existsSync("/usr/local/libexec");
   const home = homeOf({});
   assert.equal(existsSync(home.root), false, "a fresh Mac");
   makeKeys(home.keys);
@@ -80,15 +82,30 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.equal(again.split("\n").some((line) => line.startsWith("+ ")), false, "a second run changes nothing");
   assert.equal(daemonPid(), pid, "and leaves the runner serving");
 
+  // A runner that was taken over plants a hard link to a root-owned file where the undo copies from.
+  const planted = `${RUNNER_HOME}/.shipped-runner/keys/sign.pem`;
+  assert.equal(as("/bin/mv", planted, `${planted}.kept`).status, 0);
+  assert.equal(as("/bin/ln", "/etc/hosts", planted).status, 0, "macOS lets a user hard-link a file it cannot write");
+  const refused = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  process.stdout.write(refused.stdout);
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /keys\/sign\.pem has another hard link; nothing was copied\.\n$/);
+  assert.equal(existsSync(home.root), false, "nothing came back");
+  assert.deepEqual([statSync("/etc/hosts").uid, statSync("/etc/hosts").nlink], [0, 2], "and /etc/hosts is still root's, linked as the runner left it");
+  assert.equal(as("/bin/rm", planted).status, 0);
+  assert.equal(as("/bin/mv", `${planted}.kept`, planted).status, 0);
+
   const undone = sudo(join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath);
   process.stdout.write(undone);
-  cleanups.push(() => void spawnSync("/bin/launchctl", ["bootout", `gui/${process.getuid!()}/${LABEL}`]));
+  assert.match(undone, /The runner is stopped, its keys, settings and images in /);
   assert.notEqual(spawnSync("/usr/bin/id", [USER]).status, 0, "the user is gone");
   for (const gone of [DAEMON_PLIST, PREFIX, RUNNER_HOME]) assert.equal(existsSync(gone), false, gone);
   assert.equal(statSync(home.root).uid, process.getuid!(), "the folder is back, this user's again");
+  assert.deepEqual(readdirSync(home.root).sort(), ["config.json", "images", "keys"], "state, jobs and tmp stayed behind");
   assert.equal(loadKeys(home.keys).pinned, keys.pinned, "with the same keys");
   assert.equal((JSON.parse(readFileSync(home.config, "utf8")) as { vfkit?: string }).vfkit, undefined, "and vfkit back to its default");
-  assert.ok(existsSync(plistPath()), "the launchd agent is installed again");
+  assert.equal(existsSync(plistPath()), false, "no launchd agent: the runner serves again only as its own user");
+  assert.equal(existsSync("/usr/local/libexec"), libexec, "/usr/local/libexec as it was before the install");
   const quiet = sudo(join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath);
   assert.equal(quiet, "The runner's own user is not installed: nothing to undo.\n");
 });

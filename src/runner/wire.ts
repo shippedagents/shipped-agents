@@ -120,7 +120,8 @@ export const beatAnswerSchema = z.strictObject({
   now: count,
   /**
    * The address the desk saw this beat come from: the network the runner sits behind, public side. The runner refuses
-   * it, and its IPv6 /64, as a destination, so no workroom reaches the router or a device behind it by that address.
+   * it, and an IPv6 one's /56, as a destination, so no workroom reaches the router or a device behind it by that
+   * address; without an IPv4 one in its latest answer the runner takes no work.
    */
   seen: z.string().max(45).nullable().optional(),
   /** Workrooms the runner holds that the desk no longer knows: the runner destroys them. */
@@ -166,8 +167,11 @@ export const openedSchema = z.strictObject({
 });
 export type Opened = z.infer<typeof openedSchema>;
 
-/** `own_address`: this machine, its network or the address it is seen from. `name_mismatch`: TLS or Host named another host. */
-export const REFUSED_REASONS = ["not_listed", "private_address", "own_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "name_mismatch", "proof"] as const;
+/**
+ * `own_address`: this machine, its network or the address it is seen from. `name_mismatch`: TLS or Host named another
+ * host. `no_ipv4`: the host has no IPv4 address, and workrooms reach the internet over IPv4 alone.
+ */
+export const REFUSED_REASONS = ["not_listed", "private_address", "own_address", "dns_failed", "port", "rate", "bytes", "connect_failed", "bad_request", "name_mismatch", "proof", "no_ipv4"] as const;
 
 export const egressSchema = z.strictObject({
   hosts: z.array(z.strictObject({ host: z.string().max(253), port: z.number().int().min(1).max(65_535), connections: count, bytesIn: count, bytesOut: count })).max(100),
