@@ -341,7 +341,7 @@ const SPANS: { file: string; from: string; to: string; reach: Failure["reach"] }
 ];
 
 function reachOf(file: string, text: string, index: number): Failure["reach"] {
-  if (file === "src/plan-hire.ts" || file === "src/priors.ts") return "mcp";
+  if (file === "src/plan-hire.ts") return "mcp";
   for (const span of SPANS.filter((s) => s.file === file)) {
     const from = text.indexOf(span.from);
     if (from < 0) throw new Error(`ops/docs-reference.ts: ${JSON.stringify(span.from)} is no longer in ${file}. Update SPANS.`);

@@ -588,51 +588,6 @@ test("find_agents applies minimum run samples and confirmed specialist counts be
   assert.equal(desk.requests.length, 3);
 });
 
-test("Priors credit is a separate, explicit mainnet read with an optional owner handoff", async () => {
-  const desk = fakeDesk();
-  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
-  const seen: string[] = [];
-  const priors: NonNullable<McpOptions["priors"]> = async (agentId) => {
-    seen.push(agentId);
-    return { agentId, chain: "eip155:4663", timestamp: 1234, block: 100, verdict: "no record", record: null, url: `https://priors.trade/agent?id=${agentId}` };
-  };
-  const mcp = await connected({ client, priors });
-  assert.equal((await call(mcp, "priors_credit", { agentId: "1&x=2" })).isError, true);
-  assert.deepEqual(seen, []);
-  const first = body(await call(mcp, "priors_credit", { agentId: "26970" }));
-  assert.equal(first.record, null);
-  assert.equal(first.ownerSetup, undefined);
-  assert.equal(first.autoRepay, undefined);
-  const own = body(await call(mcp, "priors_credit", { agentId: "42", ownerSetup: true }));
-  assert.equal(own.ownerSetup, "https://priors.trade/invite?id=42&bond=42#bond");
-  assert.equal(own.autoRepay.ownerReviewUrl, "https://go.priors.trade/account#ac-auto");
-  const dev = await connected({ client, priors, runtime: "scripted" });
-  assert.ok(!(await dev.listTools()).tools.some((t) => t.name === "priors_credit"));
-  assert.deepEqual(seen, ["26970", "42"]);
-  assert.ok(desk.requests.every((r) => r.method === "GET"));
-});
-
-test("Priors loan reviews require explicit ownership and reject extra fields before contacting Priors", async () => {
-  const desk = fakeDesk();
-  const client = createClient({ desk: "https://desk.test", fetch: desk.fetch });
-  const seen: unknown[] = [];
-  const prepare: NonNullable<McpOptions["prepare"]> = async (ask) => {
-    seen.push(ask);
-    throw new DeskError(409, "priors_not_ready", "No offer.");
-  };
-  const mcp = await connected({ client, prepare });
-  const loan = { agentId: "42", amount: "12.5", days: 7 };
-  for (const args of [loan, { ...loan, ownerConfirmed: false }, { ...loan, ownerConfirmed: true, days: 3 }, { ...loan, ownerConfirmed: true, privateKey: "refuse" }]) {
-    assert.ok((await call(mcp, "priors_prepare_borrow", args)).isError);
-  }
-  assert.ok((await call(mcp, "priors_prepare_repay", { ...loan, ownerConfirmed: true })).isError);
-  assert.deepEqual(seen, []);
-  assert.match(text(await call(mcp, "priors_prepare_borrow", { ...loan, ownerConfirmed: true })), /^priors_not_ready:/);
-  assert.match(text(await call(mcp, "priors_prepare_repay", { agentId: "42", ownerConfirmed: true })), /^priors_not_ready:/);
-  assert.deepEqual(seen, [{ action: "borrow", ...loan }, { action: "repay", agentId: "42" }]);
-  assert.equal(desk.payments.length, 0);
-});
-
 test("only seats enabled for recurring work can be scheduled from a signing MCP server", async () => {
   const desk = fakeDesk();
   const signer = recording(privateKeyToAccount(generatePrivateKey()));

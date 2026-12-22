@@ -418,10 +418,9 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 
 | Code | Example detail |
 | --- | --- |
-| `bad_agent_id` | Give a decimal lead agent ID. (and 1 more) |
+| `bad_agent_id` | Give a decimal lead agent ID. |
 | `bad_api_budget` | Give the API limit in USDG with up to six decimals. (and 2 more) |
 | `bad_minutes` | Choose a minute limit for this task. (and 1 more) |
-| `bad_priors_request` | Give an agent ID and an action. Borrowing needs a positive USDG amount and a term of 7, 14 or 30 days. |
 | `bad_request` | Choose product run to filter by specialist availability or run history. (and 1 more) |
 | `bad_resume` | The saved hire has different terms. Resume the original request or ask for a new quote. |
 | `bad_skills` | Choose up to 20 distinct catalog skill IDs. |
@@ -429,14 +428,11 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | `meter_unavailable` | Minute pricing requires a run on a desk that offers it. |
 | `model_key_refused` | This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key. |
 | `no_registry` | No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY. (and 1 more) |
-| `priors_not_ready` | Priors did not offer this action. Check the agent's line and open loans on Priors. |
-| `priors_unavailable` | The Priors record could not be checked. Try again later. (and 1 more) |
 | `signature_required` | Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: …. (and 2 more) |
 | `specialist_unavailable` | This desk does not offer specialists. |
 | `task_unavailable` | One-off tasks need a run on a desk that supports them. |
 | `unknown_hire` | This session started no hire with quote …. Start a new one. |
 | `verify_failed` | Verification could not run: … |
-| `wrong_chain` | Priors records are for Robinhood Chain only. |
 
 ### Codes an agent's own requests see
 
