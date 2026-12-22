@@ -462,12 +462,21 @@ jobs:
   # The runner service on a Mac like the one it serves from: its tests, the sandbox ones under sandbox-exec among them,
   # and its macOS scripts' dry runs and shellcheck. Then the move onto a hidden user of its own, done for real (sudo
   # needs no password here): the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read
-  # this one's files, and the undo script puts everything back. Hosted Apple Silicon runners have no nested
-  # virtualization, so no VM boots.
+  # this one's files, and the undo script puts everything back. No VM boots: hosted Apple silicon runners have no nested
+  # virtualization, and the image is arm64, which an Intel Mac cannot run. The Intel runner repeats the same tests for
+  # the hours GitHub has no Apple silicon machine; the runner itself serves from Apple silicon only.
   runner-macos:
-    name: Runner on macOS
-    runs-on: macos-15
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Runner on macOS
+            os: macos-15
+          - name: Runner on macOS (Intel)
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -482,6 +491,14 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Put vfkit where an Apple silicon Mac has it
+        # Homebrew lives in /usr/local on Intel. The runner, its tests and its scripts expect /opt/homebrew/bin/vfkit,
+        # and the install copies the real file behind the link.
+        if: runner.arch == 'X64'
+        run: |
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(brew --prefix)/bin/vfkit" /opt/homebrew/bin/vfkit
+          file -L /opt/homebrew/bin/vfkit
       - name: Test the runner
         # The runner service's own tests, by name: the desk's runner tests need anvil, which this job has no use for.
         run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-wire.test.ts test/runner-egress.test.ts test/runner-host.test.ts test/runner-service.test.ts test/runner-macos.test.ts test/runner-sandbox.test.ts test/runner-browser.test.ts test/runner-image.test.ts
