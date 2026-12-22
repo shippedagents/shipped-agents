@@ -266,7 +266,9 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
       return new Error(why);
     };
     try {
-      const by = Math.min(now() + settings.waitSeconds, until);
+      // The wait the hire was quoted, or less if the desk now offers less, so its timings hold whatever changed since.
+      const wait = Math.min(runner?.wait ?? settings.waitSeconds, settings.waitSeconds);
+      const by = Math.min(now() + wait, until);
       for (;;) {
         if (signal?.aborted) throw giveUp("The open was given up.");
         const chosen = room.state === "waiting" ? pick() : runners.get(room.runner!)!;
@@ -295,7 +297,7 @@ export function runnerLauncher({ settings, log = () => {}, now = () => Math.floo
           room.state = "waiting";
         }
         if (room.state === "taken" || room.state === "opened" || room.state === "closed") break;
-        if (now() >= by) throw giveUp(`No runner took the workroom within ${settings.waitSeconds} s.`);
+        if (now() >= by) throw giveUp(`No runner took the workroom within ${wait} s.`);
         await change(Math.min(5_000, (by - now()) * 1000), signal);
       }
       const takenBy = Date.now() + openedMs;

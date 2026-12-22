@@ -379,7 +379,7 @@ test("the rules check amounts against the caps, per payment and per task", () =>
   assert.equal(verdict("Make an API call to each seller's health endpoint and report the status codes."), null, "an API call is not a phone call");
 });
 
-const RUNNER = { sites: ["app.example.com", "shop.example.org"], hosts: ["api.app.example.com", "rpc.shop.example.org"], browser: true, secrets: ["TEST_USER", "TEST_PASSWORD"] };
+const RUNNER = { sites: ["app.example.com", "shop.example.org"], hosts: ["api.app.example.com", "rpc.shop.example.org"], browser: true, secrets: ["TEST_USER", "TEST_PASSWORD"], wait: 600 };
 const runnerHire = (brief: string, runner = RUNNER) => ({ ...terms({ brief, workroom: true }), runner });
 
 test("a runner hire is declined for each misuse of its browser and shell under its own code, and the same brief without a runner passes", () => {

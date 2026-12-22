@@ -2863,13 +2863,20 @@
                                     "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
                                   },
                                   "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                },
+                                "wait": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 3600,
+                                  "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
                                 }
                               },
                               "required": [
                                 "sites",
                                 "hosts",
                                 "browser",
-                                "secrets"
+                                "secrets",
+                                "wait"
                               ],
                               "additionalProperties": false
                             },
@@ -5395,13 +5402,20 @@
                                         "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
                                       },
                                       "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                    },
+                                    "wait": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 3600,
+                                      "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
                                     }
                                   },
                                   "required": [
                                     "sites",
                                     "hosts",
                                     "browser",
-                                    "secrets"
+                                    "secrets",
+                                    "wait"
                                   ],
                                   "additionalProperties": false
                                 },
@@ -7608,13 +7622,20 @@
                             "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
                           },
                           "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                        },
+                        "wait": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 3600,
+                          "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
                         }
                       },
                       "required": [
                         "sites",
                         "hosts",
                         "browser",
-                        "secrets"
+                        "secrets",
+                        "wait"
                       ],
                       "additionalProperties": false
                     },
@@ -11974,13 +11995,20 @@
                                           "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
                                         },
                                         "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                      },
+                                      "wait": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 3600,
+                                        "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
                                       }
                                     },
                                     "required": [
                                       "sites",
                                       "hosts",
                                       "browser",
-                                      "secrets"
+                                      "secrets",
+                                      "wait"
                                     ],
                                     "additionalProperties": false
                                   },
@@ -43641,13 +43669,20 @@
                           "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
                         },
                         "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                      },
+                      "wait": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3600,
+                        "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
                       }
                     },
                     "required": [
                       "sites",
                       "hosts",
                       "browser",
-                      "secrets"
+                      "secrets",
+                      "wait"
                     ],
                     "additionalProperties": false
                   },

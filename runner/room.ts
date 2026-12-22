@@ -1,5 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { once } from "node:events";
+import { copyFileSync, existsSync } from "node:fs";
 import { isIP, type Socket } from "node:net";
 import { guard } from "../src/net.ts";
 import { CHUNK_MAX, GUEST_LINE_MAX, guestHelloSchema, hostRefusal, openSecrets, PROOF_PATH, proofNames, RESERVED_NAMES, setupAnswerSchema, WAIT_MAX, ROOM_GRACE_SECONDS, type Closed, type Open, type Setup } from "../src/runner/wire.ts";
@@ -125,19 +126,46 @@ function parseLine<T>(line: string, schema: { safeParse(value: unknown): { succe
 }
 
 /**
+ * Boots the image once as a workroom's VM boots, with no network, no secrets and no work, and stops it once its guest
+ * says hello: how an operator sees a VM start under the runner's own user and sandbox, which CI cannot show. `started`
+ * hears of the VM as soon as it runs, so a check cut short can stop it later, and its console log is copied to `keep`
+ * before the VM's folder goes. Answers the boot time and the guest's protocol, or throws why the VM did not come up;
+ * the VM is stopped and its folder deleted either way.
+ */
+export async function bootCheck(launcher: VmLauncher, dir: string, { started = () => {}, keep, signal = new AbortController().signal, times = ROOM_TIMES }: { started?: (vm: Vm) => void; keep?: string; signal?: AbortSignal; times?: Pick<RoomTimes, "bootMs" | "setupMs"> } = {}): Promise<{ bootMs: number; protocol: number }> {
+  const began = Date.now();
+  const vm = await launcher.start({ instance: "boot-check", dir, egress: (socket) => socket.destroy() });
+  started(vm);
+  try {
+    const gone = vm.exited.then(() => Promise.reject(new Error("The VM stopped before it connected.")));
+    gone.catch(() => {});
+    const control = await until(within(Promise.race([vm.control, gone]), times.bootMs, `The VM did not connect within ${times.bootMs / 1000} s.`), signal);
+    control.on("error", () => {});
+    const hello = parseLine(await readLine(control, times.setupMs, signal), guestHelloSchema, "hello");
+    return { bootMs: Date.now() - began, protocol: hello.protocol };
+  } finally {
+    if (keep && existsSync(vm.console)) copyFileSync(vm.console, keep);
+    await vm.destroy();
+  }
+}
+
+/**
  * Whether `site` proves the client's control of it: https://<site>/.well-known/shipped-agents.txt names the client's
  * wallet. Fetched by the same rules as the workroom's own traffic: resolved here once, every address public and none of
  * them the Mac's own, and those answers pinned into the guard, so the fetch connects to an address checked here and
- * cannot resolve again. Answers why not, with the reason the egress summary counts, or null.
+ * cannot resolve again. Answers why not, with the reason the egress summary counts, or null. `ours` marks a failure on
+ * the runner's side, a name it could not resolve or a fetch that did not complete, which is not the client's to answer
+ * for: the desk checked the same proof when it quoted.
  */
-export async function proveSite(site: string, client: string, policy: Policy): Promise<{ reason: Reason; detail: string } | null> {
+export async function proveSite(site: string, client: string, policy: Policy): Promise<{ reason: Reason; detail: string; ours?: true } | null> {
   const where = `https://${site}${PROOF_PATH}`;
   const unfetched = (reason: Reason, why: string) => ({ reason, detail: `The proof file at ${where} could not be fetched: ${why}` });
   const mapped = policy.map.get(site);
   const answers = mapped ? [{ address: mapped.address, family: isIP(mapped.address) }] : await resolveChecked(site, policy, PROOF_RESOLVE_MS);
-  if (answers === "dns_failed") return unfetched("proof", `${site} could not be resolved.`);
+  if (answers === "dns_failed") return { ...unfetched("dns_failed", `${site} could not be resolved from the test machine.`), ours: true };
   if (answers === "private_address") return unfetched("private_address", `${site} resolves to an address outside the public internet.`);
   if (answers === "own_address") return unfetched("own_address", `${site} resolves to this machine, its network or the address it is seen from.`);
+  if (answers === "no_ipv4") return unfetched("no_ipv4", `${site} has no IPv4 address, and workrooms reach the internet over IPv4 only.`);
   const net = guard({
     limits: { maxBytes: PROOF_BYTES_MAX, timeoutMs: 15_000, idleMs: 10_000, requests: 1 },
     resolve: async () => answers,
@@ -148,7 +176,7 @@ export async function proveSite(site: string, client: string, policy: Policy): P
   try {
     response = await net.fetch(`https://${site}${mapped ? `:${mapped.port}` : ""}${PROOF_PATH}`, { headers: { accept: "text/plain" } });
   } catch (error) {
-    return unfetched("proof", (error as Error).message.slice(0, 120));
+    return { ...unfetched("connect_failed", (error as Error).message.slice(0, 120)), ours: true };
   }
   const refused = (detail: string) => ({ reason: "proof" as const, detail });
   if (!response.ok) return refused(`The proof file at ${where} answered ${response.status}.`);
@@ -342,7 +370,7 @@ export function startRoom(open: Open, deps: RoomDeps): Room {
       const proof = await until(proveSite(site, open.client, deps.policy), signal);
       if (!proof) continue;
       proxy.refuse(site, 443, proof.reason);
-      return { why: "refused", detail: proof.detail };
+      return { why: proof.ours ? "failed" : "refused", detail: proof.detail };
     }
     let secrets: Record<string, string> = {};
     if (open.secrets) {

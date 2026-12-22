@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 import { connect, type Socket } from "node:net";
 import { refusal, type Resolve } from "../src/net.ts";
 import { allowedHost, REFUSED_REASONS, type Egress } from "../src/runner/wire.ts";
-import type { OwnAddresses } from "./own.ts";
+import { ipv4Of, type OwnAddresses } from "./own.ts";
 import { helloName } from "./sni.ts";
 
 /**
@@ -11,7 +11,8 @@ import { helloName } from "./sni.ts";
  * port 443 or 80 (Node's fetch tunnels even plain http that way), or `GET`/`HEAD http://host/...` on port 80, as curl
  * and git send it. The host has to be one the workroom may reach (wire.allowedHost), exactly; the proxy resolves it
  * here, refuses it when any of its addresses is off the public internet or is the Mac's own (./own.ts), and connects to
- * the address it checked, so a DNS answer that changes in between cannot reach the Mac or its network.
+ * the first IPv4 address it checked, so a DNS answer that changes in between cannot reach the Mac or its network. A host
+ * with no IPv4 address is refused.
  *
  * What goes through has to be for that host too. A TLS tunnel's ClientHello has to name it (SNI), and a plain http
  * request's Host has to be it, so one allowed name cannot be used to reach another name served at the same address. A
@@ -190,8 +191,12 @@ export function answersRefusal(answers: readonly { address: string }[], policy: 
   return null;
 }
 
-/** Resolves `host` once, within `ms`, and answers its addresses when every one may be reached, or why not. */
-export async function resolveChecked(host: string, policy: Pick<Policy, "resolve" | "allow" | "own">, ms: number): Promise<{ address: string; family: number }[] | "dns_failed" | "private_address" | "own_address"> {
+/**
+ * Resolves `host` once, within `ms`, and answers its IPv4 addresses when every address it has may be reached, or why
+ * not. Workrooms dial IPv4 alone: over IPv6 a server would learn the Mac's prefix, and from it the router's
+ * internet-side address, which the runner has no way to learn and refuse.
+ */
+export async function resolveChecked(host: string, policy: Pick<Policy, "resolve" | "allow" | "own">, ms: number): Promise<{ address: string; family: 4 }[] | "dns_failed" | "private_address" | "own_address" | "no_ipv4"> {
   let answers: { address: string; family: number }[];
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -202,7 +207,13 @@ export async function resolveChecked(host: string, policy: Pick<Policy, "resolve
     clearTimeout(timer);
   }
   if (!answers.length) return "dns_failed";
-  return answersRefusal(answers, policy) ?? answers;
+  const refused = answersRefusal(answers, policy);
+  if (refused) return refused;
+  const ipv4 = answers.flatMap(({ address }) => {
+    const plain = ipv4Of(address);
+    return plain ? [{ address: plain, family: 4 as const }] : [];
+  });
+  return ipv4.length ? ipv4 : "no_ipv4";
 }
 
 /** `dial` opens the connection to the checked address; tests pass their own to see where it goes. */
@@ -221,6 +232,7 @@ export function egressProxy({ network, policy, limits = EGRESS_LIMITS, now = Dat
     own_address: (host) => `${host} resolves to this machine, its network or the address it is seen from.`,
     name_mismatch: (host) => `The connection named another host than ${host}.`,
     dns_failed: (host) => `${host} could not be resolved.`,
+    no_ipv4: (host) => `${host} has no IPv4 address, and workrooms reach the internet over IPv4 only.`,
     port: () => "The proxy opens ports 443 and 80 with CONNECT, and port 80 with GET or HEAD, and nothing else.",
     rate: () => `Too many connections: at most ${limits.connections} at once and ${limits.perMinute} a minute.`,
     bytes: () => "This workroom has used its network allowance.",

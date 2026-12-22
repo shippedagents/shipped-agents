@@ -211,7 +211,7 @@ async function main() {
   await once(desk, "listening");
   servers.push(desk as unknown as Server);
   const deskUrl = `http://127.0.0.1:${(desk.address() as AddressInfo).port}`;
-  // A watched run on a busy Mac: a smaller VM, held back only at critical memory pressure.
+  // A VM smaller than the default, so the rehearsal leaves room for other work, held back at critical memory pressure.
   writeFileSync(join(home, "config.json"), JSON.stringify({ desk: deskUrl, image, memoryMiB: 2048, pressureLevel: 4 }));
 
   // As launchd starts it: the bundle, `env -i`, sandbox-exec with the runner's own profile. The test site's

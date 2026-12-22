@@ -38,6 +38,7 @@ interface Armed {
 export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000, from = "86.12.34.56" }: { pinned: string; secret: Buffer; image: string; holdMs?: number; from?: string | null }) {
   const keys = parseRunnerKeys(pinned);
   const seen = new NonceCache();
+  let seenFrom = from;
   const rooms = new Map<string, Room>();
   const beats: Beat[] = [];
   const opened = new Map<string, Opened>();
@@ -117,7 +118,7 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000, from
     if (route === "beat") {
       const beat = beatSchema.parse(JSON.parse(body.toString("utf8")));
       beats.push(beat);
-      return answer(200, { now: Math.floor(Date.now() / 1000), seen: from, stale: beat.rooms.filter((i) => stale.has(i)), image });
+      return answer(200, { now: Math.floor(Date.now() / 1000), seen: seenFrom, stale: beat.rooms.filter((i) => stale.has(i)), image });
     }
     if (route === "work") {
       const ready = () => destroys.length > 0 || pending().length > 0;
@@ -199,6 +200,8 @@ export async function scriptedDesk({ pinned, secret, image, holdMs = 1_000, from
     authFailures,
     stale,
     offer: (open: Open | Record<string, unknown>) => void (offers.push(open), wake()),
+    /** The address the next beat answers say the runner is seen from, or null for none. */
+    seeFrom: (address: string | null) => void (seenFrom = address),
     destroy: (instance: string) => void (destroys.push(instance), wake()),
     /** Faults the next `times` requests on `route` that `when` picks. */
     fault: (route: Route, fault: Fault, { times = 1, when = () => true }: { times?: number; when?: (request: { offset: number; size: number }) => boolean } = {}) => void armed.push({ route, fault, times, when }),

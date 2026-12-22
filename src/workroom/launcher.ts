@@ -38,6 +38,8 @@ export interface RunnerOpen {
   browser: boolean;
   secrets: Record<string, string>;
   client: string;
+  /** The hire's quoted wait for the test machine, in seconds: the launcher waits no longer, nor longer than it now offers. */
+  wait?: number;
 }
 
 export interface OpenOptions {

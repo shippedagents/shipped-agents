@@ -87,6 +87,18 @@ test("a runner is live while its beats are fresh and boot the pinned image, and 
   }
 });
 
+test("an open waits the hire's quoted wait for a runner, and never longer than the desk now offers", BOUNDED, async () => {
+  const d = desk({ waitSeconds: 2 });
+  try {
+    const until = Math.floor(Date.now() / 1000) + 600;
+    const runner = (wait: number) => ({ network: null, browser: false, secrets: {}, client: CLIENT, wait });
+    await assert.rejects(d.launcher.open("task-1", undefined, { until, runner: runner(1) }), /^Error: No runner took the workroom within 1 s\.$/, "a wait quoted when the desk offered less");
+    await assert.rejects(d.launcher.open("task-2", undefined, { until, runner: runner(600) }), /^Error: No runner took the workroom within 2 s\.$/, "a wait quoted when the desk offered more");
+  } finally {
+    d.launcher.stop();
+  }
+});
+
 test("an open waits for a runner, and with none fails cleanly, raising the operator's alert while it waits", BOUNDED, async () => {
   const d = desk({ waitSeconds: 1 });
   try {
@@ -318,6 +330,11 @@ test("a workroom taken and never opened, or opened on another image, fails its o
     const third = (await d.runner.work(5)).opens[0]!;
     await d.runner.closed(third.instance, { why: "refused", detail: "app.example.com does not name this client in its proof file" });
     await assert.rejects(turned, (e: Error) => e instanceof OpenRefused && /^The runner refused to open the workroom: app\.example\.com does not name/.test(e.message));
+    // A site the test machine could not resolve fails the open as Shipped's, through the normal give-up, never the client's.
+    const lost = d.launcher.open("task-4", undefined, { until: Math.floor(Date.now() / 1000) + 600 });
+    const fourth = (await d.runner.work(5)).opens[0]!;
+    await d.runner.closed(fourth.instance, { why: "failed", detail: "The proof file at https://app.example.com/.well-known/shipped-agents.txt could not be fetched: app.example.com could not be resolved from the test machine." });
+    await assert.rejects(lost, (e: Error) => !(e instanceof OpenRefused) && /^The runner could not open the workroom \(failed.*could not be resolved from the test machine/.test(e.message));
   } finally {
     d.launcher.stop();
   }

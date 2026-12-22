@@ -1133,7 +1133,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const startedAt = saved ? saved.startedAt + (saved.heldAt === undefined ? 0 : now() - saved.heldAt) : now();
     const deadline = terms.product === "seat" ? null : terms.deadline;
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
-    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax, terms.runner ? (runnerSet?.waitSeconds ?? 0) : 0) : 0;
+    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax, terms.runner?.wait ?? 0) : 0;
     const cutoff = Math.min(startedAt + runSeconds(terms, settings.maxSeconds), deadline ? deadline - settings.margin - checks : Infinity);
     // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
     // to deliver come that much earlier.
@@ -1320,6 +1320,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       browser: machine?.browser ?? false,
       secrets: machine?.secrets.length ? (files?.secrets?.reveal(baseOf(task).quote_id) ?? {}) : {},
       client: getAddress(task.client),
+      ...(terms.runner ? { wait: terms.runner.wait } : {}),
     };
   }
 

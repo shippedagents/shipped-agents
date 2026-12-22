@@ -3,7 +3,7 @@ import { z } from "zod";
 
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
 export const DEFAULT_VFKIT = "/opt/homebrew/bin/vfkit";
-/** One VM at a time, by the owner's decision: the Mac is also someone's computer. */
+/** One VM at a time: the Mac is also someone's computer. */
 export const SLOTS_MAX = 1;
 const MIB = 1 << 20;
 
@@ -26,8 +26,8 @@ export const configSchema = z.strictObject({
   /** Below this much free disk the runner destroys its live VMs. */
   hardFloorGiB: z.number().int().min(6).max(10_000).default(6),
   /**
-   * The kernel's memory pressure level at which the runner takes no work: 4, critical, by the owner's decision, or 2,
-   * warning, where the Mac's own pressure guard starts stopping dev servers, for a stricter machine.
+   * The kernel's memory pressure level at which the runner takes no work: 4, critical, the default, or 2, warning, for
+   * a Mac that should give its memory to other work first.
    */
   pressureLevel: z.union([z.literal(2), z.literal(4)]).default(4),
   vfkit: z.string().regex(/^\/\S+$/, "vfkit is an absolute path.").default(DEFAULT_VFKIT),
@@ -35,6 +35,9 @@ export const configSchema = z.strictObject({
 export type Config = z.infer<typeof configSchema>;
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/** The hidden macOS user deploy/runner/macos/install-user.sh makes, the only one that serves a desk off this Mac. */
+export const RUNNER_USER = "_shippedrunner";
 
 /** Whether the desk is a plain http desk on this machine: the tests' and the rehearsal's scripted desk. */
 export function loopbackDesk(desk: string): boolean {
@@ -44,6 +47,16 @@ export function loopbackDesk(desk: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Why `user` may not serve `desk`, or null. A real desk is served only as the runner's own user, never under a person's
+ * login, where a workroom's runner would share that person's files and processes; any login serves a scripted desk on
+ * this Mac, for tests.
+ */
+export function serveRefusal(desk: string, user: string): string | null {
+  if (user === RUNNER_USER || loopbackDesk(desk)) return null;
+  return `The runner serves ${desk} only as ${RUNNER_USER}, the hidden user deploy/runner/macos/install-user.sh makes, not as ${user}. Under any other login it serves only a test desk on this Mac.`;
 }
 
 /**
