@@ -143,6 +143,9 @@ export async function bootCheck(launcher: VmLauncher, dir: string, { started = (
     control.on("error", () => {});
     const hello = parseLine(await readLine(control, times.setupMs, signal), guestHelloSchema, "hello");
     return { bootMs: Date.now() - began, protocol: hello.protocol };
+  } catch (error) {
+    const said = vm.said();
+    throw new Error(`${(error as Error).message}${said ? ` vfkit said: ${said}` : ""}`);
   } finally {
     if (keep && existsSync(vm.console)) copyFileSync(vm.console, keep);
     await vm.destroy();

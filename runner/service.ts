@@ -1,5 +1,6 @@
 import type { KeyObject } from "node:crypto";
 import { existsSync, statSync, truncateSync } from "node:fs";
+import { refusal } from "../src/net.ts";
 import { BEAT_SECONDS, NO_EGRESS, WAIT_MAX, type Open } from "../src/runner/wire.ts";
 import { backoff, pause, type Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
@@ -21,7 +22,10 @@ const ENDED_KEPT = 1_000;
 const LEFT_PAUSE_MS = 5_000;
 /** After one that offered only workrooms already running, which the desk offers until they report opened. */
 const HELD_PAUSE_MS = 1_000;
-/** Why the runner takes no work while the desk does not say the public IPv4 address it sees the runner from. */
+/**
+ * Why the runner takes no work while the desk does not say the public IPv4 address it sees the runner from. A private
+ * or reserved one does not count: it would be a proxy's or the LAN's, not the router's internet side.
+ */
 export const SEEN_MISSING = "The desk's last beat answer named no IPv4 address this Mac is seen from, so workrooms could reach the router.";
 /** How long `stop --now` waits for live workrooms to report their end before the runner exits anyway. */
 const STOP_WAIT_MS = 20_000;
@@ -129,7 +133,8 @@ export function runnerService(deps: ServiceDeps) {
     deskImage = answer.image;
     deps.policy.own.seen(answer.seen);
     const was = seenIPv4;
-    seenIPv4 = ipv4Of(answer.seen);
+    const ipv4 = ipv4Of(answer.seen);
+    seenIPv4 = ipv4 && refusal(ipv4) === null ? ipv4 : null;
     if (!seenIPv4 && (was || !answered)) log(was ? "error" : "warn", "seen_missing", { seen: answer.seen ?? null });
     answered = true;
     beaten();

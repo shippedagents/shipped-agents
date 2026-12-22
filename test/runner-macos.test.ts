@@ -97,6 +97,22 @@ test("the install script's dry run makes a hidden user with no admin, no passwor
   assert.equal(existsSync("/private/var/_shippedrunner"), false);
 });
 
+test("the install script refuses an operator's folder holding a hard-linked file or a symlink before it hands the folder over", { ...BOUNDED, skip: (!MAC || !existsSync(VFKIT) || installed) && "macOS with vfkit, with no runner user" }, async () => {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), "sar-mac-")));
+  dirs.push(scratch);
+  const bundle = await bundleRunner(join(scratch, "shipped-runner.mjs"));
+  for (const [what, plant] of [["a hard link", (from: string) => linkSync(join(scratch, "elsewhere"), join(from, "keys", "sign.pem"))], ["a symlink", (from: string) => symlinkSync("/etc/hosts", join(from, "keys", "sign.pem"))]] as const) {
+    const from = mkdtempSync(join(scratch, "runner-"));
+    mkdirSync(join(from, "keys"));
+    writeFileSync(join(scratch, "elsewhere"), "a file of the operator's\n");
+    plant(from);
+    const run = spawnSync("/bin/bash", [INSTALL, "--dry-run", "--bundle", bundle, "--node", process.execPath, "--from", from], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } });
+    assert.equal(run.status, 1, what);
+    assert.match(run.stderr, /keys\/sign\.pem is a symlink or a hard-linked file, which the chown would hand to _shippedrunner\./, what);
+    assert.equal(run.stdout.split("\n").some((line) => line.startsWith("+ chown -R")), false, `${what}: no chown`);
+  }
+});
+
 test("the undo script's dry run on a Mac without the runner's user says there is nothing to undo", { skip: (!MAC || installed) && "macOS, with no runner user" }, () => {
   const run = spawnSync("/bin/bash", [UNINSTALL, "--dry-run", "--node", process.execPath], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } });
   assert.equal(run.status, 0, run.stderr);
@@ -120,16 +136,30 @@ function runnerFolder(root: string): { src: string; image: string } {
   return { src, image };
 }
 
-const copyBack = (src: string, dst: string) => spawnSync("/bin/bash", [COPY_BACK, src, dst, userInfo().username, execFileSync("/usr/bin/id", ["-gn"], { encoding: "utf8" }).trim()], { encoding: "utf8" });
+const copyBack = (src: string, dst: string, check = false) => spawnSync("/bin/bash", [COPY_BACK, ...(check ? ["--check"] : []), src, dst, userInfo().username, execFileSync("/usr/bin/id", ["-gn"], { encoding: "utf8" }).trim()], { encoding: "utf8" });
 
 test("the undo copies back only the keys, the settings and the images, each a new file of the operator's, and leaves state, jobs and tmp behind", { skip: !MAC && "macOS" }, () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "sar-back-")));
   dirs.push(root);
   const { src, image } = runnerFolder(root);
+  // What a runner could set on its files to keep a hold on them: an extended attribute and an ACL.
+  for (const file of ["keys/sign.pem", "config.json"]) {
+    execFileSync("/usr/bin/xattr", ["-w", "com.example.planted", "yes", join(src, file)]);
+    execFileSync("/bin/chmod", ["+a", "everyone allow read,write", join(src, file)]);
+  }
   const dst = join(root, "back");
+  const check = copyBack(src, dst, true);
+  assert.deepEqual([check.status, check.stdout], [0, `  would copy 9 files into ${dst}\n`], check.stderr);
+  assert.equal(existsSync(dst), false, "--check copies nothing");
   const run = copyBack(src, dst);
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, `  copied 9 files into ${dst}\n`);
+  assert.deepEqual(readdirSync(root).filter((name) => name.includes("copying")), [], "the temporary folder was renamed into place");
+  for (const file of ["keys/sign.pem", "config.json", "keys"]) {
+    // macOS keeps com.apple.provenance on what a process writes; nothing of the runner's is left.
+    assert.deepEqual(execFileSync("/usr/bin/xattr", [join(dst, file)], { encoding: "utf8" }).split("\n").filter((name) => name && name !== "com.apple.provenance"), [], `${file} has no extended attributes`);
+    assert.doesNotMatch(execFileSync("/bin/ls", ["-led", join(dst, file)], { encoding: "utf8" }), /\n\s*\d+: /, `${file} has no ACL`);
+  }
   assert.deepEqual(readdirSync(dst).sort(), ["config.json", "images", "keys"]);
   assert.deepEqual(readdirSync(join(dst, "keys")).sort(), ["desk.secret", "seal.pem", "sign.pem"]);
   assert.deepEqual(readdirSync(join(dst, "images")), [image], "a half-added image stays behind");
@@ -160,11 +190,21 @@ test("the undo refuses a runner's folder with a symlink, a hard link or an odd n
     const { src, image } = runnerFolder(scratch);
     spoil(src, image);
     const dst = join(scratch, "back");
-    const run = copyBack(src, dst);
-    assert.equal(run.status, 1, what);
-    assert.match(run.stderr.trim(), refusal, what);
-    assert.equal(existsSync(dst), false, `${what}: nothing was made`);
+    // The undo's dry run sees the same refusal, from the same checks.
+    for (const check of [true, false]) {
+      const run = copyBack(src, dst, check);
+      assert.equal(run.status, 1, what);
+      assert.match(run.stderr.trim(), refusal, what);
+      assert.equal(existsSync(dst), false, `${what}: nothing was made`);
+    }
   }
+  // A copy that fails partway, past every check, leaves neither the new folder nor its temporary one.
+  const partway = mkdtempSync(join(root, "case-"));
+  const { src: unreadable } = runnerFolder(partway);
+  chmodSync(join(unreadable, "config.json"), 0o000);
+  const failed = copyBack(unreadable, join(partway, "back"));
+  assert.notEqual(failed.status, 0);
+  assert.deepEqual(readdirSync(partway).sort(), ["runner"], "no new folder, no temporary folder");
   // The folder itself a symlink to a real runner's folder.
   const real = runnerFolder(mkdtempSync(join(root, "case-"))).src;
   const linked = join(root, "linked");

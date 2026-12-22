@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, chmod, constants, open, stat } from "node:fs/promises";
-import { chmodSync, closeSync, mkdirSync, openSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -27,6 +27,8 @@ export interface Vm {
   readonly exited: Promise<void>;
   /** The file the VM's console goes to, which grows for as long as the guest prints. */
   readonly console: string;
+  /** The launcher's last word on the VM, such as why vfkit stopped, or null. */
+  said(): string | null;
   /** Stops the VM, SIGTERM and then SIGKILL, and deletes its folder. */
   destroy(): Promise<void>;
 }
@@ -84,6 +86,16 @@ export async function jobSockets(dir: string, egress: (socket: Socket) => void):
  */
 export const CMDLINE = "console=tty0 console=hvc0 root=/dev/vda rw quiet";
 export const consoleOf = (dir: string) => join(dir, "console.log");
+
+/** The last line vfkit wrote to its log in the job folder, cut to 200 characters, or null. */
+export function vfkitSaid(dir: string): string | null {
+  try {
+    const last = readFileSync(join(dir, "vfkit.log"), "utf8").trim().split("\n").at(-1)?.trim();
+    return last ? last.slice(0, 200) : null;
+  } catch {
+    return null;
+  }
+}
 const MIB = 1 << 20;
 
 /**
@@ -171,13 +183,19 @@ export function vfkitLauncher(options: VfkitOptions): VmLauncher {
         const pid = child.pid!;
         const exited = once(child, "exit").then(() => {});
         const started = await options.processStart(pid);
-        if (!started) throw new Error("vfkit exited as soon as it started. Its console log is in the job folder.");
+        if (!started) {
+          // Its log is complete once it has exited, which it has or is about to.
+          await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 2_000).unref())]);
+          const said = vfkitSaid(job.dir);
+          throw new Error(`vfkit exited as soon as it started${said ? `: ${said}` : "."}`);
+        }
         return {
           pid,
           started,
           control: sockets.control,
           exited,
           console: consoleOf(job.dir),
+          said: () => vfkitSaid(job.dir),
           async destroy() {
             const stopped = await stopProcess({ pid, started }, options.processStart, options.termMs === undefined ? {} : { termMs: options.termMs });
             sockets.close();

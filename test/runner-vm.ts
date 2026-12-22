@@ -101,6 +101,7 @@ export function scriptedLauncher({ behaviour = "supervisor", wallet = null, setu
         control: sockets.control,
         exited,
         console: consoleOf(job.dir),
+        said: () => null,
         async destroy() {
           await stopProcess({ pid, started }, processStart, { termMs: 2_000 });
           held.supervisor?.kill("SIGKILL");

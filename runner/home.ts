@@ -55,6 +55,9 @@ export function homeOf(env: NodeJS.ProcessEnv = process.env, user = homedir()): 
 /** A workroom's job folder: the first 12 hex characters of its instance are enough to tell live ones apart. */
 export const jobDir = (home: Pick<Home, "jobs">, instance: string) => join(home.jobs, instance.slice(0, 12));
 
+/** `shipped-runner boot`'s VM folder and the record of its VM, in the jobs folder, the one its sandbox lets it write. */
+export const bootOf = (home: Pick<Home, "jobs">) => ({ dir: join(home.jobs, "boot-check"), record: join(home.jobs, "boot-check.json") });
+
 /** The two sockets a VM's vsock ports are bridged to, refused when the path would be too long to bind. */
 export function socketsOf(dir: string): { control: string; egress: string } {
   const sockets = { control: join(dir, "c.sock"), egress: join(dir, "n.sock") };
