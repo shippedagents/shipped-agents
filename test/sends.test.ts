@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createTestClient, createWalletClient, getAddress, http, parseEther, type Address, type Hash, type PublicClient, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { confirm, connect, queued, SendError, shortOfGas, submit, type Chains } from "../src/chain.ts";
+import { confirm, connect, queued, replace, SendError, shortOfGas, submit, type Chains } from "../src/chain.ts";
 import { brokenAt, project } from "../src/checkpoints.ts";
 import { sender } from "../src/registry.ts";
 
@@ -214,6 +214,40 @@ test("a transaction stuck unmined is repriced at the same nonce and the queue ca
   assert.ok(landed.maxFeePerGas! > fee);
   const next = await confirm(reads, await submit(writes, account, { to: someone(), value: 1n }), quick);
   assert.equal((await reads.getTransaction({ hash: next.transactionHash })).nonce, 1);
+});
+
+test("a dropped transaction the node will not take back, its fee now under the base fee, is repriced at its nonce and lands", async () => {
+  const account = await fresh();
+  const writes = chains.writer(account);
+  const { original, fee, receipt } = await withoutMining(async () => {
+    const original = await submit(writes, account, { to: someone(), value: 1n });
+    const fee = (await reads.getTransaction({ hash: original })).maxFeePerGas!;
+    await testClient.dropTransaction({ hash: original });
+    // The base fee rises past the dropped version's maximum: broadcast again as it is, the node refuses it.
+    await testClient.request({ method: "anvil_setNextBlockBaseFeePerGas", params: [`0x${(fee + 1n).toString(16)}`] } as never);
+    const waiting = confirm(reads, original, { poll: 20, stuckAfter: 150, timeout: 10_000 });
+    let held: Hash | null = null;
+    for (let i = 0; !held && i < 250; i++) {
+      const pending = await testClient.request({ method: "txpool_content" } as never) as { pending: Record<string, Record<string, { hash: Hash }>> };
+      held = Object.values(pending.pending[getAddress(account.address)] ?? pending.pending[account.address.toLowerCase()] ?? {})[0]?.hash ?? null;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await testClient.mine({ blocks: 1 });
+    return { original, fee, receipt: await waiting };
+  });
+  assert.notEqual(receipt.transactionHash, original);
+  const landed = await reads.getTransaction({ hash: receipt.transactionHash });
+  assert.equal(landed.nonce, 0);
+  assert.ok(landed.maxFeePerGas! > fee);
+});
+
+test("a transaction already mined is never replaced, though this process still holds what it signed", async () => {
+  const account = await fresh();
+  const writes = chains.writer(account);
+  const hash = await submit(writes, account, { to: someone(), value: 1n });
+  await confirm(reads, hash, quick);
+  await assert.rejects(replace(reads, account, hash), (error: unknown) => error instanceof SendError && error.code === "unknown" && /mined already/.test(error.message));
+  assert.equal(await nonceOf(account.address), 1);
 });
 
 test("a receipt that never comes ends as unknown with the hash, not as a failure", async () => {
