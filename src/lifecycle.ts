@@ -11,7 +11,7 @@ import { keyWait, type ClientKeyError, type ModelKeys } from "./modelkeys.ts";
 /** Why a message last stopped for the client's key, as its holder reads it. */
 const stopOf = (why: ClientKeyError["why"] | null) => (why === "missing" ? ("lost" as const) : why);
 import { plural } from "./plural.ts";
-import { seatBill, termsOf as termsOfRow } from "./quote.ts";
+import { privateHire, seatBill, termsOf as termsOfRow } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
 import type { Till } from "./settlement.ts";
 import { notebookRoot, type Notebook } from "./notes.ts";
@@ -570,6 +570,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         caps: own ? { model: own.model.toString(), spend: own.spend.toString(), allSeats: wallet === null ? null : wallet.toString() } : null,
         ...(keyed ? { modelKey: { month: current && ownKeyMonth(store, current) ? ("own" as const) : ("desk" as const), storedAt: key?.storedAt ?? null, checkedAt: key?.checkedAt ?? null, waitsUntil: key ? null : keyWait(modelKeys?.gone({ kind: "seat", id: h.agent_id }) ?? null, Infinity, at), stopped: stopOf(modelKeys?.stopOf({ kind: "seat", id: h.agent_id }) ?? null) } } : {}),
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
+        grokQa: month ? privateHire(termsOf(store.tasks.get(month.task_id)!)) : false,
         next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
       };
     },

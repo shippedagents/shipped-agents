@@ -440,66 +440,6 @@ test("the routes serve HTML and JSON with caching headers, the ledger export wit
   assert.equal((await app.request("/products/nope")).status, 404);
 });
 
-test("the public Priors check is opt-in and separate from the work record", async () => {
-  const calls: string[] = [];
-  const snapshot = { query: { agent: 2 }, block: 142120902, timestamp: 1797708912, attestations: { chain: "eip155:4663" } };
-  const entry = { agentId: 2, record: { loansRepaid: 3, activeLoans: 1, defaulted: false, frozen: true, ownerDefaulted: true } };
-  const answers = [
-    { ...snapshot, verdict: "repaid", agents: [entry] },
-    { ...snapshot, verdict: "no record", agents: [] },
-    { ...snapshot, verdict: "untrusted", agents: [] },
-  ];
-  const fetchPriors: typeof fetch = async (url) => {
-    calls.push(String(url));
-    return Response.json(answers.shift());
-  };
-  const app = new Hono();
-  const site = build({ config: configWith(config, { dev: false, chainId: 4663 }), fetchPriors });
-  mountRecord(app, { site, record });
-  const path = "/agents/2/priors";
-  const page = await (await app.request("/agents/2")).text();
-  assert.ok(page.includes(`href="${path}" rel="nofollow"`));
-  assert.doesNotMatch(await (await app.request("/agents/2/data.json")).text(), /priors/i);
-  assert.equal((await app.request("/agents/99/priors")).status, 404);
-  assert.equal((await app.request("/agents/02/priors")).status, 404);
-  assert.equal((await app.request(path, { method: "HEAD" })).status, 204);
-  assert.equal((await app.request(path, { headers: { "sec-purpose": "prefetch" } })).status, 204);
-  assert.equal(calls.length, 0);
-
-  const check = await app.request(path);
-  assert.equal(check.status, 200);
-  assert.match(check.headers.get("cache-control")!, /^public, max-age=30/);
-  assert.equal(check.headers.get("referrer-policy"), "no-referrer");
-  const body = await check.text();
-  assert.ok(body.includes('href="/agents/2"') && body.includes('href="https://priors.trade/agent?id=2"'));
-  assert.doesNotMatch(body, /priors.trade\/invite|#bond/);
-  const summary = text(body);
-  for (const line of ["Loans repaid 3", "Open loans 1", "frozen", "default by the current owner", "block 142120902"]) assert.ok(summary.includes(line));
-  assert.deepEqual(calls, ["https://priors.trade/api/check?agent=2"]);
-
-  const none = await app.request(path);
-  assert.equal(none.status, 200);
-  assert.match(await none.text(), /no loan record/);
-  const failed = await app.request(path);
-  assert.equal(failed.status, 502);
-  assert.equal(failed.headers.get("cache-control"), "no-store");
-  const message = await failed.text();
-  assert.match(message, /could not read the Priors record/);
-  assert.doesNotMatch(message, /untrusted|no loan record/);
-});
-
-test("development desks and other chains never ask Priors about an agent", async () => {
-  let calls = 0;
-  for (const settings of [{ dev: true, chainId: 4663 }, { dev: false, chainId: 31337 }]) {
-    const site = build({ config: configWith(config, settings), fetchPriors: async () => { calls++; return Response.error(); } });
-    const app = new Hono();
-    mountRecord(app, { site, record });
-    assert.doesNotMatch(await (await app.request("/agents/2")).text(), /priors/i);
-    assert.equal((await app.request("/agents/2/priors")).status, 404);
-  }
-  assert.equal(calls, 0);
-});
-
 test("a blocked payee named in the config never appears on a page, in a JSON twin or in an export", async () => {
   const views = build();
   const app = new Hono();

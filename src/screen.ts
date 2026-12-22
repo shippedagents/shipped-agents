@@ -10,6 +10,7 @@ import type { Note } from "./log.ts";
 import type { Advice, Unreviewed } from "./shapes.ts";
 import type { AssetRule, Policy } from "./policy.ts";
 import { keysOut } from "./deskkey.ts";
+import { DeskError } from "./errors.ts";
 import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import { SCREEN_READS, SCREEN_READS_PARTS, type ScreenTerms, type Terms } from "./quote.ts";
 import { CODE_HOSTS } from "./runner/wire.ts";
@@ -657,7 +658,11 @@ const sentence = (text: string) => {
  * verdicts are kept in memory for ten minutes, by wallet and draft hash, so asking again unchanged costs no review.
  * `scripted`: the desk's script stands in for the model, and the rules are the whole review.
  */
-export function createScreen({ db, api, policy, verifyForecast, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, runner = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; verifyForecast?: (terms: Terms) => Promise<boolean>; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; runner?: boolean; log?: Note; now?: () => number }) {
+/**
+ * `verifyForecast` checks a signed job against its pinned commission before review. It is required, and a screen built
+ * with null refuses every signed job, so leaving it out can never turn the commission check off.
+ */
+export function createScreen({ db, api, policy, verifyForecast, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, runner = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; verifyForecast: ((terms: Terms) => Promise<boolean>) | null; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; runner?: boolean; log?: Note; now?: () => number }) {
   db.exec(DB);
   const version = runner ? RUNNER_VERSION : VERSION;
   const system = systemOf(runner);
@@ -861,6 +866,7 @@ export function createScreen({ db, api, policy, verifyForecast, settings = scree
     if (typeof tight !== "boolean") return tight;
     if (!api) return NO_KEY;
     // Verify each signed job again even on a cache hit. Neither drafts nor parts inherit this context.
+    if (!counted && terms.signs && !verifyForecast) throw new DeskError(503, "commission_unavailable", "This desk cannot verify signed jobs, so it reviews none. Nothing was charged.");
     const forecast = !counted && !!terms.signs && !!verifyForecast && await verifyForecast(terms);
     const key = keyOf(terms, forecast);
     const hit = cached(key);

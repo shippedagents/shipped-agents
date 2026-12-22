@@ -773,3 +773,53 @@ test("the approved Reader can accept and deliver under the ZENI hold after the f
   assert.equal(row.deliverable, report.statement.reportHash);
   assert.deepEqual(state.calls, ["screen", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
 });
+
+/** The Reader's ZENI job as the first ZENI test sets it up, with `change` to the settings, the desk's policy or the worker. */
+function readerSetup(t: TestContext, { settings: over = {}, blocked = [] as string[], own = true } = {}) {
+  const fixture = setup(t);
+  const { state, ctx, row, raw, dataDir, chain, gateway, api } = fixture;
+  const { id: job, wallet, poster, agentId, name, origin, reward, bond, paramsHash, created, deadline, reservedUntil } = zeniJob;
+  state.now = reservedUntil - 900;
+  const settings = boardSettings(JSON.stringify({ ...raw, origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", name, agentId, wallet, poster, ...over }));
+  assert.ok(!("mode" in settings));
+  const agent = { id: BigInt(agentId), account: { address: wallet }, row: { kind: "pool", status: "idle" } };
+  const context = { ...ctx, config: { ...ctx.config, blocked }, pool: { ...ctx.pool, get: () => agent } };
+  Object.assign(row, { job, paramsHash, created, deadline });
+  const holds: string[] = [];
+  gateway.job = async () => ({ id: job, status: "open", deadline, params, paramsHash, reward, reservedFor: holds.shift() ?? name, reservedUntil });
+  chain.funded = async () => {};
+  chain.allowance = async (id) => id === job ? state.approved : 0n;
+  const send = chain.send;
+  chain.send = async (who, call, reserve, signed) => {
+    await send(who, call, reserve, signed);
+    if (call.operation === "approve") state.approved = bond;
+  };
+  const open = () => boardWorker(context as never, settings, chain, gateway, api as never, () => state.now, own ? {
+    path: join(dataDir, "reader.sealed"), enrolled: created - 3600, verifyZeni: async () => "Report the change in completed orders.",
+  } : undefined);
+  return { ...fixture, open, holds, request: { ...draft, job, paramsHash } };
+}
+
+test("the ZENI job is the approved Reader's alone, refused while the desk blocks its token, and held to its name up to the approval", async (t) => {
+  const job = zeniJob.id;
+  // Another name, or a desk without the Reader's own journal, cannot take it.
+  for (const options of [{ settings: { name: "Reader" } }, { own: false }]) {
+    const { open, state } = readerSetup(t, options);
+    if (options.own !== false) await open().run(enroll);
+    await assert.rejects(open().run({ action: "inspect", job }), /Only the approved Reader may take this ZENI assignment/, JSON.stringify(options));
+    assert.deepEqual(state.calls.filter((c) => c !== "login"), []);
+  }
+  const blocked = readerSetup(t, { blocked: [zeniJob.token] });
+  await blocked.open().run(enroll);
+  await assert.rejects(blocked.open().run({ action: "inspect", job }), /ZENI token policy/);
+
+  // The hold moves to another name after the ticket: the bond is never approved.
+  const { open, state, holds, request } = readerSetup(t);
+  const reader = open();
+  await reader.run(enroll);
+  const report = await reader.run(request) as { reviewHash: Hash };
+  state.now = zeniJob.reservedUntil - 600;
+  holds.push(zeniJob.name, "Another Reader");
+  await assert.rejects(open().run({ action: "accept", job, reviewHash: report.reviewHash }), /reservation/);
+  assert.ok(!state.calls.includes("approve"), "no approval was sent");
+});

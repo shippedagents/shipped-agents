@@ -1123,6 +1123,20 @@ it("seat notes: none at first, each listed and opened, all exported as one file,
   await page.getByText(/^prices · /).click();
   await page.getByText("The notebook has no note with that name.").waitFor({ timeout: 20_000 });
   assert.deepEqual(world.notes(seatId).list(), ["weekly-sellers"]);
+
+  // A seat that cannot run Grok QA, as a public one cannot, offers no place for its credentials.
+  await page.route(/\/v1\/seats\/\d+$/, async (route) => {
+    const request = route.request();
+    const headers = { ...request.headers() };
+    delete headers["accept-encoding"];
+    const response = await world.fetcher()(request.url(), { method: request.method(), headers });
+    await route.fulfill({ status: response.status, json: { ...((await response.json()) as object), grokQa: false } });
+  });
+  await page.reload();
+  await reopenConsole(page);
+  await seatTab(page, "Secrets");
+  await page.locator("#secret-skill").waitFor({ timeout: 20_000 });
+  assert.equal(await page.locator('#secret-skill option[value="shipped-grok"]').count(), 0);
   assert.deepEqual(problems, []);
   await context.close();
 });

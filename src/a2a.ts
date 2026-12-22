@@ -74,19 +74,22 @@ const usdg = (units: string) => formatUnits(BigInt(units), 6);
 function signStep(quote: QuoteView) {
   const how = `Sign typedData with the client wallet (EIP-712), then send a message on this task with a data part { "signature": "0x…" }.`;
   if ("pay" in quote.next) return `${how} Its answer holds the x402 payment requirement for ${usdg(quote.terms.price.amount)} USDG on Robinhood Chain; send the signed payment back as { "signature", "payment": <x402 PaymentPayload> }, or POST it to ${quote.next.pay}. The quote is open until ${new Date(quote.terms.validUntil * 1000).toISOString()}.`;
-  return `${how} The agent then opens the Shipped job, and you check it against the agreement and fund its price, as the funding artifact's how says. The agent posts its bond once your payment lands. The quote is open until ${new Date(quote.terms.validUntil * 1000).toISOString()}.`;
+  return `${how} The agent then opens the Shipped job, and you check it against the agreement and fund its price, as the funding artifact's how says. ${bondLine(quote.terms.review?.workerBond)} The quote is open until ${new Date(quote.terms.validUntil * 1000).toISOString()}.`;
 }
+
+/** What happens once the client's payment lands: the agent posts its bond, or, on a job with none, takes the job. */
+const bondLine = (bond?: string) => (bond === "0" ? "The agent takes the job once your payment lands; it posts no bond." : "The agent posts its bond once your payment lands.");
 
 /** A desk task as the A2A state a client acts on. A job's delivery waits for its reviewer, so it is not complete yet. */
 function stateOf(t: TaskView): { state: State; say: string } {
-  const ending = endingLine(t);
+  const ending = endingLine(t, t.review);
   switch (t.state) {
     case "paying":
       return { state: "working", say: "The payment is settling. The engagement opens once it lands." };
     case "opening":
       return { state: "working", say: t.product === "job" ? "The engagement is recorded and the agent is opening the Shipped job." : "The payment settled and the engagement is being recorded." };
     case "awaiting_funds":
-      return { state: "input-required", say: `Job ${t.jobId} is open. Check it against the agreement and fund its price, as the funding artifact's how says; the agent posts its bond once your payment lands.` };
+      return { state: "input-required", say: `Job ${t.jobId} is open. Check it against the agreement and fund its price, as the funding artifact's how says. ${bondLine(t.review?.workerBond ?? t.fund?.agreement.minWorkerBond)}` };
     case "working":
       return { state: "working", say: t.product === "seat" ? "The seat is active. Instruct it over the seat API." : "The agent is working." };
     case "delivered":

@@ -204,6 +204,7 @@ function workerIn(w: World, driver: Driver, extra: { jobSkill?: (pins: readonly 
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
+    pause: null,
     config,
     chains: w.chains,
     store: w.store,
@@ -810,30 +811,34 @@ test("a concede held up by the agent's stuck transaction names it, replaces it a
   }
 });
 
-test("a concede held up by the agent's pinned buy waits for it and never raises the buy's fixed gas price", async () => {
-  const w = await world();
-  const now = Math.floor(Date.now() / 1000);
-  const agent = agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => ({ id, tx: { hash: `0x${"c5".repeat(32)}` } }) });
-  const buyTx: Hash = `0x${"6b".repeat(32)}`;
-  unmined.set(buyTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 350_000n, maxFeePerGas: 25_000_000n, maxPriorityFeePerGas: 0n });
-  const rows = [{ chain_id: 4663, tx: buyTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "holding", task_id: null, agent_id: "1", state: "sent", at: now - 3_600 }];
-  const gas = { settled: () => {}, versions: () => rows } as never;
-  const id = taskIn(w, "1", { product: "job", jobId: "54", deadline: now + 86_400, bond: 1_000_000n });
-  pendingTxs = 1;
-  broadcast.length = 0;
-  try {
-    const { worker } = workerIn(w, ending, { gas, clock: () => now });
-    for (let i = 0; i < 3; i++) {
-      due_(w, id);
-      await worker.tick();
+for (const [purpose, sent, named] of [["holding", "a holding send", /It is a pinned buy, whose gas price the desk never raises/], ["sale", "a sale send", /It is the Reader's approval for a reward sale, whose gas price the desk never raises: read it with ops otc status/]] as const) {
+  test(`a concede held up by the agent's ${purpose === "holding" ? "pinned buy" : "reward sale approval"} waits for it and never raises its fixed gas price`, async () => {
+    const w = await world();
+    const now = Math.floor(Date.now() / 1000);
+    const agent = agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => ({ id, tx: { hash: `0x${"c5".repeat(32)}` } }) });
+    const buyTx: Hash = `0x${"6b".repeat(32)}`;
+    unmined.set(buyTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 350_000n, maxFeePerGas: 25_000_000n, maxPriorityFeePerGas: 0n });
+    const rows = [{ chain_id: 4663, tx: buyTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose, task_id: null, agent_id: "1", state: "sent", at: now - 3_600 }];
+    const gas = { settled: () => {}, versions: () => rows } as never;
+    const id = taskIn(w, "1", { product: "job", jobId: "54", deadline: now + 86_400, bond: 1_000_000n });
+    pendingTxs = 1;
+    broadcast.length = 0;
+    try {
+      const { worker } = workerIn(w, ending, { gas, clock: () => now });
+      for (let i = 0; i < 3; i++) {
+        due_(w, id);
+        await worker.tick();
+      }
+      assert.equal(broadcast.length, 0, `${sent} is never replaced`);
+      const detail = worker.jobAlerts().find((a) => a.kind === "concede_failing")!.detail;
+      assert.match(detail, new RegExp(`at nonce 0, ${sent}, ${buyTx}`));
+      assert.match(detail, named);
+    } finally {
+      pendingTxs = 0;
+      unmined.clear();
     }
-    assert.equal(broadcast.length, 0, "a pinned buy is never replaced");
-    assert.match(worker.jobAlerts().find((a) => a.kind === "concede_failing")!.detail, /It is a pinned buy, whose gas price the desk never raises/);
-  } finally {
-    pendingTxs = 0;
-    unmined.clear();
-  }
-});
+  });
+}
 
 test("the client is told the amount a concede credited, and nothing moved when the job held nothing", () => {
   assert.equal(conceded(11_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 11 USDG to your wallet there, your 10 USDG payment and the agent's 1 USDG bond; withdraw it from there.");
@@ -2809,7 +2814,7 @@ test("a private seat takes Grok QA only from a signed message and isolates the r
   ]);
   const body = await calls[1]!.json() as { text: string };
   assert.deepEqual(Object.keys(body), ["text"]);
-  for (const expected of ["1440x900", "390x844", "returning visit", "screenshot", "video", "console errors", "failed requests", "practice fill"]) assert.ok(body.text.includes(expected));
+  for (const expected of ["1440x900", "390x844", "returning visit", "screenshot", "video", "console errors", "failed requests", "clearly simulated"]) assert.ok(body.text.includes(expected));
   assert.ok(!body.text.includes(client));
   const record = JSON.stringify([task.report, task.deliverable, openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines()]);
   for (const secret of [key, url]) assert.ok(!record.includes(secret));
@@ -2932,7 +2937,7 @@ test("Grok Build keeps each launch with its seat and checks key rotation before 
       run.agentId = ((await req.clone().json()) as { agentId: string }).agentId;
       return Response.json({ agent: { id: run.agentId }, run });
     }
-    if (req.url.endsWith("/runs?limit=2")) {
+    if (req.url.endsWith("/runs?limit=1")) {
       if (rotate) vault.put("7", "shipped-grok", "BUILD_KEY", "rotated-key");
       return Response.json({ items: [run], nextCursor: null });
     }

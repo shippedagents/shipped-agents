@@ -81,7 +81,7 @@ async function hiredJob(visibility: "public" | "parties" = "parties") {
 
 const agent = () => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account: h.agent, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
 const workerWith = (driver: ReturnType<typeof model>["driver"]) => {
-  const worker = createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+  const worker = createWorker({ pause: null, config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
   return {
     ...worker,
     async tick() {

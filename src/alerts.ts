@@ -14,7 +14,7 @@ import type { Store } from "./store.ts";
 
 /** What the worker raises about its jobs. */
 export type JobAlertKind = "job_made_good" | "part_refund" | "funding" | "concede_failing" | "delivery_stuck";
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "part_refund" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "runner_offline" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open" | "bond_pool";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "part_refund" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "runner_offline" | "board_stopped" | "board_cap" | "board_job" | "model_key_moved" | "model_key_last" | "model_keys_out" | "model_key_refused" | "stop_failing" | "holding_short" | "holding_open" | "bond_pool" | "funding_unread";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -142,6 +142,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   // A condition raised before a restart that cleared meanwhile is sent as cleared; one that still holds is not raised again.
   let raised = new Map((store.db.prepare("select alert from alert_raised").all() as { alert: string }[]).map((r) => JSON.parse(r.alert) as Alert).map((a) => [a.key, a]));
   let needs: { at: number; list: Need[] } | null = null;
+  /** The funding pass that failed, while it fails: the wallets' balances, and so what they can take on, are unknown. */
+  let unread: { since: number; error: string } | null = null;
   let checkedAt: number | null = null;
 
   async function current(): Promise<Alert[]> {
@@ -165,14 +167,25 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     for (const r of pool.rotations()) {
       if (at - r.startedAt >= ROTATION_STOPPED) alerts.push({ kind: "rotation_stopped", key: `rotation:${r.agentId}`, detail: `Agent ${r.agentId}'s wallet rotation began at ${formatTime(r.startedAt)} and has not finished, so the agent takes no new work. Run ops rotate ${r.agentId} again: it carries on from the step it reached.`, since: r.startedAt });
     }
-    // An open need is read again every pass, so it clears as soon as the money arrives.
-    if (!needs || needs.list.length || at - needs.at >= FUNDING_EVERY) {
+    // An open need, or balances that could not be read, are read again every pass, so either clears as soon as it can.
+    if (!needs || needs.list.length || unread || at - needs.at >= FUNDING_EVERY) {
       const prior = needs?.list ?? [];
-      needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
+      needs = {
+        at,
+        list: await funding().then((list) => {
+          unread = null;
+          return list;
+        }, (error: Error) => {
+          log.warn("alerts: funding needs not read", { error });
+          unread ??= { since: at, error: String(error?.message ?? error).slice(0, 200) };
+          return prior;
+        }),
+      };
     }
     const read = needs.at;
     members.clear();
     alerts.push(...fundingAlerts(needs.list, (key) => raised.get(key)?.since ?? read, members));
+    if (unread) alerts.push({ kind: "funding_unread", key: "funding:unread", detail: `The desk could not read its wallets' balances (${unread.error.replace(/\.$/, "")}). The funding needs listed are from before, so a wallet that ran short since is not among them.`, since: unread.since });
     for (const j of jobs()) alerts.push(j);
     for (const w of workrooms()) alerts.push(w);
     for (const b of board()) alerts.push({ ...b, since: raised.get(b.key)?.since ?? b.since });

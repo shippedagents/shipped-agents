@@ -237,7 +237,7 @@ export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraW
   const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, runner: runnerDesk, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}), listed: (wallet) => invites.invited(wallet), notices: notices && notices.enabled ? notices : null });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
-  const seats = createSeats({ config, store, vault, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, log });
+  const seats = createSeats({ config, store, vault, reads: w.reads, holdings, usage, mail, notebook: notes, trading, modelKeys, limits, pause, log });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail, modelKeys: modelKeys.keys }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
@@ -268,7 +268,7 @@ export async function deskWorld({ runner, env = {}, submit: wrap, wipers: extraW
     notices,
     facilitator: facilitator(localFacilitator(facilitatorChains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
-    advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
+    advise: advise ?? createScreen({ verifyForecast: null, db: store.db, api: null, policy }).advise,
     limits,
     auth,
     ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts, pause, invites },

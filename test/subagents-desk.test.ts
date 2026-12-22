@@ -97,7 +97,7 @@ async function hired(parts: number, { titles }: { titles?: string[] } = {}) {
 
 const agentWith = (account = h.agent) => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
 const workerWith = (driver: ReturnType<typeof model>["driver"], { config = h.config, account = h.agent }: { config?: typeof h.config; account?: typeof h.agent } = {}) =>
-  createWorker({ config, chains: { ...h.chains, reads: readsOf(withDeeds(h)) }, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+  createWorker({ pause: null, config, chains: { ...h.chains, reads: readsOf(withDeeds(h)) }, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
 const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, transport: withDeeds(h), wallet, fetch: h.fetcher(), maxWait: 1 });
 const deliverableOf = (taskId: string) => JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable;
 

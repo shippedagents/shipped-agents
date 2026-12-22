@@ -556,6 +556,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "specialistFeeMax": {
+                          "description": "The most a specialist's fee may be. Present exactly when specialists is.",
+                          "type": "string",
+                          "pattern": "^\\d+$"
+                        },
                         "apiMax": {
                           "description": "Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent.",
                           "type": "string",
@@ -6011,6 +6016,21 @@
                                         "string",
                                         "null"
                                       ]
+                                    },
+                                    "splitOrder": {
+                                      "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                      "type": "string",
+                                      "enum": [
+                                        "refund_first",
+                                        "payouts_first"
+                                      ]
+                                    },
+                                    "refundTx": {
+                                      "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -6231,6 +6251,27 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "review": {
+                              "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                              "type": "object",
+                              "properties": {
+                                "workerBond": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "reviewerFee": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                }
+                              },
+                              "required": [
+                                "workerBond",
+                                "reviewerFee"
+                              ],
+                              "additionalProperties": false
                             },
                             "outcome": {
                               "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -8231,6 +8272,21 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -8451,6 +8507,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -8852,6 +8929,21 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -9072,6 +9164,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -9657,6 +9770,21 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -9877,6 +10005,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -10193,6 +10342,21 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -10413,6 +10577,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -12891,6 +13076,21 @@
                                               "string",
                                               "null"
                                             ]
+                                          },
+                                          "splitOrder": {
+                                            "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                            "type": "string",
+                                            "enum": [
+                                              "refund_first",
+                                              "payouts_first"
+                                            ]
+                                          },
+                                          "refundTx": {
+                                            "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
                                           }
                                         },
                                         "required": [
@@ -13111,6 +13311,27 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "review": {
+                                    "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                                    "type": "object",
+                                    "properties": {
+                                      "workerBond": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "reviewerFee": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      }
+                                    },
+                                    "required": [
+                                      "workerBond",
+                                      "reviewerFee"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "outcome": {
                                     "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -13559,6 +13780,21 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
+                                  "refundTx": {
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -13779,6 +14015,27 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
                           },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -14098,6 +14355,21 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
+                                  "refundTx": {
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -14318,6 +14590,27 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
                           },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -14760,6 +15053,21 @@
                                 "string",
                                 "null"
                               ]
+                            },
+                            "splitOrder": {
+                              "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                              "type": "string",
+                              "enum": [
+                                "refund_first",
+                                "payouts_first"
+                              ]
+                            },
+                            "refundTx": {
+                              "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
@@ -14980,6 +15288,27 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "review": {
+                      "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                      "type": "object",
+                      "properties": {
+                        "workerBond": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "reviewerFee": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        }
+                      },
+                      "required": [
+                        "workerBond",
+                        "reviewerFee"
+                      ],
+                      "additionalProperties": false
                     },
                     "outcome": {
                       "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -18022,6 +18351,10 @@
                                   "additionalProperties": false
                                 }
                               },
+                              "grokQa": {
+                                "description": "Whether the seat can run Grok QA: only a private seat can.",
+                                "type": "boolean"
+                              },
                               "next": {
                                 "description": "What to do next, when there is something to do.",
                                 "type": [
@@ -19113,6 +19446,10 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "grokQa": {
+                      "description": "Whether the seat can run Grok QA: only a private seat can.",
+                      "type": "boolean"
                     },
                     "next": {
                       "description": "What to do next, when there is something to do.",
@@ -23670,6 +24007,10 @@
                             "additionalProperties": false
                           }
                         },
+                        "grokQa": {
+                          "description": "Whether the seat can run Grok QA: only a private seat can.",
+                          "type": "boolean"
+                        },
                         "next": {
                           "description": "What to do next, when there is something to do.",
                           "type": [
@@ -27400,6 +27741,10 @@
                             ],
                             "additionalProperties": false
                           }
+                        },
+                        "grokQa": {
+                          "description": "Whether the seat can run Grok QA: only a private seat can.",
+                          "type": "boolean"
                         },
                         "next": {
                           "description": "What to do next, when there is something to do.",
@@ -33028,6 +33373,21 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
+                                  "refundTx": {
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -33248,6 +33608,27 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
                           },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -34024,6 +34405,21 @@
                         },
                         "movedTx": {
                           "description": "The latest transfer out of the till, including a refund.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "splitOrder": {
+                          "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                          "type": "string",
+                          "enum": [
+                            "refund_first",
+                            "payouts_first"
+                          ]
+                        },
+                        "refundTx": {
+                          "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                           "type": [
                             "string",
                             "null"
@@ -42511,6 +42907,21 @@
                       "string",
                       "null"
                     ]
+                  },
+                  "splitOrder": {
+                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                    "type": "string",
+                    "enum": [
+                      "refund_first",
+                      "payouts_first"
+                    ]
+                  },
+                  "refundTx": {
+                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
@@ -42731,6 +43142,27 @@
                 "type": "null"
               }
             ]
+          },
+          "review": {
+            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+            "type": "object",
+            "properties": {
+              "workerBond": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+              },
+              "reviewerFee": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+              }
+            },
+            "required": [
+              "workerBond",
+              "reviewerFee"
+            ],
+            "additionalProperties": false
           },
           "outcome": {
             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -45436,6 +45868,10 @@
               ],
               "additionalProperties": false
             }
+          },
+          "grokQa": {
+            "description": "Whether the seat can run Grok QA: only a private seat can.",
+            "type": "boolean"
           },
           "next": {
             "description": "What to do next, when there is something to do.",

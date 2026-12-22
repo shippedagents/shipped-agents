@@ -60,6 +60,8 @@ export const paymentSchema = z.strictObject({
   refunded: units.describe("What has gone back to the payer so far."),
   settledTx: nullable(text),
   movedTx: nullable(text).describe("The latest transfer out of the till, including a refund."),
+  splitOrder: z.enum(["refund_first", "payouts_first"]).optional().describe("With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx."),
+  refundTx: nullable(text).optional().describe("In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed."),
 });
 
 export const fundSchema = z.strictObject({
@@ -144,6 +146,7 @@ export const taskViewSchema = z.strictObject({
     from: z.number().int().describe("Unix seconds from which anyone can send its order, which step one holds."),
   }).optional().describe("A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price."),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
+  review: z.strictObject({ workerBond: units, reviewerFee: units }).optional().describe("For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   revisions: nullable(revisionsSummarySchema).optional(),
   updatedAt: z.number().int(),
@@ -180,6 +183,7 @@ export const seatViewSchema = z.strictObject({
     .optional()
     .describe("Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself."),
   notices: z.array(z.strictObject({ at, text })),
+  grokQa: z.boolean().optional().describe("Whether the seat can run Grok QA: only a private seat can."),
   next: nullable(text).describe("What to do next, when there is something to do."),
 });
 
@@ -289,6 +293,7 @@ export const configSchema = z.strictObject({
     perMinute: units, minMinutes: z.number().int().positive(), maxMinutes: z.number().int().positive(),
     tasks: z.literal(true).optional().describe("Supports one-off tasks with mode set to task, a minute ceiling and no docs URL."),
     specialists: z.literal(true).optional().describe("A task may authorize one fixed-fee specialist under the same payment."),
+    specialistFeeMax: units.optional().describe("The most a specialist's fee may be. Present exactly when specialists is."),
     apiMax: units.optional().describe("Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent."),
     payout: z.literal("agent").optional().describe("The agent wallet receives the charge for metered runs. If absent the desk receives it."),
   }).optional().describe("Prepay a time limit and get unused minutes back on delivery."),

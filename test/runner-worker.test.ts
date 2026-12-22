@@ -173,6 +173,7 @@ function workerIn(w: World, driver: ReturnType<typeof model>["driver"], extra: P
     seatGate: () => ({ left: () => 10n ** 12n, stop: () => null, release: () => {} }),
     workrooms: rooms,
     files: w.files,
+    pause: null,
     ...extra,
   });
   return { worker, rooms };

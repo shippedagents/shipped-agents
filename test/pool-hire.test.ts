@@ -206,7 +206,7 @@ before(async () => {
     needs: async () => [],
     desk: d.w.accounts.desk.address,
   });
-  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run: (r) => model.run(r) }, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool, log: (line, level) => void workerLog.push(`${level ?? "info"} ${line}`) });
+  worker = createWorker({ pause: null, config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run: (r) => model.run(r) }, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool, log: (line, level) => void workerLog.push(`${level ?? "info"} ${line}`) });
   await test_().setCode({ address: DEEDS, bytecode: WORK });
   await mint(poolAccount.address, U(10));
   await test_().setBalance({ address: poolAccount.address, value: parseEther("1") });

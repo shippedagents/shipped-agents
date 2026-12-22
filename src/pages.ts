@@ -4,7 +4,7 @@ import type { Context, Hono } from "hono";
 import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import type { ProductDetail } from "./catalog.ts";
 import { openRecord, type CheckpointRow, type PaymentStatus, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
-import { chainRegistry, ROBINHOOD, type Registry } from "./chains.ts";
+import { chainRegistry, type Registry } from "./chains.ts";
 import { formatTime, usdgText } from "./client/checks.ts";
 import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
@@ -18,7 +18,6 @@ import { LEGEND, MARKS, type Mark, type Product } from "./marks.ts";
 import { fetchDocument } from "./net.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
-import { checkPriors, PRIORS_ID, priorsAgentUrl, type PriorsCheck } from "./priors.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
 import type { AgentRow, Store } from "./store.ts";
@@ -339,7 +338,6 @@ export interface PagesOptions {
   verifyQuote?: (quote: Hex, pccsUrl?: string) => Promise<QuoteVerdict>;
   /** Fetches another provider's evidence document. Guarded against private addresses and large answers by default. */
   fetchEvidence?: (url: string) => Promise<string>;
-  fetchPriors?: typeof fetch;
   chains?: Registry;
   /** Rows per page of agents and payments. */
   pageSize?: number;
@@ -349,7 +347,7 @@ export interface PagesOptions {
 /**
  * The public record's pages: every agent on the Engagement Registry, whoever runs it, with its runtime evidence,
  * hirers and, for agents Shipped Agents runs, its skills, payments and attested ledger; the agent index; and one page
- * per product with its totals by label. The optional Priors check is separate from the record and its JSON exports.
+ * per product with its totals by label.
  */
 export function pages(options: PagesOptions) {
   const { config, reads, store, index, recordOf, books, desk, pins, verifyQuote = verifyQuoteOnline, fetchEvidence = fetchDocument, pageSize: PAGE_SIZE = 50, now = () => Math.floor(Date.now() / 1000) } = options;
@@ -783,13 +781,6 @@ export function pages(options: PagesOptions) {
     return `<h2>Ledger</h2><p>The payments above come from this agent's public ledger: one line per ledger entry, each hashing the one before, with every purpose replaced by a commitment. It has ${escape(plural(count, "entry", "entries"))}. ${escape(checkpoint)}</p><p><a href="${escape(d.ledger.export)}">Ledger</a> · <a href="${escape(d.ledger.skillChain)}">Skill chain</a> · <a href="${escape(d.ledger.checkpoints)}">Checkpoints</a></p><p class="muted">The skill chain records the skills a hire's terms name that the agent loaded for it: one line per hire and skill, written at its first load, each hashing the one before. Every checkpoint covers it with the ledger.</p><p class="muted">Check it from any machine, in a checkout of ${REPOSITORY}: <code>npm run cli -- verify ledger ${escape(d.agentId)}</code>. It recomputes the chain, checks it against the latest checkpoint's quote and looks up every paid transaction on chain.</p>`;
   }
 
-  const supportsPriors = (id: string) => !config.dev && config.chainId === ROBINHOOD && PRIORS_ID.test(id);
-
-  async function priorsCheck(id: string) {
-    if (!supportsPriors(id) || !(store.agents.get(id) || index.agent(id))) return null;
-    return checkPriors(id, options.fetchPriors);
-  }
-
   async function agentPage(agentId: string, query: { page?: number } = {}): Promise<string | null> {
     const d = await agentData(agentId, query);
     if (!d) return null;
@@ -804,7 +795,6 @@ export function pages(options: PagesOptions) {
 ${skillsSection(d)}
 <h2>Record on Shipped</h2>${recordSection(d.record)}
 ${runsSection(d.runs)}
-${supportsPriors(d.agentId) ? `<h2>Credit history</h2><p><a href="/agents/${escape(d.agentId)}/priors" rel="nofollow">Check repayments on Priors</a></p><p class="muted">The desk sends only the public agent ID to Priors when you open this link.</p>` : ""}
 <h2>Payments</h2>${paymentsSection(d)}
 ${ledgerSection(d)}
 <footer class="muted"><a href="/agents/${escape(d.agentId)}/data.json">This page as JSON</a> · <a href="/agents">All agents</a></footer>`,
@@ -949,7 +939,6 @@ ${ledgerSection(d)}
   return {
     agentData,
     agentPage,
-    priorsCheck,
     agentsData,
     agentsIndex,
     productData,
@@ -1066,27 +1055,6 @@ function quoteVerdicts(db: DatabaseSync, verify: (quote: Hex, pccsUrl?: string) 
   };
 }
 
-function priorsDocument(id: string, check: PriorsCheck | null) {
-  const record = check?.record;
-  const summary: Record<PriorsCheck["verdict"], string> = {
-    "no record": "Priors has no loan record for this agent.",
-    "no repayments yet": "This agent has a Priors record with no repayments yet.",
-    repaid: "Priors has recorded repayments for this agent.",
-    defaulted: "This agent has defaulted on a Priors loan.",
-  };
-  return layout(
-    `Priors credit history for agent ${id} · Shipped Agents`,
-    `<h1>Agent ${escape(id)} on Priors</h1>
-<p class="lede">Priors reports this agent's loan history on Robinhood Chain. See the agent's Shipped record for hires and job outcomes.</p>
-<p class="notice">${check ? summary[check.verdict] : "The desk could not read the Priors record. Try again later."}</p>
-${record ? `<dl><dt>Loans repaid</dt><dd>${record.loansRepaid}</dd><dt>Open loans</dt><dd>${record.activeLoans}</dd></dl>
-${record.frozen ? "<p>Priors has frozen this agent's credit.</p>" : ""}
-${record.ownerDefaulted ? "<p>Priors reports a default by the current owner.</p>" : ""}` : ""}
-${check ? `<p class="muted">Priors snapshot at block ${check.block} · ${escape(formatTime(check.timestamp))}</p>` : ""}
-<p><a href="/agents/${escape(id)}">Back to agent ${escape(id)} on Shipped</a> · <a href="${escape(priorsAgentUrl(id))}" rel="noreferrer">Open the record on Priors</a></p>`,
-  );
-}
-
 const HTML = "text/html; charset=utf-8";
 const JSON_TYPE = "application/json; charset=utf-8";
 
@@ -1100,7 +1068,6 @@ const missing = (c: Context, json: boolean, what: string) =>
  * The record's routes, for a desk whose api.ts views leave out `agentsIndex`, `agentPage` and `agentData`:
  * - `GET /agents`, `/agents.json` (`?page`, `?provider=shipped|0x…`, `?sort=recent|id`)
  * - `GET /agents/:id`, `/agents/:id/data.json` (`?page`)
- * - `GET /agents/:id/priors` on Robinhood Chain outside development
  * - `GET /agents/:id/ledger.jsonl`, `/agents/:id/skills.jsonl`, `/agents/:id/checkpoints.json`, `/agents/:id/checkpoints/:n.json`
  * - `GET /products/:id`, `/products/:id/data.json` (`?label=earned|commissioned&page`)
  */
@@ -1120,20 +1087,6 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
   app.get("/agents/:id/data.json", async (c) => {
     const data = await site.agentData(c.req.param("id"), query(c));
     return data ? send(c, json(data), JSON_TYPE, 60) : missing(c, true, `No agent ${c.req.param("id")} is on the record: no desk on this Engagement Registry runs it.`);
-  });
-  app.get("/agents/:id/priors", async (c) => {
-    const id = c.req.param("id");
-    if (c.req.method === "HEAD" || [c.req.header("sec-purpose"), c.req.header("purpose")].some((h) => h?.toLowerCase().includes("prefetch"))) {
-      return c.body(null, 204, { "cache-control": "no-store" });
-    }
-    try {
-      const check = await site.priorsCheck(id);
-      if (!check) return missing(c, false, "No Priors check is available for this agent on this desk.");
-      return send(c, priorsDocument(id, check), HTML, 30, { "x-robots-tag": "noindex" });
-    } catch (error) {
-      if (!(error instanceof DeskError && error.code === "priors_unavailable")) throw error;
-      return c.html(priorsDocument(id, null), 502, { ...RECORD_HEADERS, "cache-control": "no-store" });
-    }
   });
   app.get("/agents/:id/ledger.jsonl", (c) => {
     const id = c.req.param("id");

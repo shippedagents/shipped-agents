@@ -84,7 +84,7 @@ test("a missing settlement stays pending until expiry is safe or its payment ret
   assert.deepEqual(events, ["held"]);
 });
 
-test("the till waits for canonical funding, lead, specialist and refund receipts across restarts", async (t) => {
+test("the till waits for canonical funding, refund, lead and specialist receipts across restarts", async (t) => {
   const { open, till, id, chain, receipts, sends, view } = setup(t);
   till.toward("task", 75n, true, "delivered", lead, specialist);
   await till.drive(id);
@@ -92,31 +92,34 @@ test("the till waits for canonical funding, lead, specialist and refund receipts
   chain.safe = 10;
   await till.drive(id);
   assert.equal(view().settledTx, hash(10));
-  assert.equal(view().agentTx, null);
+  assert.equal(view().refundTx, null);
   assert.equal(sends.length, 1);
   await open().push();
   assert.equal(sends.length, 1);
 
-  // The unconfirmed lead transfer disappears and the same authorization is submitted again.
+  // The unconfirmed return of the payer's unused funds disappears and the same authorization is submitted again.
   receipts.pop();
   await open().drive(id);
   assert.deepEqual(sends, [sends[0], sends[0]]);
-  assert.equal(view().released, "0");
+  assert.equal(view().refunded, "0");
   chain.safe = chain.latest++;
   await open().push();
-  assert.equal(view().agentTx, hash(22));
+  assert.equal(view().refundTx, hash(22));
+  assert.equal(view().refunded, "25");
+  assert.equal(view().agentTx, null);
+  assert.equal(view().state, "releasing");
+  chain.safe = chain.latest++;
+  await open().push();
+  assert.equal(view().agentTx, hash(24));
   assert.equal(view().released, "50");
   assert.equal(view().specialist!.tx, null);
-  chain.safe = chain.latest++;
-  await open().push();
-  assert.equal(view().released, "75");
-  assert.equal(view().specialist!.tx, hash(24));
-  assert.equal(view().state, "refunding");
   assert.equal(till.specialistBusy(specialist.agentId), true);
   chain.safe = chain.latest++;
   await open().push();
+  assert.equal(view().released, "75");
+  assert.equal(view().specialist!.tx, hash(26));
   assert.equal(view().state, "split");
-  assert.equal(view().refunded, "25");
+  assert.equal(view().refundTx, hash(22), "the return stays pinned once later moves land");
   assert.equal(till.specialistBusy(specialist.agentId), false);
   assert.equal(new Set(sends).size, 3);
 });

@@ -6,7 +6,6 @@ import { z } from "zod";
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import pkg from "../package.json" with { type: "json" };
 import { BUNDLE_MAX } from "./bundles.ts";
-import { ROBINHOOD } from "./chains.ts";
 import { createClient, describeState, DeskRefusal, keyless, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
@@ -14,7 +13,6 @@ import { DeskError } from "./errors.ts";
 import { isGrok } from "./grok/command.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
-import { checkPriors, preparePriors, PRIORS_ID, priorsAutoRepay, priorsOwnerInviteUrl, priorsRequest, type PriorsRequest } from "./priors.ts";
 import { planHire } from "./plan-hire.ts";
 import { quoteRequest } from "./quote-request.ts";
 import { schedulePlan } from "./schedule-request.ts";
@@ -43,8 +41,6 @@ export interface Signing {
 
 export interface McpOptions {
   hiring: Hiring;
-  priors?: typeof checkPriors;
-  prepare?: typeof preparePriors;
   verify: Verify;
   /** The desk's public URL, for the links in the server's instructions. */
   publicUrl: string;
@@ -139,7 +135,7 @@ const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "tak
 const NOTIFY = "An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it.";
 export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
 
-export function createMcpServer({ hiring, priors = checkPriors, prepare = preparePriors, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
+export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
   const left = () => (signing && client ? signing.limit - client.spent() : 0n);
@@ -217,45 +213,6 @@ export function createMcpServer({ hiring, priors = checkPriors, prepare = prepar
       },
       (args: Parameters<typeof planHire>[1]) => planHire(client, args),
     );
-
-    if (runtime === "tdx") {
-      const requireRobinhood = async () => {
-        if ((await client.config()).chainId !== ROBINHOOD) throw new DeskError(400, "wrong_chain", "Priors records are for Robinhood Chain only.");
-      };
-      const annotations = { readOnlyHint: true, openWorldHint: true };
-      tool(
-        "priors_credit",
-        {
-          title: "Check an agent on Priors",
-          description: "Send only the public Robinhood Chain ERC-8004 id to Priors to read its credit record. The result is a snapshot, separate from delivery history. Hiring grants no borrowing rights. Only request owner setup and repayment automation links for an identity the user owns. Never signs, borrows or repays.",
-          inputSchema: z.strictObject({ agentId: z.string().regex(PRIORS_ID), ownerSetup: z.boolean().optional() }),
-          annotations,
-        },
-        async ({ agentId, ownerSetup }: { agentId: string; ownerSetup?: boolean }) => {
-          await requireRobinhood();
-          const snapshot = await priors(agentId);
-          return { ...snapshot, ...(ownerSetup ? { ownerSetup: priorsOwnerInviteUrl(agentId), autoRepay: priorsAutoRepay } : {}) };
-        },
-      );
-      const ownerConfirmed = z.literal(true).describe("Only after the user confirms ownership of this ERC-8004 identity and asks for this review. A hire grants no borrowing rights.");
-      for (const schema of priorsRequest.options) {
-        const { action: kind, ...fields } = schema.shape;
-        const action = kind.value;
-        tool(
-          `priors_prepare_${action}`,
-          {
-            title: action === "borrow" ? "Review a loan on Priors" : "Review repayment on Priors",
-            description: `Send the public agent id${action === "borrow" ? ", USDG amount and term in days" : ""} to Priors for owner review. Show the terms and approval link.${action === "repay" ? " Include the due dates and Priors plan projections. Verify payment separately. No reminders are scheduled." : ""} The owner checks live terms and signs on Priors. Never signs or transfers funds here.`,
-            inputSchema: z.strictObject({ ...fields, ownerConfirmed }),
-            annotations,
-          },
-          async ({ ownerConfirmed: _, ...args }: Omit<PriorsRequest, "action"> & { ownerConfirmed: true }) => {
-            await requireRobinhood();
-            return prepare(schema.parse({ ...args, action }));
-          },
-        );
-      }
-    }
 
     tool(
       "wait_for_task",
