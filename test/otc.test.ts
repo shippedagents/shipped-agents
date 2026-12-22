@@ -7,6 +7,7 @@ import { decodeFunctionData, erc20Abi, hashStruct, keccak256, stringToHex, zeroA
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CHAIN_ID, SendError, USDG, type Chains } from "../src/chain.ts";
 import { board, zeniJob as job } from "../src/board/contract.ts";
+import { manualBoard } from "../src/board/manual.ts";
 import { openOtc, otcRequest, sample } from "../src/board/otc.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { spendingNow } from "../src/gas.ts";
@@ -92,6 +93,8 @@ function fixture() {
     tamper: (_: number): Partial<typeof state> => ({}),
   };
   const purposes: (string | undefined)[] = [];
+  /** Every request to the order book, by method and URL. */
+  const urls: string[] = [];
   let readings = 0;
   const env = {
     SA_REPORT_BOARD: JSON.stringify({ origin: job.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", poster: job.poster,
@@ -119,8 +122,9 @@ function fixture() {
       read: async () => ({ block: 90n, value: { ...state, ...flags.tamper(++readings) } }),
       request: async (url, opts) => {
         assert.equal(opts?.redirect, "error");
+        urls.push(`${opts?.method} ${url}`);
         if (opts?.method === "GET") return book(flags.rows);
-        assert.equal(String(url), BOOK + "/" + wantId + "/offers");
+        assert.equal(String(url), ctx.config.otcUrl + "/" + wantId + "/offers");
         posts.push(JSON.parse(String(opts?.body)));
         if (flags.failPost) throw new Error("untrusted response");
         return Response.json({ ok: true, wantId, seller: job.wallet });
@@ -146,7 +150,7 @@ function fixture() {
       },
     });
   }
-  return { db, ctx, chains, state, signatures, flags, writes, posts, purposes, start, run: start() };
+  return { db, ctx, chains, state, signatures, flags, writes, posts, purposes, urls, start, run: start() };
 }
 
 test("no approval or signature before payment, return of bond, buyer checks, desk idleness and operator pause", async (t) => {
@@ -322,12 +326,28 @@ test("a new offer after an expired one waits for its reading to show no late fil
   }
 });
 
-test("a price under half the buyer's limit is taken for a slip of unit and refused", async () => {
+test("a price under half the buyer's limit is taken for a slip of unit and refused, and exactly half is taken", async () => {
   // The buyer pays up to 0.000241 USDG for each whole token.
   assert.equal((await readWant({ ...offer, price: "0.000121" }, now, async () => book([entry]), BOOK)).total, 48_400n);
   for (const price of ["0.00012", "0.0000236", "0.000001"]) {
     await assert.rejects(readWant({ ...offer, price }, now, async () => book([entry]), BOOK), /under half the buyer's limit/, price);
   }
+  // A limit of 0.000242 has an exact half, 0.000121: that price is taken, and one unit under it is not.
+  const even = { ...want, maxPayPerWholeWei: 242n };
+  const id = hashStruct({ types: wants, primaryType: "Want", data: even });
+  const read = (price: string) => readWant({ ...offer, wantId: id, price }, now, async () => book([{ id, want: even }]), BOOK);
+  assert.equal((await read("0.000121")).total, 48_400n);
+  await assert.rejects(read("0.00012"), /under half the buyer's limit/);
+});
+
+test("the seller reads the buyer's request from SA_OTC_URL and posts its offer under it", async (t) => {
+  const { db, ctx, run, urls, posts } = fixture();
+  t.after(() => db.close());
+  const elsewhere = "https://book.example.test/otc/v1/wants";
+  (ctx.config as { otcUrl: string | null }).otcUrl = elsewhere;
+  await run(send);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(urls, [`GET ${elsewhere}`, `POST ${elsewhere}/${wantId}/offers`]);
 });
 
 test("the Reader's approvals for a sale book their gas as a sale", async (t) => {
@@ -337,6 +357,18 @@ test("the Reader's approvals for a sale book their gas as a sale", async (t) => 
   state.at += 1800;
   await run(revoke);
   assert.deepEqual(purposes, ["sale", "sale"]);
+});
+
+test("the server opens the seller, the stock board and the buyer only beside a board worked by hand", async (t) => {
+  const { db, ctx, chains } = fixture();
+  t.after(() => db.close());
+  const board = { run: async () => ({}) };
+  const wallets = () => [];
+  const none = { otc: undefined, stock: undefined, buyer: undefined };
+  assert.deepEqual(manualBoard(undefined, undefined, ctx as never, chains, wallets), none);
+  assert.deepEqual(manualBoard(board, { tick: async () => {} }, ctx as never, chains, wallets), none);
+  const opened = manualBoard(board, undefined, ctx as never, chains, wallets);
+  assert.deepEqual(Object.entries(opened).map(([name, tool]) => [name, typeof tool]), [["otc", "function"], ["stock", "function"], ["buyer", "function"]]);
 });
 
 test("the seller's route answers only beside a manual board, and the seller needs the sealed order book", async (t) => {

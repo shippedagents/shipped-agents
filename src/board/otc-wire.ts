@@ -8,7 +8,6 @@ import { requireBoard, zeniJob as job } from "./contract.ts";
 export const seaport = getAddress("0x0000000000000068f116a894984e2db1123eb395");
 export const seaportDomain = { name: "Seaport", version: "1.6", chainId: CHAIN_ID, verifyingContract: seaport } as const;
 export const domain = { name: "TokyoOTC", version: "1", chainId: CHAIN_ID } as const;
-export const service = "https://206-189-237-229.sslip.io/otc/v0/wants";
 export const addresses = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((s) => getAddress(s)).refine((v) => v !== zeroAddress);
 const whole = job.reward / 10n ** BigInt(job.decimals);
 export const uint = z.union([z.int().nonnegative(), z.string().regex(/^(0|[1-9]\d{0,77})$/)]).transform(BigInt).refine((n) => n < 1n << 256n);

@@ -147,8 +147,9 @@ export interface Config {
    */
   invitedSingleJobs: boolean;
   /**
-   * Where the buyer's order book for the board reward sale is (SA_OTC_URL), or null: the manual seller is off without it.
-   * It travels sealed, so a partner's host is in no public file, and its hash is measured with the rest.
+   * The order book the manual seller offers a paid board reward on and the stock buyer buys from (SA_OTC_URL), or null:
+   * the seller is off without it and the buyer starts no request. It travels sealed, with its hash measured with the rest,
+   * so no current file in this repository names the partner's host.
    */
   otcUrl: string | null;
   /**
@@ -825,8 +826,7 @@ function invitedSingle(value: string | undefined, hireMin: string | undefined): 
   return on === "1";
 }
 
-/** The settings that travel sealed in SA_PINNED, with only SA_PINNED_SHA256, their hash, in the measured compose. */
-/** SA_OTC_URL: the buyer's order book, an https address with a path and nothing after it. */
+/** SA_OTC_URL: the order book, an https address with a path and nothing after it. */
 function otcUrl(value: string | undefined): string | null {
   if (value === undefined) return null;
   let url: URL | null = null;
@@ -841,6 +841,7 @@ function otcUrl(value: string | undefined): string | null {
   return value;
 }
 
+/** The settings that travel sealed in SA_PINNED, with only SA_PINNED_SHA256, their hash, in the measured compose. */
 export const SEALED_SETTINGS = ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS", "SA_OTC_URL"] as const;
 type Sealed = (typeof SEALED_SETTINGS)[number];
 

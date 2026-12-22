@@ -920,7 +920,7 @@ An entry written before the desk kept nonces waits only while the node has it. A
 
 The manual board worker can take one reserved ZENI assignment. It checks the poster, token, Reader, reservation, deadline and listing hash against the measured terms. It reads a finalized receipt on two hosts and checks the seller guide against its reviewed digest. The writer sees only plain text. Review the attested report before acceptance and use its review hash again for delivery. Automatic job selection still accepts only USDG.
 
-The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data. The seller is off until `SA_OTC_URL`, the buyer's order book, arrives sealed in `SA_PINNED`, so the partner's host is in no public file and the release still measures it.
+The seller runs separately. The job must be paid on chain and the Reader must hold both its full reward and the returned bond. Only the reward is for sale. The operator cannot export the wallet or supply transaction data. The seller is off until `SA_OTC_URL`, the buyer's order book, arrives sealed in `SA_PINNED`. The release measures it there, and no current file in this repository names the partner's host.
 
 Use the same pinned HTTPS origin and operator account as for the board. Give each command a private JSON file with a matching action.
 
@@ -984,7 +984,7 @@ If a response is lost, check status first. Repeating an uncertain application ch
 
 ### Manual stock purchase
 
-Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
+Use `ops buyer ACTION FILE` to buy one lot of a listed stock token on the [Tokyo desk](https://agents.tokyofuturo.xyz/otc.md). This release supports one lot of 0.001 AMZN. Only the enrolled Shipped Reader on the manual pool desk can buy, and the buyer has no background loop. It reads and posts to the order book in `SA_OTC_URL`, the one the seller uses. If that is unset, `status`, `revoke` and `reconcile` still work and every other action is refused. A file holds the matching `action` and that action's fields. Leave out `send` for a preview. Every send needs the operator, a paused desk and an idle Reader.
 
 Before a purchase:
 
