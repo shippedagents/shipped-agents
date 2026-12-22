@@ -699,7 +699,6 @@ test("an approval no node holds, at a nonce still free, is dropped two minutes a
   const status = async () => await start()({ action: "status" }) as Status;
   assert.equal(await run.canResume(), false);
   at.at += 121;
-  assert.equal(await run.canResume(), true);
   const before = await status();
   assert.deepEqual([before.pending, before.droppable, before.transactions[0]!.dropped], [lostApproval, true, undefined]);
 
@@ -718,6 +717,21 @@ test("an approval no node holds, at a nonce still free, is dropped two minutes a
   assert.equal(await run.canResume(), true);
 });
 
+test("a resume records the drop, so the transaction never reads as live once the Reader's nonce moves past it", async t => {
+  const { open, run, start, flags, at } = fixture(t);
+  const fill = await open();
+  flags.unknown = "approve";
+  await assert.rejects(run(fill));
+  flags.unknown = "";
+  const status = async () => await start()({ action: "status" }) as Status;
+  at.at += 121;
+  assert.equal((await status()).transactions[0]!.dropped, undefined);
+  assert.equal(await run.canResume(), true);
+  const after = await status();
+  assert.deepEqual([after.pending, after.droppable, after.transactions[0]!.dropped], [null, false, true]);
+  assert.equal(await start().canResume(), true);
+});
+
 test("a transaction journalled before signing times were kept counts as older than any wait", async t => {
   const { ctx, open, run, start, flags } = fixture(t);
   const fill = await open();
@@ -728,9 +742,10 @@ test("a transaction journalled before signing times were kept counts as older th
   const journal = JSON.parse(Buffer.from(db.prepare("select sealed from board_buyer").get()!.sealed as Uint8Array).toString());
   delete journal.transactions[0].at;
   db.prepare("update board_buyer set sealed = ?").run(Buffer.from(JSON.stringify(journal)));
-  assert.equal(await start().canResume(), true);
   flags.held.push(lostApproval);
-  assert.equal(await start().canResume(), false);
+  assert.equal(await start().canResume(), false, "the node still holds it");
+  flags.held.splice(0);
+  assert.equal(await start().canResume(), true);
 });
 
 for (const hold of ["signed two minutes ago", "held by the node", "queued behind its nonce", "nonce taken on the node"] as const) {

@@ -433,8 +433,20 @@ export function openBuyer(ctx: Context, chains: Chains, {
     if (!journal) return true;
     const open = unresolved(journal, value);
     if (open.length && !await lapsed(open)) return false;
-    // Only answers: a transaction that can no longer land counts as dropped here, and the next send records it.
-    for (const t of open) t.dropped = true;
+    if (open.length) {
+      // Recorded before the desk resumes: once the Reader sends again its nonce moves past these, and they must not read
+      // as live then. A buyer operation in progress holds the resume.
+      const recorded = await withBoardLock(agentId, async () => {
+        const fresh = load();
+        const again = fresh ? unresolved(fresh, value) : [];
+        if (!fresh || !again.length || !await lapsed(again)) return false;
+        for (const t of again) t.dropped = true;
+        save(fresh);
+        return true;
+      }).catch(() => false);
+      if (!recorded) return false;
+      for (const t of open) t.dropped = true;
+    }
     const tx = purchase(journal);
     return !tx || !!tx.reverted || journal.verified === tx.hash || journal.partial?.hash === tx.hash;
   }
