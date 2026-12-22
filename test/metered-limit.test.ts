@@ -51,6 +51,7 @@ test("two verified payments compete for the tenth run and the loser is never cha
       const lead = { id: BigInt(agent), row: store.agents.get(agent)!, account, shipped: { jobs: {} } } as Agent;
       try {
         const worker = createWorker({
+          pause: null,
           config: { ...d.config, env: d.config.env, runLimit: undefined, runMeter: undefined, runModelNanos: undefined, taskCostNanos },
           store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave, hooks: d.desk.hooks,
           pool: { get: () => lead, all: () => [lead] },
@@ -90,10 +91,13 @@ test("two verified payments compete for the tenth run and the loser is never cha
     assert.equal((await old.pay(seen)).status, 409);
     assert.equal(seen.length, 1);
     assert.equal((await first.pay()).status, 200);
-    for (const changes of [{ perMinute: "200000" }, { minMinutes: 9 }, { maxMinutes: 7 }, { payout: undefined }, { specialists: undefined }, { tasks: undefined }]) {
+    for (const changes of [{ perMinute: "200000" }, { minMinutes: 9 }, { maxMinutes: 7 }, { payout: undefined }, { specialists: undefined }, { tasks: undefined }, { specialistFeeMax: "199999" }]) {
       d.config.runMeter = { ...offer, ...changes };
       await assert.rejects(d.desk.payable(old.quoteId, old.signature), { status: 409, code: "meter_changed" });
     }
+    // A specialist fee at the desk's maximum is still offered.
+    d.config.runMeter = { ...offer, specialistFeeMax: "200000" };
+    assert.equal(await d.desk.payable(old.quoteId, old.signature), null);
     d.config.runMeter = offer;
     assert.equal(d.store.quotes.get(old.quoteId)?.status, "open");
     assert.equal(await d.balance(buyers[0]!.address), 2_000_000n);

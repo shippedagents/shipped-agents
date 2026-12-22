@@ -655,7 +655,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     const offer = config.runMeter;
     if (terms.product === "run" && meter && (
       !offer || meter.perMinute !== offer.perMinute || meter.minutes < offer.minMinutes || meter.minutes > offer.maxMinutes ||
-      meter.payout !== offer.payout || (meter.specialist && !offer.specialists) ||
+      meter.payout !== offer.payout || (meter.specialist && (!offer.specialists || BigInt(meter.specialist.fee) > BigInt(offer.specialistFeeMax ?? "0"))) ||
       (terms.mode === "task" && (!offer.tasks || BigInt(meter.apiBudget ?? "0") > BigInt(offer.apiMax ?? "0")))
     )) {
       throw new DeskError(409, "meter_changed", "The desk no longer offers the metered terms on this quote. Nothing was charged. Ask for a new quote.");
