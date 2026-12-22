@@ -100,6 +100,7 @@ test("one-off task settlement", async (t) => {
     let at = Math.floor(Date.now() / 1000);
     const tools: string[] = [];
     const worker = createWorker({
+      pause: null,
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
       pool: { get: () => agent, all: () => [agent] }, hooks: d.desk.hooks, clock: () => at,
       skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),

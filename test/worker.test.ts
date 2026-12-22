@@ -204,6 +204,7 @@ function workerIn(w: World, driver: Driver, extra: { jobSkill?: (pins: readonly 
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
+    pause: null,
     config,
     chains: w.chains,
     store: w.store,

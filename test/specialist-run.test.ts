@@ -162,6 +162,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
       }
     };
     const worker = createWorker({
+      pause: null,
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
       pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: { ...d.desk.hooks, delivered }, clock: () => at,
       skills: (task, terms) => d.seatSkills.load(task, terms), products: () => [], seatGate: () => assert.fail("not a seat"),
@@ -252,6 +253,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     const before = await d.balance(second.account.address);
     const restart = async (run: Driver["run"]) => {
       const worker = createWorker({
+        pause: null,
         config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run },
         pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: d.desk.hooks, clock: () => at,
         skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),
@@ -337,6 +339,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
       },
     };
     const worker = createWorker({
+      pause: null,
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave, driver,
       pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: d.desk.hooks,
       skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => assert.fail("not a seat"),
