@@ -170,13 +170,16 @@ export interface Check {
 
 /**
  * A runner hire's test machine: the sites the agent opens as pages and tests, other hosts it may reach, whether it has
- * a browser, and the names of the client's sealed test secrets.
+ * a browser, the names of the client's sealed test secrets, and how long each of its workrooms may wait for the
+ * machine, bound when it is quoted.
  */
 export interface RunnerHire {
   sites: string[];
   hosts: string[];
   browser: boolean;
   secrets: string[];
+  /** Seconds each of the hire's workrooms may wait for the test machine to open it: SA_RUNNER_WAIT_SECONDS at quote. */
+  wait: number;
 }
 
 /** What a desk offers of the test machine, from its runner settings. */
@@ -398,6 +401,13 @@ export function runMeterFor(request: Pick<Run, "mode" | "minutes" | "apiBudget" 
 
 export const runTitle = (run: Pick<Run, "docsUrl" | "mode">) => run.mode === "task" ? "One-off task" : `Commissioned run of ${new URL(run.docsUrl!).host}`;
 
+/**
+ * A metered run is not taken on the test machine yet: the meter runs through the wait for the machine to open the
+ * workroom and the minutes its evidence takes, which the client would pay for without the agent working.
+ */
+export const RUNNER_METERED = "A run on the test machine is fixed-price for now, since the meter would count the wait for the machine and the time its evidence takes. Ask without minutes.";
+export const meteredRunner = (request: QuoteRequest) => request.product === "run" && request.minutes !== undefined && request.runner !== undefined;
+
 /** A job's price. `single`: an invited wallet's private job of one part, which the hire minimum does not apply to. */
 export function priceOf(request: QuoteRequest, config: Config, single = false): bigint {
   if (request.product === "run") return taskPrice(request, config);
@@ -538,6 +548,7 @@ export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\
 
 export function buildQuote(request: QuoteRequest, ctx: { config: Config; specialistWallet?: Address; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; runner?: RunnerOffers | null; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
   const { config, now } = ctx;
+  if (meteredRunner(request)) throw new QuoteError("runner_metered", RUNNER_METERED);
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
   const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config, ctx.single === true);
@@ -680,7 +691,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; special
  * A runner hire's test machine as its terms will name it, checked against the desk's limits and what it offers. Every
  * refusal says what to change; none reaches the network.
  */
-export function checkRunner(asked: RunnerHire, workroom: boolean, offers: RunnerOffers | null): RunnerHire {
+export function checkRunner(asked: Omit<RunnerHire, "wait">, workroom: boolean, offers: RunnerOffers | null): RunnerHire {
   const bad = (message: string) => new QuoteError("bad_runner", message);
   if (!workroom) throw new QuoteError("workroom_needed", "A test machine goes with a workroom. Ask again with workroom: true.");
   if (!offers) throw new QuoteError("runner_unavailable", "This desk does not run hires on a test machine. Ask without runner.");
@@ -708,7 +719,7 @@ export function checkRunner(asked: RunnerHire, workroom: boolean, offers: Runner
   if (asked.browser && !offers.browser) throw new QuoteError("runner_browser_off", "This desk's test machine offers no browser now. Ask without it.");
   if ((asked.sites.length || asked.hosts.length) && !offers.network) throw new QuoteError("runner_network_off", "This desk's test machine reaches no sites or hosts of a hire's own now, only the public code hosts. Ask without sites and hosts.");
   if (asked.secrets.length && !offers.secrets) throw new QuoteError("runner_secrets_off", "This desk's test machine takes no test secrets now. Ask without secrets.");
-  return { sites: [...asked.sites], hosts: [...asked.hosts], browser: asked.browser, secrets: [...asked.secrets] };
+  return { sites: [...asked.sites], hosts: [...asked.hosts], browser: asked.browser, secrets: [...asked.secrets], wait: offers.waitSeconds };
 }
 
 /** A seat month's bill, itemised, from its quote: the terms carry only the totals. */

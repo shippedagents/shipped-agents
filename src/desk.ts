@@ -28,7 +28,7 @@ import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
 import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
-import { buildQuote, checkRunner, type ClientModel, type RunnerOffers, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, publicTermsOf, QUOTE_TTL, twoStep, QuoteError, quoteRequest, quoteRequestWithoutRunner, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, checkRunner, meteredRunner, RUNNER_METERED, type ClientModel, type RunnerOffers, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, publicTermsOf, QUOTE_TTL, twoStep, QuoteError, quoteRequest, quoteRequestWithoutRunner, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -394,6 +394,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     // On a desk whose workrooms run on the test machine, every workroom says so in its terms, and needs the machine checked in.
     if (request.product !== "seat" && request.workroom === true && runner && !request.runner) throw new DeskError(400, "runner_needed", `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.`);
     if (request.product !== "seat" && request.workroom === true && runner && !runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE, RUNNER_RETRY);
+    if (meteredRunner(request)) throw new DeskError(400, "runner_metered", RUNNER_METERED);
     if (request.product !== "seat" && request.runner) await runnerReady(request.runner, request.workroom === true, request.client);
     const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
     const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));

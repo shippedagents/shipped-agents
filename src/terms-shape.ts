@@ -167,6 +167,7 @@ export const privateTermsSchema = z
         hosts: z.array(z.string().max(253)).max(50).describe("Other hosts the pages or the commands may reach."),
         browser: z.boolean().describe("Whether the agent has a browser on the sites."),
         secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/)).max(50).describe("The names of the client's sealed test secrets: never a value, nor a hash of one."),
+        wait: z.number().int().min(1).max(3_600).describe("Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."),
       })
       .optional()
       .describe("A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire."),

@@ -38,7 +38,8 @@ async function pair() {
   const secret = randomBytes(32);
   const launcher = runnerLauncher({ settings: { keys: parseRunnerKeys(keys.pinned), image: IMAGE, secret, waitSeconds: 20 } });
   const app = new Hono();
-  launcher.routes.mount(app);
+  // The router's address as the desk would see it: without one the runner takes no work.
+  launcher.routes.mount(app, () => "86.12.34.56");
   const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

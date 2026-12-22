@@ -7,7 +7,7 @@ import { keccak256, stringToBytes, zeroAddress } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave } from "../src/enclave.ts";
-import { buildQuote, privateHash, QuoteError, quoteRequest, termsOf, type PrivateTerms, type RunnerOffers } from "../src/quote.ts";
+import { buildQuote, privateHash, QuoteError, quoteRequest, RUNNER_METERED, termsOf, type PrivateTerms, type RunnerOffers } from "../src/quote.ts";
 import { privateFits, privateTermsSchema, termsV2Schema } from "../src/terms-shape.ts";
 import { wordsOf } from "../src/client/checks.ts";
 import { proofRefusal } from "../src/runner/proof.ts";
@@ -60,6 +60,15 @@ test("a runner hire is a workroom job or run that names its test machine; anythi
   assert.match(message, /is not a host name in lowercase/);
 });
 
+test("a metered run or task on the test machine is refused, and a fixed-price run is quoted", () => {
+  const run = (extra: Record<string, unknown>) => quoteRequest.parse({ product: "run", client: CLIENT, docsUrl: "https://docs.example.com", brief: "Use the product as a new customer would and report every step that breaks.", workroom: true, runner: { sites: [] }, ...extra });
+  const metered = { ...config, runMeter: { perMinute: "100000", minMinutes: 5, maxMinutes: 240, tasks: true as const } };
+  for (const [request, options] of [[run({ minutes: 30 }), {}], [run({ minutes: 30 }), { config: metered }], [run({ mode: "task", minutes: 30, docsUrl: undefined }), { config: metered }]] as const) {
+    assert.throws(() => buildQuote(request, { ...ctx, ...options }), (e: QuoteError) => e.code === "runner_metered" && e.message === RUNNER_METERED);
+  }
+  assert.equal(buildQuote(run({}), ctx).terms.runner, true);
+});
+
 test("a runner job's fund-by time, least lead and checks budget allow the wait for the test machine", () => {
   const deadline = now() + 86_400;
   const checks = [{ command: "forge test", timeoutSeconds: 300 }];
@@ -101,7 +110,7 @@ test("a runner quote's public terms say runner and nothing more; its private par
   assert.deepEqual([q.terms.workroom, q.terms.runner, q.terms.visibility], [true, true, "parties"]);
   assert.doesNotMatch(q.document, /example\.com|DEPLOYER_KEY/, "nothing of the machine in the public terms");
   assert.equal(termsV2Schema.safeParse(JSON.parse(q.document)).success, true);
-  assert.deepEqual(q.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.deepEqual(q.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"], wait: 600 });
   assert.equal(q.terms.private, privateHash(q.private));
   const row = { terms: q.document, private: canonical(q.private) };
   assert.deepEqual(termsOf(row).runner, q.private.runner);
@@ -281,9 +290,9 @@ test("a beat's answer carries the runner's address as the desk sees it, by its p
 const runnerJob = (client: string, reviewer: string, runner: Record<string, unknown>) => ({ product: "job", client, title: "Test the sign-up flow", brief: "Test the sign-up flow on our staging app at desktop and phone sizes and report what breaks.", amount: "10", deadline: now() + 7 * 86_400, reviewer, workroom: true, runner });
 const errorOf = async (res: Response) => [res.status, ((await res.json()) as { error?: string }).error ?? null] as const;
 
-test("a desk whose workrooms run on the test machine serves the routes for its test secrets", () => {
+test("a desk whose workrooms run on the test machine serves the routes for its test secrets and its evidence", () => {
   const served = new Set((d.app.routes as { method: string; path: string }[]).map((r) => `${r.method} ${r.path}`));
-  assert.deepEqual(["PUT /v1/quotes/:id/secrets/:name", "GET /v1/quotes/:id/secrets"].filter((r) => !served.has(r)), []);
+  assert.deepEqual(["PUT /v1/quotes/:id/secrets/:name", "GET /v1/quotes/:id/secrets", "GET /v1/tasks/:id/evidence"].filter((r) => !served.has(r)), []);
 });
 
 test("the desk says what its test machine offers in /v1/config, and offers workrooms only while the machine is checked in", async () => {
@@ -308,6 +317,9 @@ test("a runner quote is refused while the machine is offline, past the day's lim
   assert.equal(((await offline.json()) as { error: string }).error, "runner_unavailable");
   live = true;
   proofs.length = 0;
+  const metered = { product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Use the product as a new customer would and report every step that breaks.", workroom: true, runner: { sites: ["app.example.com"] }, minutes: 30 };
+  assert.deepEqual(await errorOf(await d.post("/v1/quotes", metered)), [400, "runner_metered"]);
+  assert.deepEqual(proofs, [], "refused before any proof is fetched");
   assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["app.example.com", "other.example.net"], browser: true }))), [400, "site_unproven"]);
   assert.deepEqual(proofs, ["https://app.example.com/.well-known/shipped-agents.txt", "https://other.example.net/.well-known/shipped-agents.txt"]);
   assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["127.0.0.1"] }))), [400, "bad_runner"]);
@@ -335,7 +347,7 @@ test("where workrooms run on the test machine, a workroom quote names runner, an
   for (const empty of [{}, { sites: [], hosts: [], browser: false, secrets: [] }]) {
     const quote = await d.quote(runnerJob(client.address, reviewer.address, empty));
     const terms = termsOf(d.store.quotes.get(quote.quoteId)!);
-    assert.deepEqual([terms.workroom, terms.runner], [true, { sites: [], hosts: [], browser: false, secrets: [] }], "the signed terms carry the runner block");
+    assert.deepEqual([terms.workroom, terms.runner], [true, { sites: [], hosts: [], browser: false, secrets: [], wait: 600 }], "the signed terms carry the runner block");
   }
   // Shipped's and the desk cloud's own hosts, and a host under no site, are refused through the desk as in the quote.
   assert.deepEqual(await errorOf(await d.post("/v1/quotes", runnerJob(client.address, reviewer.address, { sites: ["desk.shippedagents.com"], browser: true }))), [400, "bad_runner"]);

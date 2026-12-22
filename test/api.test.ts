@@ -51,7 +51,7 @@ test("a desk that sends no email updates has none of them: no field in its confi
 });
 
 /** The routes only a desk whose workrooms run on the test machine serves. */
-const RUNNER_ONLY = ["put /v1/quotes/{id}/secrets/{name}", "get /v1/quotes/{id}/secrets"];
+const RUNNER_ONLY = ["put /v1/quotes/{id}/secrets/{name}", "get /v1/quotes/{id}/secrets", "get /v1/tasks/{id}/evidence"];
 
 test("every route the app serves is in the OpenAPI document, and nothing else is", () => {
   const served = new Set(

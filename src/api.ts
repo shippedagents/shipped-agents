@@ -775,8 +775,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.body(streamOf(files.archives.read(task.id)), 200, { "content-type": "application/x-tar", "content-length": String(size), "content-disposition": `attachment; filename="task-${task.id}.tar"`, "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   });
 
-  // A runner hire's evidence from its test machine, as the one tar its report's runner section names: under the report's rule.
-  app.get("/v1/tasks/:id/evidence", async (c) => {
+  // A runner hire's evidence from its test machine, as the one tar its report's runner section names: under the report's
+  // rule. A desk without the test machine has no such route, as before it.
+  if (runner) app.get("/v1/tasks/:id/evidence", async (c) => {
     const task = taskOf(c);
     if (!task.report) throw new DeskError(404, "not_delivered", "The evidence comes with the report, which is not ready yet. Follow the task until it is delivered.");
     const size = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).runner?.evidence?.size;
