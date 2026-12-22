@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { encodeFunctionData, keccak256, numberToHex, type LocalAccount, type TransactionSerializable } from "viem";
+import { encodeFunctionData, keccak256, numberToHex, zeroHash, type Hash, type LocalAccount, type TransactionSerializable } from "viem";
 import { gasBook } from "../src/accounts.ts";
 import { CHAIN_ID, IDENTITY_REGISTRY, meterSends, queued } from "../src/chain.ts";
 import { EVIDENCE_FORMAT, evidenceHashOf, sha256Hex } from "../src/evidence.ts";
@@ -12,14 +12,15 @@ import { bindingOf, engagementRegistryAbi } from "../src/registry.ts";
 import { releaseGas } from "../src/release-gas.ts";
 import { openStore } from "../src/store.ts";
 
-const desk = "0xc87f1abf58b84e7507ca4ea9fc675247197e8cd2";
-const registry = "0x496c356d9a266cd0b9234dd18350e04a7b64bfad";
-const previous = "0x198072b62b0b3879aa01234ce0fde01d98e99c59dbb3de54c9e326ebb77eaeed";
+const desk = "0xc0ffee0000000000000000000000000000000001";
+const registry = "0x2e9f000000000000000000000000000000000002";
+const previous = sha256Hex("measurement before the renewal");
 const enclave = { mode: "tdx", composeHash: sha256Hex("synthetic renewal") } as const;
 const first = 41;
 const config = {
-  publicUrl: "https://desk.shippedagents.com", engagementRegistry: registry, dev: false, paused: true,
-  chainId: CHAIN_ID, env: { SA_RELEASE_GAS: String(first) },
+  publicUrl: "https://desk.example", engagementRegistry: registry, dev: false, paused: true, chainId: CHAIN_ID,
+  env: { SA_RELEASE_GAS: JSON.stringify({ firstNonce: first, wallet: desk, registry, previous: [previous], agents: 1_100, wallets: 1_102,
+    capWei: "2900000000000000", txWei: "4000000000000" }) },
 } as const;
 
 function proof(n: number) {
@@ -66,7 +67,7 @@ test("a renewal commits its measured gas reservation and signed hash together ac
 
   function boot() {
     const gas = gasBook(store.db);
-    const guard = releaseGas(store, { getGasPrice: async () => 10_000_000n }, desk, config, enclave)!;
+    const guard = releaseGas(store, { getGasPrice: async () => 10_000_000n, getBlock: async () => ({ baseFeePerGas: 10_000_000n }) } as never, desk, config, enclave)!;
     meterSends({ ...gas.meter, prepare: (address, request) => guard.prepare(address, request, true) });
     return guard;
   }
@@ -77,19 +78,22 @@ test("a renewal commits its measured gas reservation and signed hash together ac
     guard = boot();
   }
 
+  // Each proof lands before the next nonce is taken, as the renewal sends them: booked at a receipt's cost.
+  const land = (hash: Hash, nonce: number) => guard.settle(nonce, { hash, status: "success", spent: 71_500n * 10_000_000n, blockNumber: 1n, blockHash: zeroHash });
   for (const { use, request } of roster) {
     const n = Number(use.agentId);
     const sign = () => spending(use, () => account.signTransaction(request));
     if (n !== 1 && n !== 550 && n !== 1_100) {
-      await sign();
+      land(keccak256(await sign()), request.nonce);
       continue;
     }
     await t.test(`interruption and context-free replacement at renewal ${n}`, async () => {
       const hashes = () => store.db.prepare("select tx from gas where chain_id = ? and wallet = ? and nonce = ? order by tx")
         .all(CHAIN_ID, desk, request.nonce).map(r => r.tx);
-      const maximum = () => store.db.prepare("select wei from release_gas where nonce = ?").get(request.nonce)?.wei;
+      const maximum = () => store.db.prepare("select max(wei) as wei from renewal_sends where nonce = ?").get(request.nonce)?.wei;
       const empty = () => {
         assert.equal(guard.count(), n - 1);
+        assert.deepEqual(guard.versionsAt(request.nonce), []);
         assert.equal(guard.lookup(use.agentId), undefined);
         assert.deepEqual(hashes(), []);
       };
@@ -109,29 +113,35 @@ test("a renewal commits its measured gas reservation and signed hash together ac
       // Stop after the book commit, before any network transport could receive bytes.
       const hash = keccak256(await sign());
       restart();
-      assert.equal(guard.count(), n);
+      assert.equal(guard.count(), n - 1);
       assert.equal(guard.lookup(use.agentId)?.evidence, use.evidence);
       assert.equal(guard.lookup(use.agentId)?.nonce, request.nonce);
       assert.equal(guard.lookup(use.agentId)?.call, keccak256(request.data));
       assert.deepEqual(hashes(), [hash]);
-      assert.equal(maximum(), Number(request.gas * request.gasPrice));
+      // Twice the base fee, whatever the caller bid.
+      assert.equal(maximum(), Number(request.gas * 20_000_000n));
 
       const replacement = { ...request, gasPrice: 18_000_000n };
       await assert.rejects(account.signTransaction({ ...replacement, nonce: request.nonce + 1 }), { code: "release_gas" });
-      await assert.rejects(account.signTransaction({ ...replacement, gas: request.gas + 1n }), { code: "release_gas" });
+      await assert.rejects(account.signTransaction({ ...replacement, data: "0x" }), { code: "release_gas" });
+      await assert.rejects(account.signTransaction({ ...replacement, gas: 150_001n }), { code: "release_gas" });
       store.db.exec("create temp trigger ignore_book before insert on gas begin select raise(ignore); end");
       await assert.rejects(account.signTransaction(replacement));
       store.db.exec("drop trigger ignore_book");
-      assert.equal(maximum(), Number(request.gas * request.gasPrice));
+      assert.equal(maximum(), Number(request.gas * 20_000_000n));
       assert.deepEqual(hashes(), [hash]);
 
       const next = keccak256(await account.signTransaction(replacement));
       restart();
-      assert.equal(guard.count(), n);
-      assert.equal(maximum(), Number(request.gas * replacement.gasPrice));
+      assert.equal(guard.count(), n - 1);
+      // A tenth over the version it replaces.
+      assert.equal(maximum(), Number(request.gas * 22_000_001n));
       assert.deepEqual(hashes(), [hash, next].sort());
+      land(next, request.nonce);
+      assert.equal(guard.count(), n);
     });
   }
   assert.equal(guard.count(), 1_100);
+  assert.ok(guard.exposure() <= 2_900_000_000_000_000n);
   assert.equal(store.db.prepare("select count(*) as n from gas").get()?.n, 1_103);
 });
