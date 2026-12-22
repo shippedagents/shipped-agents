@@ -581,9 +581,12 @@ export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckA
       nudged = Date.now();
       const latest = signed.get(hashes.at(-1)!) ?? known;
       const seen = await getTransaction(reads, { hash: hashes.at(-1)! }).catch(() => null);
-      if (!seen) await sendRawTransaction(reads, { serializedTransaction: latest.raw }).catch(() => {});
-      else if (seen.blockNumber === null && bumps < 3) {
-        const raw = await reprice(latest);
+      // A version the node no longer shows is broadcast again as it is; one it will not take back, as when the base fee
+      // has risen past its maximum, is replaced at its nonce for more, as a stuck one is.
+      const again = seen ? false : await sendRawTransaction(reads, { serializedTransaction: latest.raw }).then(() => false, () => true);
+      // A meter that will not sign more, such as a renewal at its fee cap, leaves the versions already sent to land.
+      const raw = (again || (seen && seen.blockNumber === null)) && bumps < 3 ? await reprice(latest).catch(() => null) : null;
+      if (raw) {
         const next = keccak256(raw);
         meter?.repriced(latest.chainId, next, hashes.at(-1)!);
         onSigned?.(next, latest.nonce);
