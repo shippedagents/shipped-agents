@@ -223,8 +223,9 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     const page = await context.newPage();
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
-    // What the page still has on the way. WebKit refuses a request a page starts while it is being left, with a console
-    // error, so a test leaves a page only once it has settled, as a person reads a page that has finished loading.
+    // What the page still has on the way. WebKit refuses a request a page starts while it is being left, and Firefox
+    // reports a module whose load the leaving cuts short as failing its integrity check, each with a console error, so a
+    // test leaves a page only once it has settled, as a person reads a page that has finished loading.
     let inflight = 0;
     let moved = Date.now();
     page.on("request", () => void (inflight++, (moved = Date.now())));
@@ -263,8 +264,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
       const response = await fetchApp(new Request(request.url(), { method, headers, body: method === "GET" || method === "HEAD" ? undefined : request.postDataBuffer() }));
       // This desk has no model key, yet it takes work: its brief review is the test's own. Its settings say so.
       if (url.pathname === "/v1/config" && response.ok) return route.fulfill({ json: { ...((await response.json()) as object), takesWork: true } });
-      // Never kept in the browser's cache: Firefox answers an intercepted request it then takes from its cache with an
-      // empty body, which fails the figure module's integrity check (its sha384 is that of nothing).
+      // Never kept in the browser's cache, so every load of an asset comes through this route.
       await route.fulfill({ status: response.status, headers: { ...Object.fromEntries(response.headers), "cache-control": "no-store" }, body: Buffer.from(await response.arrayBuffer()) });
     });
     await page.route(`${RPC}/**`, async (route) => {
