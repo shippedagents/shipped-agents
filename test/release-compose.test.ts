@@ -210,7 +210,7 @@ test("every setting the desk does not start without is passed by the documented 
 
 test("a release measures the pinned settings' hash alone, refuses them in the open, and passes SA_PINNED as a secret", () => {
   assert.ok(SETTINGS.has("SA_PINNED_SHA256"));
-  for (const name of ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS", "SA_PINNED"]) assert.equal(SETTINGS.has(name), false, name);
+  for (const name of ["SA_PINNED_HOLDINGS", "SA_PINNED_HOLDINGS_CAP", "SA_PINNED_SIGNING", "SA_INVITED_SINGLE_JOBS", "SA_OTC_URL", "SA_PINNED"]) assert.equal(SETTINGS.has(name), false, name);
   assert.equal(isSecretSetting("SA_PINNED"), true);
   const hash = sealedHash("{}");
   const environment = measuredEnvironment(renderCompose(template, { ...release, settings: { ...release.settings, SA_PINNED_SHA256: hash } }), SERVICE)!;

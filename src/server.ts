@@ -1,8 +1,6 @@
 import { openBoardAuto, type BoardAuto } from "./board/auto.ts";
-import { openBuyer } from "./board/buyer.ts";
 import { dedicatedBoard } from "./board/chain.ts";
-import { openOtc } from "./board/otc.ts";
-import { openStock } from "./board/stock.ts";
+import { manualBoard } from "./board/manual.ts";
 import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -499,7 +497,7 @@ export async function boot(config: Config, options: BootOptions) {
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
   const verifyBackup = backupCheck(auth, enclave, { dataDir: config.dataDir, desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
-  const manual = board && !boardAuto ? { config, enclave, pool, store, books, pause, resumed: () => !renewal || renewal.resumed() } : undefined;
+  const manual = manualBoard(board, boardAuto, { config, enclave, pool, store, books, pause, resumed: () => !renewal || renewal.resumed() }, chains, () => [...reserved(), ...wallets()]);
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
@@ -525,9 +523,7 @@ export async function boot(config: Config, options: BootOptions) {
     auth,
     ops: {
       board, boardAuto, pool, books, funding, wallets, gas, bondPool, renewal, verifyBackup: renewal ? renewal.verify(verifyBackup) : verifyBackup, mail, alerts, pause, invites, modelKeys, pinned,
-      otc: manual && openOtc(manual, chains),
-      stock: manual && openStock(manual, chains),
-      buyer: manual && openBuyer({ ...manual, ownWallets: () => [...reserved(), ...wallets()] }, chains),
+      ...manual,
       backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }),
     },
     ready,

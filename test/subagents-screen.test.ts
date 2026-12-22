@@ -19,7 +19,7 @@ test("one wallet's unpaid hires of a hundred parts use up its own reviews, and t
     screen: (terms: Terms, pieces?: readonly Terms[]) => (asked.push({ pieces: pieces?.length ?? null }), screen.screen(terms, pieces)),
   });
   t.after(() => d.stop());
-  screen = createScreen({ db: new DatabaseSync(":memory:"), api: { create: async () => (reviews++, { content: [{ type: "text", text: JSON.stringify(take) }], stop_reason: "end_turn" } as unknown as BetaMessage) }, policy: d.policy, settings: screenSettings({}) });
+  screen = createScreen({ verifyForecast: null, db: new DatabaseSync(":memory:"), api: { create: async () => (reviews++, { content: [{ type: "text", text: JSON.stringify(take) }], stop_reason: "end_turn" } as unknown as BetaMessage) }, policy: d.policy, settings: screenSettings({}) });
   const agentId = await d.addAgent("pool");
   await d.mint(d.store.agents.get(agentId)!.wallet as `0x${string}`, 500_000_000n);
   let jobs = 0;

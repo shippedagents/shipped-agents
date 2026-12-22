@@ -6,12 +6,11 @@ import { z } from "zod";
 import { USDG } from "../chain.ts";
 import { DeskError } from "../errors.ts";
 import { requireBoard, zeniJob as reader } from "./contract.ts";
-import { addresses, domain, envelopes, exchange, orders, seaportDomain, service, uint, wants, wantSchema } from "./otc-wire.ts";
+import { addresses, domain, envelopes, exchange, orders, seaportDomain, uint, wants, wantSchema } from "./otc-wire.ts";
 import { stockTokens } from "./stock-chain.ts";
 
 const lot = 10n ** 15n;
 const token = stockTokens.AMZN;
-const settled = new URL("settled", service).href;
 const signature = z.string().regex(/^0x[0-9a-fA-F]{130}$/).transform(s => s as Hex);
 const envelope = z.object({
   seller: addresses, expiry: z.int().positive(), signature, wantId: z.string().optional(),
@@ -72,15 +71,15 @@ export function verifyWant({ want, secret, wantId }: BuyerWant) {
   return data;
 }
 
-export async function alreadyListed(state: BuyerWant, now: number, request: typeof fetch): Promise<boolean> {
+export async function alreadyListed(state: BuyerWant, now: number, request: typeof fetch, book: string): Promise<boolean> {
   const local = verifyWant(state);
   const { wantId } = state;
   requireBoard(Number.isSafeInteger(now) && now > 0 && local.nonce <= BigInt(now) && local.expiry > BigInt(now),
     "Check the AMZN request time before publication.");
-  const book = await exchange(request, service);
-  requireBoard(Array.isArray(book), "Invalid OTC order book.");
+  const rows = await exchange(request, book);
+  requireBoard(Array.isArray(rows), "Invalid OTC order book.");
   let found = false;
-  for (const row of book) {
+  for (const row of rows) {
     const maker = addresses.safeParse(row?.want?.maker);
     requireBoard(maker.success, "Unknown OTC request maker.");
     if (maker.data !== reader.wallet) {
@@ -101,21 +100,21 @@ export async function alreadyListed(state: BuyerWant, now: number, request: type
   return found;
 }
 
-export async function publishWant(state: BuyerWant, account: PrivateKeyAccount, request: typeof fetch) {
+export async function publishWant(state: BuyerWant, account: PrivateKeyAccount, request: typeof fetch, book: string) {
   const message = verifyWant(state);
   requireBoard(isAddressEqual(account.address, reader.wallet), "Only the Reader can publish this request.");
   const { wantId } = state;
   const want = { ...state.want };
   const signed = await account.signTypedData({ domain, types: wants, primaryType: "Want", message });
   requireBoard(signature.safeParse(signed).success, "Invalid AMZN request signature.");
-  const result = await exchange(request, service, { want, signature: signed });
+  const result = await exchange(request, book, { want, signature: signed });
   const reply = z.object({ ok: z.literal(true), id: z.literal(wantId).optional(), wantId: z.literal(wantId).optional(),
     error: z.never().optional() }).safeParse(result);
   requireBoard(reply.success, "AMZN request unconfirmed. Check the desk before retrying.");
   if (reply.data.wantId) return;
-  const book = await exchange(request, service);
-  requireBoard(Array.isArray(book), "Invalid OTC order book.");
-  const found = book.filter(row => row?.id === wantId);
+  const rows = await exchange(request, book);
+  requireBoard(Array.isArray(rows), "Invalid OTC order book.");
+  const found = rows.filter(row => row?.id === wantId);
   const listed = wantSchema.safeParse(found[0]?.want);
   requireBoard(found.length === 1 && listed.success && found[0].signature === signed
     && hashStruct({ types: wants, primaryType: "Want", data: listed.data }) === wantId,
@@ -136,13 +135,13 @@ function unseal(secret: Hex, boxed: z.infer<typeof envelope>) {
   }
 }
 
-export async function readOffer(state: BuyerWant, seller: Address, now: number, request: typeof fetch) {
+export async function readOffer(state: BuyerWant, seller: Address, now: number, request: typeof fetch, book: string) {
   const want = verifyWant(state);
   const { wantId, secret } = state;
   requireBoard(addresses.safeParse(seller).success && !isAddressEqual(seller, reader.wallet)
     && Number.isSafeInteger(now) && now > 0 && want.expiry >= BigInt(now + 60) && want.expiry <= BigInt(now + 1800),
     "Check the AMZN seller and request expiry.");
-  const replies = await exchange(request, service + "/" + wantId + "/offers");
+  const replies = await exchange(request, book + "/" + wantId + "/offers");
   requireBoard(Array.isArray(replies), "Invalid OTC offer list.");
   const matches = replies.filter(r => typeof r?.seller === "string" && r.seller.toLowerCase() === seller.toLowerCase());
   const parsed = envelope.safeParse(matches[0]);
@@ -186,9 +185,10 @@ export function verifySimulation(data: Hex | undefined, seller: Address, priceMi
     encodeFunctionResult({ abi: fillAbi, functionName: "fulfillAvailableAdvancedOrders", result: [[true], executions] }) === data.toLowerCase());
 }
 
-export async function reportFill(wantId: Hash, hash: Hash, request: typeof fetch) {
+/** The settlement record sits beside the order book: SA_OTC_URL with its last path segment replaced by `settled`. */
+export async function reportFill(wantId: Hash, hash: Hash, request: typeof fetch, book: string) {
   requireBoard([wantId, hash].every(h => /^0x[0-9a-f]{64}$/.test(h) && h !== zeroHash), "Check the AMZN settlement references.");
-  const result = await exchange(request, settled, { wantId, txHash: hash });
+  const result = await exchange(request, new URL("settled", book).href, { wantId, txHash: hash });
   const reply = z.object({ ok: z.literal(true), wantId: z.literal(wantId).optional(), txHash: z.literal(hash).optional(),
     error: z.never().optional() }).safeParse(result);
   requireBoard(reply.success, "Check Tokyo's AMZN settlement record.");

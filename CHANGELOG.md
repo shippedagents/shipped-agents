@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `POST /v1/ops/otc` and `ops otc status|offer|revoke FILE` sell the Reader's paid ZENI board reward for USDG through a
+  Seaport order encrypted to the buyer: dry runs by default, `"send": true` with new hires paused, exactly the reward
+  approved, and a revoke that stops further fills at any time. The order book is `SA_OTC_URL`, sealed in `SA_PINNED`, and
+  `ops buyer` uses the same one. A price under half the buyer's limit is refused, and the Reader's approvals are booked
+  as `sale` gas, never re-priced. See [Selling a paid board reward](docs/operate/operations.md#selling-a-paid-board-reward).
 - `SA_SPECIALIST_FEE_MAX` turns specialist hires on and caps the specialist's fee, published as
   `runMeter.specialistFeeMax`. The desk refuses a higher fee, and the client refuses to sign one above what the desk
   publishes. Before it signs a specialist hire, the client also checks that the identity registry names the lead's and

@@ -149,7 +149,7 @@ test("drafts and signed reviews keep the minute limit even when two prices are i
   t.after(() => db.close());
   const prompts: string[] = [];
   const screen = createScreen({
-    db, policy: { rules: [], blocked: [] },
+    db, policy: { rules: [], blocked: [] }, verifyForecast: null,
     api: {
       async create(params) {
         prompts.push(String(params.messages[0]!.content));
