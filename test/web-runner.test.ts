@@ -225,7 +225,7 @@ it("a runner run: its machine reaches the quote by name, the secret goes up once
   const quoteId = await getQuote(page);
 
   const part = JSON.parse(world.store.quotes.get(quoteId)!.private!) as { runner: unknown };
-  assert.deepEqual(part.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"] });
+  assert.deepEqual(part.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY"], wait: 600 });
   const review = (await page.locator("#step-review-body").textContent()) ?? "";
   assert.match(review, /Send your test secret/);
   assert.match(review, /DEPLOYER_KEY, sent sealed once you sign/);

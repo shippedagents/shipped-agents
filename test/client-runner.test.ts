@@ -41,7 +41,7 @@ test("a workroom run on a desk whose workrooms run on its test machine asks for 
   const { hire } = await client.commissionRun({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: BRIEF, workroom: true }, { maxPrice: "50" });
   const bare = { sites: [], hosts: [], browser: false, secrets: [] };
   assert.deepEqual(quotes.map((q) => q.runner), [bare], "the one quote asked carries the public code hosts alone");
-  assert.deepEqual((hire.quote.private as { runner?: unknown }).runner, bare);
+  assert.deepEqual((hire.quote.private as { runner?: unknown }).runner, { ...bare, wait: 600 }, "the quote binds the desk's wait for the machine");
   assert.deepEqual((hire.request as { runner?: unknown }).runner, bare, "the saved hire keeps the request as quoted, so a resumed one checks the same quote");
   assert.ok(step?.lines.includes("Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. Its network reaches the public code hosts only."), step?.lines.join("\n"));
 });
