@@ -151,6 +151,12 @@ test("a site's proof file has to name the client, read once over https through t
   const inside = await proofRefusal(["app.example.com"], CLIENT, { resolve: async () => [{ address: "10.1.2.3", family: 4 }], transport: async () => ((reached = true), new Response(CLIENT)) });
   assert.match(inside!, /could not read/);
   assert.equal(reached, false);
+  // A site with no IPv4 address is refused before its file is read: the test machine could never open it.
+  const v6only = await proofRefusal(["app.example.com"], CLIENT, { resolve: async () => [{ address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 }], transport: async () => ((reached = true), new Response(CLIENT)) });
+  assert.equal(v6only, "app.example.com has no IPv4 address, and the test machine reaches sites over IPv4 only. Give it an A record, then ask again.");
+  assert.equal(reached, false);
+  const both = await proofRefusal(["app.example.com"], CLIENT, { resolve: async () => [{ address: "2606:2800:220:1:248:1893:25c8:1946", family: 6 }, { address: "93.184.216.34", family: 4 }], transport: async () => new Response(CLIENT) });
+  assert.equal(both, null, "beside an IPv4 address, an IPv6 one is no reason to refuse");
 });
 
 test("test secrets are sealed by name, replaced until the hire is accepted, revealed only for the names the terms carry, and dropped when the quote lapses", async () => {

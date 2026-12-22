@@ -17,7 +17,11 @@ const want = wantSchema.extend({
 });
 const transaction = z.strictObject({
   action: z.enum(["approve", "fill", "revoke"]), hash, nonce: z.int().nonnegative(), gasWei,
+  /** When it was signed, in unix seconds. Transactions journalled before signing times were kept have none. */
+  at: z.int().positive().optional(),
   refused: z.literal(true).optional(), reverted: z.literal(true).optional(),
+  /** It never landed and no longer can: no node held it once its nonce was free again. */
+  dropped: z.literal(true).optional(),
 });
 const journal = z.strictObject({
   state: z.strictObject({ want, wantId: hash, secret: hash }),
@@ -46,6 +50,7 @@ function consistent({ state, gasWei, order, transactions, partial, verified, rep
     const cost = BigInt(tx.gasWei);
     if (revoked || cost > remaining || tx.nonce < next) return false;
     if (tx.reverted && (tx.refused || tx.action === "approve")) return false;
+    if (tx.dropped && (tx.refused || tx.reverted)) return false;
     if (tx.action === "approve") {
       if (approved) return false;
     } else {
@@ -56,6 +61,8 @@ function consistent({ state, gasWei, order, transactions, partial, verified, rep
     // Refused sends can reuse the nonce. A mined revert still consumes gas and can require a revoke.
     if (tx.refused) continue;
     remaining -= cost;
+    // A dropped send freed its nonce and moved nothing, but its gas stays counted against the purchase.
+    if (tx.dropped) continue;
     next = tx.nonce + 1;
     if (tx.action === "approve") approved = tx;
     if (tx.action === "fill") fill = tx;

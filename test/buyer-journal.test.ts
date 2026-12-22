@@ -142,3 +142,39 @@ test("recovered fill quantities must be positive, strictly partial and exactly p
     assert.throws(read);
   }
 });
+
+test("a dropped transaction frees its nonce, keeps its gas counted and never counts as the approval or the purchase", t => {
+  const { db, read, write } = fixture(t);
+  db.exec("create table board_buyer (agent integer primary key, sealed blob not null)");
+  const lost = { ...approve, hash: sha256Hex("lost"), at: 1_800_000_000, dropped: true };
+  const cheap = { ...fill, hash: sha256Hex("lost fill"), gasWei: "5000000000000", dropped: true };
+  for (const transactions of [
+    [lost], [lost, approve], [lost, approve, fill], [{ ...approve, at: 1_800_000_000 }, fill],
+    [approve, { ...fill, dropped: true }], [approve, cheap, fill], [approve, { ...fill, dropped: true }, { ...revoke, nonce: 1 }],
+    [approve, { ...revoke, nonce: 1, dropped: true }, { ...revoke, nonce: 1 }],
+    [approve, { ...fill, gasWei: "5000000000000", reverted: true }, { ...revoke, dropped: true }, { ...revoke, hash: sha256Hex("retry") }],
+  ]) {
+    const value = { ...submitted, transactions };
+    write(value);
+    assert.deepEqual(read().journal, value);
+  }
+  write({ ...submitted, transactions: [approve, { ...fill, refused: true }, { ...fill, dropped: true }, { ...revoke, nonce: 1 }] });
+  assert.equal(read().journal?.transactions.length, 4);
+  for (const change of [
+    { transactions: [{ ...approve, dropped: true, refused: true }] },
+    { transactions: [approve, { ...fill, dropped: true, reverted: true }] },
+    { transactions: [approve, { ...fill, dropped: true, refused: true }] },
+    { transactions: [{ ...approve, dropped: false }] }, { transactions: [{ ...approve, at: 0 }] },
+    { transactions: [{ ...approve, at: 1.5 }] }, { transactions: [{ ...approve, at: "1800000000" }] },
+    { transactions: [lost, fill] }, { transactions: [lost, { ...revoke, nonce: 0 }] },
+    { transactions: [approve, { ...fill, dropped: true }, fill] },
+    { transactions: [approve, { ...cheap, gasWei: "10000000000001" }, fill] },
+    { transactions: [approve, { ...fill, dropped: true }], verified: fill.hash },
+    { transactions: [approve, { ...fill, dropped: true }], partial: { hash: fill.hash, paid: "125000", received: "500000000000000" } },
+    { transactions: [approve, { ...fill, dropped: true, nonce: 2 }, { ...revoke, nonce: 1 }] },
+    { transactions: [approve, { ...fill, gasWei: "5000000000000", reverted: true }, revoke, { ...revoke, hash: sha256Hex("late"), nonce: 3, dropped: true }] },
+  ]) {
+    write({ ...submitted, ...change });
+    assert.throws(read);
+  }
+});

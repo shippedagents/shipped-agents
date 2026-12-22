@@ -662,7 +662,11 @@ it through another.
 
 Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
-  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup.
+  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup. After a
+                               restart it carries on from where it stopped: a proof already on chain is never sent again.
+  renewal status               The renewal's nonces, what it has committed and spent against its cap, and what is open.
+  renewal reconcile            Settle the renewal's open proof nonces on two chain readers: record what landed and free
+                               a nonce no reader shows used. Sends nothing; works while paused.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again. Refused while no model key can be used.
