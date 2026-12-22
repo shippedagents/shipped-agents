@@ -267,13 +267,13 @@ export const MAX_SEATS = 1_000;
 /** Jobs and commissioned runs share a separate pool, apart from the dedicated board agent. */
 export const MAX_POOL_AGENTS = 200;
 
-/** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 function grokLaunches(value: string | undefined) {
   if (value === undefined || value === "1") return true;
   if (value === "0") return false;
   throw new Error("SA_GROK_LAUNCHES is 1, the default, to let seats launch Grok QA, or 0 to switch launches off.");
 }
 
+/** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
 
 function prices(env: NodeJS.ProcessEnv, dev: boolean): Config["prices"] {
