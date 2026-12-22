@@ -188,7 +188,8 @@ export function gated(api: MessagesApi, gate: ModelGate, { all = true }: { all?:
       if (!all && !wait?.part) return api.stream(params, options, wait);
       return {
         async finalMessage(): Promise<BetaMessage> {
-          const used = await gate.enter(uncached(params), { ...wait, signal: options?.signal });
+          const enter = () => gate.enter(uncached(params), { ...wait, signal: options?.signal });
+          const used = await (wait?.pauseBilling ? wait.pauseBilling(enter) : enter());
           try {
             const message = await api.stream(params, options).finalMessage();
             const u = message.usage;

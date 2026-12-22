@@ -76,6 +76,8 @@ export interface RunState {
   /** Turns the model has had since it was told to deliver now. */
   finalTurns: number;
   startedAt: number;
+  /** Billable time through this checkpoint on a run paid by the minute. */
+  activeSeconds?: number;
   /** Since when the run waits for something of the desk's own, such as a model key. The wait is not time the run had. */
   heldAt?: number;
   /** Waits for a client's model key that Anthropic limits: the tries since a request last went through, and all of them in seconds. */

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { parseArgs, type ParseArgsConfig } from "node:util";
+import { isDeepStrictEqual, parseArgs, type ParseArgsConfig } from "node:util";
 import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
@@ -15,7 +15,9 @@ import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 import { sectionSize } from "../delivery.ts";
+import type { RunBill } from "../meter.ts";
 import { plural } from "../plural.ts";
+import { quoteRequest } from "../quote-request.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
 import type { CheckResult } from "../lines.ts";
@@ -262,8 +264,9 @@ const revisionsLine = (r: NonNullable<TaskView["revisions"]>, state: string) => 
   return asked;
 };
 
-function printTask(io: Io, task: TaskView, shown: Shown = {}) {
-  const state = shown.funded && task.state === "awaiting_funds" ? `Your payment is in. The agent ${task.fund?.agreement.minWorkerBond === "0" ? "starts once it sees it, usually within a minute" : "posts its bond once it sees it, usually within a minute, and then starts"}. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.` : describeState(task);
+function printTask(io: Io, task: TaskView, display: Shown = {}) {
+  const specialist = task.payment?.specialist;
+  const state = display.funded && task.state === "awaiting_funds" ? `Your payment is in. The agent ${task.fund?.agreement.minWorkerBond === "0" ? "starts once it sees it, usually within a minute" : "posts its bond once it sees it, usually within a minute, and then starts"}. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.` : describeState(task);
   io.out(rows([
     ["Task", task.id],
     ["Product", task.product],
@@ -283,9 +286,12 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Revisions", task.revisions ? revisionsLine(task.revisions, task.state) : null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
+    ["Specialist", specialist ? `Agent ${shown(specialist.agentId)} (${shown(specialist.wallet)}), ${usdgText(BigInt(specialist.fee))} USDG approved` : null],
+    ["Released", specialist && task.payment ? `${usdgText(BigInt(task.payment.released))} USDG total, including ${usdgText(BigInt(specialist.paid))} USDG to the specialist${specialist.tx ? ` (${shown(specialist.tx)})` : ""}` : null],
+    ["Returned", specialist && task.payment ? `${usdgText(BigInt(task.payment.refunded))} USDG to the payer` : null],
     ["Updated", time(task.updatedAt)],
   ], ""));
-  const next = nextFor(task, shown);
+  const next = nextFor(task, display);
   if (next) io.out(`\n${next}`);
 }
 
@@ -408,13 +414,53 @@ function mandateFile(path: string): MandateRequest {
   return parsed.data;
 }
 
+function specialistOf(values: Values, taskMode: boolean, saved?: Extract<QuoteInput, { product: "run" }>) {
+  const agent = str(values, "specialist");
+  const fee = str(values, "specialist-fee");
+  const brief = str(values, "specialist-brief");
+  if (agent === undefined && fee === undefined && brief === undefined && !saved?.specialist) return;
+  if (!taskMode || values.workroom || values.input) throw new Usage("Use --specialist with hire run --mode task and leave out the workroom.");
+  const prior = saved?.specialist;
+  const parsed = quoteRequest.options[1].shape.specialist.unwrap().safeParse({
+    agent: agent ?? prior?.agent, fee: fee ?? prior?.fee, brief: brief ?? prior?.brief,
+  });
+  if (!parsed.success) throw new Usage("Give --specialist a positive agent ID, --specialist-fee a positive USDG amount with up to six decimals, and --specialist-brief 20 to 1,500 characters.");
+  const lead = str(values, "agent");
+  if (saved && (!isDeepStrictEqual(prior, parsed.data) || (lead !== undefined && saved.agent !== lead) ||
+      (values.brief !== undefined && saved.brief !== values.brief))) {
+    throw new Usage("The agent, specialist, fee or brief differs from the saved run. Resume the original terms or start a new run.");
+  }
+  if (lead?.replace(/^0+/, "") === parsed.data.agent) throw new Usage("Choose a different --specialist from the lead --agent.");
+  return parsed.data;
+}
+
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, subagents: { type: "boolean" }, trade: { type: "string" }, "desk-key": { type: "boolean" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, mode: { type: "string" }, minutes: { type: "string" }, "api-budget": { type: "string" }, specialist: { type: "string" }, "specialist-fee": { type: "string" }, "specialist-brief": { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, subagents: { type: "boolean" }, trade: { type: "string" }, "desk-key": { type: "boolean" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined || values.subagents)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
   const prior = resumed(io, values.resume);
+  if (prior && prior.request.product !== product) throw new Usage(`Use hire ${prior.request.product} to resume this hire.`);
+  const savedRun = prior?.request.product === "run" ? prior.request : undefined;
+  if (values.mode !== undefined && (product !== "run" || values.mode !== "task")) throw new Usage("Use --mode task with hire run for a one-off task.");
+  if (savedRun && values.mode && savedRun.mode !== values.mode) throw new Usage("--mode differs from the saved run. Resume the original request or start a new run.");
+  const taskMode = (values.mode ?? savedRun?.mode) === "task";
+  const apiBudget = values["api-budget"];
+  const specialist = specialistOf(values, taskMode, savedRun);
+  if (taskMode && values.docs !== undefined) throw new Usage("Leave out --docs for a one-off task.");
+  if (taskMode && !savedRun && values.minutes === undefined) throw new Usage("Give --mode task a minute limit with --minutes.");
+  if (!taskMode && (apiBudget !== undefined || (product === "run" && values.skill))) throw new Usage("Use hire run --mode task for --api-budget or run skills.");
+  if (apiBudget !== undefined) {
+    if (!/^\d{1,12}(\.\d{1,6})?$/.test(apiBudget)) throw new Usage("--api-budget takes an amount in USDG with up to six decimals.");
+    if (savedRun && apiBudget !== (savedRun.apiBudget ?? "0")) throw new Usage("--api-budget differs from the saved run. Resume the original limit or start a new run.");
+    if (Number(apiBudget) > 0 && !(values.skill ?? savedRun?.skills)?.length) throw new Usage("Choose a catalog --skill for paid API calls or set --api-budget to zero.");
+  }
+  if (savedRun && values.skill && !isDeepStrictEqual(values.skill, savedRun.skills)) throw new Usage("--skill differs from the saved run. Resume the original skills or start a new run.");
+  if (values.minutes !== undefined) {
+    if (product !== "run" || !/^[1-9]\d{0,3}$/.test(values.minutes) || Number(values.minutes) > 1440) throw new Usage("--minutes takes a whole number from 1 to 1440 on hire run. Check runMeter in /v1/config for this desk's limits.");
+    if (savedRun && savedRun.minutes !== Number(values.minutes)) throw new Usage("--minutes differs from the saved run. Resume the original limit or start a new run.");
+  }
   const modelKey = keyFrom(io, values["model-key-env"], values["model-key-file"]);
   if (values["desk-key"] && (product !== "seat" || !values.renew || modelKey !== undefined)) throw new Usage("--desk-key goes with hire seat --renew, without a model key: the next month runs on the desk's key.");
   if (product === "seat" && values["notify-email"] !== undefined) throw new Usage("--notify-email goes with hire job or hire run. A seat's results come back as its messages.");
@@ -474,10 +520,23 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
     const parts = partsOf(values, (request as { amount: string }).amount);
     if (values.subagents && !parts) throw new Usage("--subagents goes with --parts or --parts-file: each subagent works one part.");
     if (parts) request = { ...request, parts, ...(values.subagents ? { subagents: true } : {}) } as QuoteInput;
+  } else if (product === "run" && taskMode) {
+    request = {
+      product,
+      ...shared,
+      mode: "task",
+      minutes: Number(values.minutes),
+      brief: await need(io, values.brief, "--brief", "What should the agent deliver? ", brief),
+      ...(values.skill ? { skills: values.skill } : {}),
+      ...(apiBudget !== undefined ? { apiBudget } : {}),
+      ...(specialist ? { specialist } : {}),
+      ...room,
+    };
   } else if (product === "run") {
     request = {
       product,
       ...shared,
+      ...(values.minutes ? { minutes: Number(values.minutes) } : {}),
       docsUrl: await need(io, values.docs, "--docs", "Your product's public docs, an https URL: ", (a) => {
         if (!/^https:\/\/\S+$/.test(a)) throw new Error("Give the docs as an https URL.");
         return a;
@@ -544,7 +603,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (values.wait) task = await follow(task);
   if (values.json) json(io, { hire: result.hire, task });
   else {
-    io.out(`\n${wordsOf(result.hire.quote).title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
+    const { terms } = result.hire.quote;
+    io.out(`\n${wordsOf(result.hire.quote).title}: agent ${task.agentId}, ${usdgText(BigInt(terms.price.amount))} USDG${terms.meter ? " up front" : ""}.`);
     if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
     if (request.product === "seat" && request.trading) io.out(`The desk makes the seat's trading key once the seat opens. Read it with ${CLI} seat trading ${task.agentId}, then approve it on Hyperliquid's API page.`);
@@ -590,6 +650,19 @@ function paid({ chainId, asset, amount }: { chainId: number; asset: string; amou
   return known ? `${formatUnits(BigInt(amount), known.decimals)} ${known.symbol}` : `${amount} units of ${asset}`;
 }
 
+export function printRunBill(io: Pick<Io, "out">, bill: RunBill) {
+  const usd = (units: string) => `${usdgText(BigInt(units))} USDG`;
+  io.out(rows([
+    ["Active time", plural(bill.seconds, "second")],
+    ["Billed time", `${plural(bill.minutes, "minute")} at ${usd(bill.perMinute)} per minute`],
+    ["API calls", bill.apiSpend !== undefined ? usd(bill.apiSpend) : null],
+    ["Specialist fee", bill.specialistFee !== undefined ? usd(bill.specialistFee) : null],
+    ["Total charge", usd(bill.charge)],
+    ["Refund on bill", usd(bill.refund)],
+  ]));
+  io.out("");
+}
+
 function printReport(io: Io, result: ReportResult) {
   const { report, verdict, task } = result;
   if (report) {
@@ -603,6 +676,11 @@ function printReport(io: Io, result: ReportResult) {
       io.out("Payments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);
       io.out("");
+    }
+    const checked = (name: string) => verdict.checks.some(c => c.name === name && c.ok);
+    if (d.meter && checked("meter") && (d.meter.specialistFee === undefined || checked("specialist"))) printRunBill(io, d.meter);
+    if (d.specialist && checked("specialist")) {
+      io.out(`Work from specialist ${shown(d.specialist.agentId)}\n${shown(d.specialist.summary)}\n\n${shown(d.specialist.body.trim())}\n`);
     }
     if (d.workroom) printWorkroom(io, d.workroom, task.id);
     if (d.run) printDeskCheck(io, d.run);
@@ -1027,9 +1105,23 @@ async function catalog(argv: string[], ctx: Context): Promise<number> {
 
 async function agents(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, {});
+  const { values, positionals } = parse(argv, { available: { type: "string" } });
   if (values.help || positionals.length > 1) return help(io, "agents", values.help ? EXIT.ok : EXIT.usage);
+  const role = values.available;
+  if (role !== undefined && (positionals.length || !["job", "run", "seat", "specialist"].includes(role))) {
+    throw new Usage("Use agents --available job, run, seat or specialist without an agent ID.");
+  }
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+  if (role) {
+    const { agents } = await client.roster();
+    const available = agents.filter((a) => a.free && (role === "specialist"
+      ? a.takes.includes("run") && a.specialistFree !== false
+      : a.takes.some((product) => product === role)));
+    if (values.json) json(io, available);
+    else if (!available.length) io.out("No matching agents are available.");
+    else for (const agent of available) io.out(`${shown(agent.agentId)}  ${shown(agent.name)}`);
+    return EXIT.ok;
+  }
   if (positionals[0]) {
     const record = await client.agent(positionals[0]);
     if (values.json) json(io, record);
@@ -1219,16 +1311,29 @@ Example:
     run: (argv, ctx) => hire("job", argv, ctx),
   },
   "hire run": {
-    summary: "Commission a run of your product from its public docs.",
-    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
+    summary: "Hire an agent for a one-off task or a report on your product.",
+    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--minutes <limit>] [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
+       ${CLI} hire run --mode task --minutes <limit> --brief <text> [--skill <id>]... [--api-budget <USDG>] [--max <ceiling>]
+       [--agent <lead>] [--specialist <id> --specialist-fee <USDG> --specialist-brief <text>]
 
-An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
-attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
-into the desk's till. The payment moves to the desk when the report is delivered, and comes back to you if the run
-fails. Missing flags are asked for in a terminal.
+Give a one-off task a time limit, or commission a report from your product's public docs. The client checks
+the quote and shows the terms before signing and paying over x402 into the desk's till. A failed run returns
+the full payment.
 
+  --mode task           One-off work on a desk with runMeter.tasks enabled. Requires --minutes. Omit --docs.
+  --skill <id>          Catalog skill the task may use. Repeat to select more, up to 20.
+  --api-budget <USDG>   Limit API calls through selected skills. Defaults to zero. Included in the minute price
+                        unless you approve a specialist. Only USDG on the desk's chain. No direct transfers.
+  --specialist <id>     Let the lead use one other agent once, only for the brief you approve. Requires
+                        runMeter.specialists and a task without a workroom. The desk can pick the lead.
+  --specialist-fee <USDG>
+                        Prepay this fee and the API budget in addition to the time limit. Unused API funds
+                        come back to you, as does the fee if the lead skips the specialist.
+  --specialist-brief <text>
+                        The exact instructions for the specialist, 20 to 1,500 characters.
+  --minutes <limit>     Where runMeter is offered, prepay this many minutes and get unused minutes back on delivery.
   --docs <url>          Your product's public docs. The agent starts there and nowhere else.
-  --brief <text>        What to try and what you want to learn, 20 to 1,500 characters.
+  --brief <text>        What to deliver or what to try, 20 to 1,500 characters.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
                         terminal you confirm the quoted price instead.
   --visibility <who>    parties, the default: you read the docs address, brief and report, which the desk holds.
@@ -1509,9 +1614,13 @@ Example:
   agents: {
     summary: "List the desk's agents and their public records.",
     usage: `Usage: ${CLI} agents [agentId]
+       ${CLI} agents --available <job|run|seat|specialist>
+
+Use --available to search the current roster in one request. A quote confirms availability.
+Specialist hires also require runMeter.specialists on the desk.
 
 Example:
-  ${CLI} agents 12`,
+  ${CLI} agents --available specialist --json`,
     run: agents,
   },
   list: {

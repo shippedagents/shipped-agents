@@ -7,6 +7,11 @@ export interface GasUse {
   purpose: GasPurpose;
   taskId?: string | null;
   agentId?: string | null;
+  release?: boolean;
+  buyerRevoke?: { nonce: number; gas: bigint; gasPrice: bigint };
+  evidence?: string;
+  evidenceHash?: string;
+  paymentId?: string;
 }
 
 const uses = new AsyncLocalStorage<GasUse>();

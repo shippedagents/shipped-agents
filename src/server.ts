@@ -1,6 +1,8 @@
 import { openBoardAuto, type BoardAuto } from "./board/auto.ts";
+import { openBuyer } from "./board/buyer.ts";
 import { dedicatedBoard } from "./board/chain.ts";
 import { openOtc } from "./board/otc.ts";
+import { openStock } from "./board/stock.ts";
 import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +39,9 @@ import { readersOf, serving, witness } from "./pool/witness.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
 import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
+import { pilotGas } from "./pilot-gas.ts";
+import { releaseGas } from "./release-gas.ts";
+import { releaseStart } from "./release-start.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
@@ -242,15 +247,21 @@ export async function boot(config: Config, options: BootOptions) {
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
+  const release = releaseGas(store, chains.reads, deskAccount.address, config, enclave);
+  const renewal = release && releaseStart(release, store, enclave.composeHash);
+  const pilot = config.runPilot ? pilotGas(store, chains.reads, deskAccount.address) : undefined;
   // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
   // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
   let spent = (_wallet: Address) => {};
-  meterSends({ ...gas.meter, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
+  meterSends({ ...gas.meter, prepare: renewal?.prepare ?? pilot?.prepare, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
-  const books = openBooks(join(config.dataDir, "ledgers"));
+  const books = openBooks(join(config.dataDir, "ledgers"), {
+    bondReturned: gas.bondReturned,
+    onBondError: (agentId, seq) => log.warn("ledger: return unconfirmed, bond still counts", { agentId, seq }),
+  });
   const dedicated = dedicatedBoard(config.env ?? process.env);
   const pinned = openPinnedHoldings({ config, store, chains, log });
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
+  const pool = agentPool({ config, chains, keys, enclave, store, release, renewal, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
   // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
   const pooling = poolSettings(env, config);
   const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];
@@ -331,6 +342,7 @@ export async function boot(config: Config, options: BootOptions) {
     : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
   const boardAuto = openBoardAuto({ config, enclave, pool, store, books, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
+  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
@@ -371,7 +383,7 @@ export async function boot(config: Config, options: BootOptions) {
     const forgotten = forgetNotices(store.db);
     if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
   }
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
+  const desk = createDesk({ config, pilot, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -391,7 +403,7 @@ export async function boot(config: Config, options: BootOptions) {
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
   const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config, modelKeys?.client(4)), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), jobSkill: seatSkills.jobSkill, products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config, modelKeys?.client(2))), modelKeys, clientKeys: clientKeys.keys, keyed, keyCheck: clientKeys.check, bondPool });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
-  seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, modelKeys: clientKeys, limits, log });
+  seats = createSeats({ config, store, vault, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, modelKeys: clientKeys, limits, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(
@@ -413,7 +425,7 @@ export async function boot(config: Config, options: BootOptions) {
   const probes = new Map<string, Probe>();
   // With the bond pool on, the pool funds what it covers itself, and the Safe is asked only for the rest.
   const funding = async () => {
-    const list = await fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [], bonded: bondPool !== null, boardWork });
+    const list = await fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [], bonded: bondPool !== null, boardWork, boardAgents: board?.assigned?.() });
     return bondPool ? bondPool.uncovered(list) : list;
   };
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet, the bond pool. */
@@ -478,11 +490,11 @@ export async function boot(config: Config, options: BootOptions) {
   const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, bondPool, funding, modelKeys, notices };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, books, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
   const verifyBackup = backupCheck(auth, enclave, { dataDir: config.dataDir, desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
+  const manual = board && !boardAuto ? { config, enclave, pool, store, books, pause, resumed: () => !renewal || renewal.resumed() } : undefined;
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
@@ -506,7 +518,13 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, otc: board && !boardAuto ? openOtc({ config, enclave, pool, store, books, pause }, chains) : undefined, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys, pinned },
+    ops: {
+      board, boardAuto, pool, books, funding, wallets, gas, bondPool, renewal, verifyBackup: renewal ? renewal.verify(verifyBackup) : verifyBackup, mail, alerts, pause, invites, modelKeys, pinned,
+      otc: manual && openOtc(manual, chains),
+      stock: manual && openStock(manual, chains),
+      buyer: manual && openBuyer({ ...manual, ownWallets: () => [...reserved(), ...wallets()] }, chains),
+      backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }),
+    },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

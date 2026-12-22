@@ -26,6 +26,56 @@ test("every wallet's ETH and token balance is read in one call where the chain h
   assert.equal(calls.length, 2, "and no wallets takes no call");
 });
 
+test("1,100 wallets share one block across bounded multicalls, with or without a token", async () => {
+  const fleet = Array.from({ length: 1_100 }, (_, i) => wallet(i + 1));
+  let head = 100n;
+  let open = 0;
+  let most = 0;
+  const calls: number[] = [];
+  const reads = {
+    getCode: async () => "0x60",
+    getBlockNumber: async () => ++head,
+    multicall: async ({ blockNumber, contracts, allowFailure }: { blockNumber: bigint; contracts: { functionName: string; args: [Address] }[]; allowFailure: boolean }) => {
+      assert.equal(blockNumber, head);
+      assert.equal(allowFailure, false);
+      calls.push(contracts.length);
+      most = Math.max(most, ++open);
+      await new Promise((resolve) => setTimeout(resolve, calls.length === 1 ? 10 : 1));
+      open--;
+      return contracts.map((c) => BigInt(c.args[0]) * (c.functionName === "balanceOf" ? 1_000n : 1n));
+    },
+  } as unknown as PublicClient;
+  for (const asset of [token, null]) {
+    calls.length = 0;
+    const held = await balancesOf(reads, [...fleet, fleet[0]!], asset);
+    assert.deepEqual([...held.keys()], fleet);
+    for (const address of fleet) assert.deepEqual(held.get(address), { eth: BigInt(address), token: asset ? BigInt(address) * 1_000n : 0n });
+    assert.equal(calls.length, asset ? 9 : 5);
+    assert.equal(Math.max(...calls), 256);
+  }
+  assert.equal(head, 102n);
+  assert.equal(most, 4);
+});
+
+test("large balance reads reject incomplete snapshots and do not fan out on a failed probe", async () => {
+  const fleet = Array.from({ length: 1_100 }, (_, i) => wallet(i + 1));
+  let probes = 0;
+  let singles = 0;
+  const reads = {
+    getCode: async () => {
+      if (!probes++) throw new Error("unavailable");
+      return "0x60";
+    },
+    getBlockNumber: async () => 100n,
+    getBalance: async () => ++singles,
+    multicall: async ({ contracts }: { contracts: unknown[] }) => Array(contracts.length === 256 ? 256 : 0).fill(0n),
+  } as unknown as PublicClient;
+  await assert.rejects(balancesOf(reads, fleet), /unavailable/);
+  assert.equal(singles, 0);
+  await assert.rejects(balancesOf(reads, fleet), /Incomplete balance response/);
+  assert.equal(probes, 2);
+});
+
 test("a chain without Multicall3 is read wallet by wallet, sixteen at a time", async () => {
   let open = 0;
   let most = 0;

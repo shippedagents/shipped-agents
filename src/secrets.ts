@@ -1,5 +1,5 @@
 import { linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Hono } from "hono";
@@ -149,6 +149,15 @@ export function vault(dataDir: string, sealer: Sealer, { now = () => Math.floor(
     names(agentId: string, skill: string): string[] {
       check(agentId, skill);
       return namesIn(dirOf([agentId, skill], false));
+    },
+
+    /** Identify a sealed write, including a replacement in the same second, without making a digest of a plaintext key. */
+    revision(agentId: string, skill: string, name: string): string | null {
+      check(agentId, skill, name);
+      const dir = dirOf([agentId, skill], false);
+      if (!dir) return null;
+      const { path, stat } = fileOf(dir, name);
+      return stat ? createHash("sha256").update(readFileSync(path)).digest("hex") : null;
     },
 
     /** The value, for the runtime's header injection and MCP tokens only. Never return it to the model or a client. */

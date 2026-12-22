@@ -154,6 +154,11 @@ const MONEY: Record<string, [string, string | null]> = {
   SA_PRICE_JOB_MIN: ["The lowest price a job may be quoted at, in USDG. Required outside development mode.", "`prices.jobMin`"],
   SA_PRICE_JOB_MAX: ["The highest price a job may be quoted at, in USDG. Required outside development mode.", "`prices.jobMax`"],
   SA_PRICE_RUN: ["The price of a commissioned run, in USDG. Required outside development mode.", "`prices.run`"],
+  SA_PRICE_RUN_MINUTE: ["Optional USDG per started minute for a product run or one-off task. Unset keeps fixed pricing only.", "`runMeter`"],
+  SA_RUN_LIMIT: ["Maximum metered admissions across restarts. A refund does not restore a slot. Incompatible with SA_RUN_PILOT.", "`runMeter.remaining`"],
+  SA_RUN_MODEL_CAP: ["Optional dollar limit on model use per metered run, shared by both agents. Requires a minute rate and cannot exceed SA_TASK_MODEL_CAP.", null],
+  SA_RUN_PILOT: ["Optional public pilot wallet. Limits metered quotes and payment to that client and payer for one attempt. Fixed-price work is unaffected.", "`runMeter.pilot`"],
+  SA_RUN_PAYOUT: ["Use desk by default or set agent to pay the signed worker wallets directly and enable a specialist on one-off tasks.", "`runMeter.payout`"],
   SA_PRICE_SEAT: ["The price of a month of a seat, in USDG. Required outside development mode.", "`prices.seat`"],
   SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and while `SA_BOND_DAY` is unset USDG's `perDay` also bounds the bonds an agent locks in a day.", "`caps`"],
   SA_CAPS_TOTAL: ["Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
@@ -230,14 +235,22 @@ const ROUTES: Record<string, string> = {
   "src/backup.ts": "`POST /v1/ops/restore` on a desk waiting for a backup",
   "src/briefs.ts": "`POST /v1/briefs/check`",
   "src/catalog.ts": "`/v1/catalog`",
+  "src/metered-limit.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered run",
+  "src/release-gas.ts": "`POST /v1/ops/renew-proofs` on a measured fleet release",
+  "src/release-start.ts": "`POST /v1/ops/renew-proofs` on a measured fleet release",
+  "src/pilot-gas.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/pay` for a metered pilot",
   "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
   "src/email.ts": "`POST /v1/inbound/email`",
   "src/board/auto.ts": "`/v1/ops/board-auto`",
+  "src/board/buyer-wire.ts": "`POST /v1/ops/buyer`",
+  "src/board/buyer.ts": "`POST /v1/ops/buyer`",
   "src/board/chain.ts": "`POST /v1/ops/board`",
   "src/board/contract.ts": "`POST /v1/ops/board`",
   "src/board/fleet.ts": "`POST /v1/ops/board`",
   "src/board/gateway.ts": "`POST /v1/ops/board`",
   "src/board/otc.ts": "`POST /v1/ops/otc`",
+  "src/board/stock-gateway.ts": "`POST /v1/ops/stock`",
+  "src/board/stock.ts": "`POST /v1/ops/stock`",
   "src/board/worker.ts": "`POST /v1/ops/board`",
   "src/featured.ts": "`POST /v1/ops/featured`",
   "src/hires.ts": "`GET /v1/hires`",
@@ -252,6 +265,7 @@ const ROUTES: Record<string, string> = {
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
+  "src/schedule.ts": "`POST /v1/seats/{agentId}/schedules`",
   "src/seats.ts": "`/v1/seats`",
   "src/sessions.ts": "`/v1/seats` reads and messages on a read session or a session over your seats",
   "src/secrets.ts": "`/v1/seats/{agentId}/secrets`",
@@ -327,6 +341,7 @@ const SPANS: { file: string; from: string; to: string; reach: Failure["reach"] }
 ];
 
 function reachOf(file: string, text: string, index: number): Failure["reach"] {
+  if (file === "src/plan-hire.ts" || file === "src/priors.ts") return "mcp";
   for (const span of SPANS.filter((s) => s.file === file)) {
     const from = text.indexOf(span.from);
     if (from < 0) throw new Error(`ops/docs-reference.ts: ${JSON.stringify(span.from)} is no longer in ${file}. Update SPANS.`);
@@ -544,7 +559,7 @@ async function mcpBlocks(): Promise<[string, string]> {
   const hosted = await toolsOf({ client: reader, signing: null });
   const account = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
   const signer = createClient({ desk: DESK, wallet: account, limit: "25" });
-  const local = await toolsOf({ client: signer, signing: { address: account.address, limit: 25_000_000n } });
+  const local = await toolsOf({ client: signer, signing: { address: account.address, limit: 25_000_000n, scheduleSeats: ["12"] } });
   const added = local.filter((t) => !hosted.some((h) => h.name === t.name));
   return [toolTable(hosted), toolTable(added)];
 }

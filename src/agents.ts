@@ -13,6 +13,9 @@ import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
 import { refundsOpen } from "./refunds.ts";
+import type { ReleaseGas } from "./release-gas.ts";
+import type { ReleaseStart } from "./release-start.ts";
+import { recoverRuntime } from "./release-proof.ts";
 import { OPEN_STATES } from "./revisions.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
@@ -76,11 +79,13 @@ export const REATTEST_AFTER = 20 * 86_400;
  * Evidence older than REATTEST_AFTER, or written by code other than what the CVM runs now (after an upgrade), is
  * renewed.
  */
-export function staleEvidence(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)): boolean {
+function evidenceState(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)) {
   const doc = JSON.parse(evidence) as { createdAt: number; composeHash?: string };
-  if (!Number.isSafeInteger(doc.createdAt) || doc.createdAt < now - REATTEST_AFTER) return true;
-  return doc.composeHash?.toLowerCase() !== composeHash.toLowerCase();
+  if (doc.composeHash?.toLowerCase() !== composeHash.toLowerCase()) return "changed";
+  return !Number.isSafeInteger(doc.createdAt) || doc.createdAt < now - REATTEST_AFTER ? "expired" : "current";
 }
+
+export const staleEvidence = (evidence: string, composeHash: string, now?: number) => evidenceState(evidence, composeHash, now) !== "current";
 
 export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
 export const evidenceUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/evidence.json`;
@@ -101,6 +106,8 @@ export function byLoad(store: Store, rows: AgentRow[], now = Math.floor(Date.now
     .map(({ row }) => row);
 }
 
+type PendingWallet = Omit<PendingRow, "created_at">;
+
 interface PoolDeps {
   config: Config;
   chains: Chains;
@@ -108,6 +115,8 @@ interface PoolDeps {
   enclave: Enclave;
   store: Store;
   desk: PrivateKeyAccount;
+  release?: Pick<ReleaseGas, "lookup">;
+  renewal?: Pick<ReleaseStart, "enabled">;
   transport?: Transport;
   log?: Logger;
   dedicated?: { agentId: string; wallet: Address; reserve?: bigint };
@@ -120,7 +129,7 @@ interface PoolDeps {
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
+export function agentPool({ config, chains, keys, enclave, store, desk, release: budget, renewal, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
@@ -137,7 +146,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const reserved = (row: AgentRow) => dedicated !== undefined && (BigInt(row.agent_id).toString() === dedicated.agentId || boardWallet(row.wallet));
   const boardAgent = (row: AgentRow) => row.kind === "pool" && row.agent_id === dedicated?.agentId && boardWallet(row.wallet);
 
-  function accountFor(row: AgentRow | PendingRow) {
+  function accountFor(row: AgentRow | PendingWallet) {
     const account = keys.load(row.key_name);
     if (dedicated && account.address.toLowerCase() !== row.wallet.toLowerCase()) throw new Error("The agent key does not match the recorded wallet.");
     return account;
@@ -155,16 +164,21 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   }
 
   /** Writes fresh evidence for the agent's current wallet and records it on the registry. */
-  async function attest(agentId: bigint, wallet: Address): Promise<Hash> {
+  async function attest(agentId: bigint, wallet: Address, release = false): Promise<Hash> {
     if (dedicated && (agentId.toString() === dedicated.agentId) !== boardWallet(wallet)) throw new Error("The agent and wallet do not match the board assignment.");
     const binding = await reader.bindingOf(agentId);
     const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
     if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
-    const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
+    const pending = release && budget?.lookup(agentId.toString());
+    const served = pending ? pending.evidence : await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     const hash = evidenceHashOf(served);
     // A lost receipt leaves it uncertain which document the registry holds.
     recorded.delete(agentId.toString());
-    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
+    const uri = evidenceUri(config, agentId);
+    const receipt = pending
+      ? await recoverRuntime(store.db, chains.urls, pending, { agentId, binding, desk: desk.address, registry, measurement: enclave.composeHash, uri })
+      : await spending({ purpose: "evidence", agentId: agentId.toString(), release, evidence: served, evidenceHash: hash },
+          () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, uri, hash));
     store.tx(() => {
       store.agents.setEvidence(agentId.toString(), served);
       store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
@@ -187,19 +201,19 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
    * A new agent's wallet needs gas before it can register itself, and only the treasury sends it. So a wallet is made
    * first and waits as pending; once it holds gas it registers, names the desk as provider and gets its evidence.
    */
-  function pendingWallet(kind: AgentKind) {
+  function pendingWallet(kind: AgentKind): PendingWallet {
     const keyName = `agent-${Date.now().toString(36)}-${freshNonce().toString(36).slice(0, 6)}`;
     const account = keys.create(keyName);
     if (boardWallet(account.address)) throw new Error("The board wallet cannot register a second agent.");
     store.pending.add(keyName, account.address, kind);
-    return store.pending.list().find((p) => p.key_name === keyName)!;
+    return { key_name: keyName, wallet: account.address, kind, block: null };
   }
 
   /**
    * The identity a pending wallet already registered, when the receipt was lost or the desk stopped before recording
    * it. A pending wallet sends nothing but its registration, so a wallet that has sent anything has registered.
    */
-  async function registeredBy(pending: PendingRow): Promise<bigint | null> {
+  async function registeredBy(pending: PendingWallet): Promise<bigint | null> {
     const wallet = pending.wallet as Address;
     if ((await chains.reads.getTransactionCount({ address: wallet, blockTag: "pending" })) === 0) return null;
     if (pending.block === null) throw new Error(`Wallet ${wallet} has sent a transaction, and no registration from it was recorded.`);
@@ -212,7 +226,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     throw new Error(`Wallet ${wallet} sent its registration, and the identity it registers is not on chain yet.`);
   }
 
-  async function provision(pending: PendingRow): Promise<Agent> {
+  async function provision(pending: PendingWallet): Promise<Agent> {
     let agentId = await registeredBy(pending);
     if (agentId === null) {
       store.pending.registering(pending.key_name, Number(await chains.reads.getBlockNumber()));
@@ -263,7 +277,15 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   const attested = (row: AgentRow) => row.evidence !== null && recorded.get(row.agent_id) === row.evidence && !failing.has(row.agent_id) && !staleEvidence(row.evidence, enclave.composeHash) && !rotating(row.agent_id);
 
-  const ready = (row: AgentRow) => !reserved(row) && attested(row);
+  // The pool can open before the till, and a dedicated board can run without one.
+  let reservations: ReturnType<typeof store.db.prepare> | undefined;
+  const specialistBusy = (agentId: string) => {
+    if (!reservations && store.db.prepare("select 1 from pragma_table_info('till_payments') where name = 'specialist_id'").get()) {
+      reservations = store.db.prepare("select 1 from till_payments where specialist_id = ? and state in ('pending','held')");
+    }
+    return !!reservations?.get(agentId);
+  };
+  const ready = (row: AgentRow) => !reserved(row) && attested(row) && (row.kind !== "pool" || !specialistBusy(row.agent_id));
   const boardReady = (row: AgentRow) => boardAgent(row) && row.status === "idle" && attested(row)
     && !store.agents.list().some((other) => other.agent_id !== row.agent_id && reserved(other));
 
@@ -283,6 +305,11 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     store.tx(() => {
       const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
       if (busy.length) throw Object.assign(new Error(`Agent ${agentId} has ${plural(busy.length, "task")} in flight or waiting for a reviewer. Rotate it once ${busy.length === 1 ? "the task finishes" : "they finish"}.`), { code: "busy" });
+      // A delivered run can still have an authorization paying its current wallet.
+      const payouts = store.db.prepare("select 1 from pragma_table_info('till_payments') where name = 'agent_wallet'").get();
+      if (specialistBusy(agentId) || (payouts && store.db.prepare("select 1 from till_payments p join tasks t on t.id = p.task_id where t.agent_id = ? and p.agent_wallet is not null and p.state in ('pending', 'held') limit 1").get(agentId))) {
+        throw Object.assign(new Error(`Agent ${agentId} has a run payment still in the till. Rotate it once the payment settles.`), { code: "busy" });
+      }
       if (refundsOpen(store.db, agentId)) throw Object.assign(new Error(`Agent ${agentId}'s wallet has a refund for a hire's failed parts out: it is paid or cancelled first. Rotate it once that is done.`), { code: "busy" });
       store.db.prepare("insert or ignore into wallet_rotations (agent_id, from_key, successor, started_at) values (?, ?, ?, ?)").run(agentId, row.key_name, `${row.key_name.replace(/-r\d+$/, "")}-r${at}`, at);
       store.quotes.expireFor(agentId);
@@ -309,6 +336,14 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     dedicated,
     boardReady,
     ready,
+    // A restart can leave an outstanding allowance while normal evidence refresh is still held.
+    expiredForCleanup(row: AgentRow) {
+      if (row.kind !== "pool" || row.status !== "idle" || !row.evidence || reserved(row)
+        || specialistBusy(row.agent_id) || rotating(row.agent_id)) return false;
+      const doc = JSON.parse(row.evidence);
+      return doc.composeHash === enclave.composeHash && Number.isSafeInteger(doc.createdAt) && doc.createdAt > 0
+        && evidenceState(row.evidence, enclave.composeHash) === "expired";
+    },
     rotate,
     /** Whether the agent's wallet is being rotated, which keeps it from new work. */
     rotating,
@@ -343,31 +378,34 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
      * seats within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
      */
     async keep(): Promise<void> {
+      if (renewal && !renewal.enabled()) return;
       await each(store.agents.list().filter((row) => row.status !== "retired"), AT_ONCE, async (row) => {
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
-          // Readers reject evidence older than 30 days or naming code other than what the CVM runs, so either is
-          // renewed, as is evidence whose hash never reached the registry.
-          else if (staleEvidence(row.evidence, enclave.composeHash) || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address);
+          else {
+            const state = evidenceState(row.evidence, enclave.composeHash);
+            // A reorg can lose the new binding even after its evidence was saved locally.
+            if (state !== "current" || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address, state !== "expired");
+          }
           failing.delete(row.agent_id);
         } catch (error) {
           failing.set(row.agent_id, { since: failing.get(row.agent_id)?.since ?? Math.floor(Date.now() / 1000), error: (error as Error).message.slice(0, 300) });
           log.error("pool: agent not attested", { agent: row.agent_id, error });
         }
       });
-      const wanted: AgentKind[] = [];
       const pooled = store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r)).length;
-      for (let i = pooled; i < config.poolAgents; i++) wanted.push("pool");
-      const seats = Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom());
-      for (let i = 0; i < seats; i++) wanted.push("seat");
-      const taken = new Set<string>();
-      const list = wanted.map((kind) => {
-        const pending = store.pending.list().find((p) => p.kind === kind && !boardWallet(p.wallet) && !taken.has(p.key_name)) ?? pendingWallet(kind);
-        taken.add(pending.key_name);
-        return pending;
-      });
-      if (!list.length) return;
+      const wanted = {
+        pool: config.poolAgents - pooled,
+        seat: Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom()),
+      };
+      if (wanted.pool <= 0 && wanted.seat <= 0) return;
+      const pending = store.pending.list().filter((p) => !boardWallet(p.wallet));
+      const list: PendingWallet[] = [];
+      for (const kind of ["pool", "seat"] as const) {
+        const waiting = pending.filter((p) => p.kind === kind);
+        for (let i = 0; i < wanted[kind]; i++) list.push(waiting[i] ?? pendingWallet(kind));
+      }
       const [held, fee] = await Promise.all([balancesOf(chains.reads, list.map((p) => p.wallet as Address)), gasFee(chains.reads).catch(() => 0n)]);
       const needed = (kind: AgentKind) => (kind === "seat" && fee > 0n ? REGISTRATION_GAS * fee : MIN_GAS);
       await each(list.filter((p) => held.get(p.wallet as Address)!.eth >= needed(p.kind)), AT_ONCE, async (pending) => {
