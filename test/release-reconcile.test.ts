@@ -75,9 +75,10 @@ test("reconcile books a landed version at its cost, drops a nonce someone else u
   // A transaction this renewal did not sign took nonce 1.
   world.mock.chain.latest = 2;
   world.mock.chain.pending = 2;
+  const bid = guard.versionsAt(1)[0]!.wei;
   assert.deepEqual((await reconcile()).dropped, [{ nonce: 1, agentId: "2" }]);
   assert.deepEqual(guard.openNonces(), []);
-  assert.equal(guard.exposure(), 71_000n * 20_000_000n, "a nonce taken by someone else costs the renewal nothing");
+  assert.equal(guard.exposure(), 71_000n * 20_000_000n + bid, "a nonce used without a receipt of ours stays counted at its highest bid");
 });
 
 test("reconcile never frees a version signed while it was reading", async (t) => {

@@ -212,9 +212,11 @@ export function releaseGas({ db, tx }: Pick<Store, "db" | "tx">, reads: Reads, w
   const at = db.prepare("select * from renewal_sends where nonce = ? order by at, hash");
   const agentRows = db.prepare("select * from renewal_sends where agent_id = ? order by nonce, at, hash");
   for (const statement of [byHash, at, agentRows]) statement.setReadBigInts(true);
+  // A nonce used with no receipt of ours on two readers may still have been one of ours that a reader could not show,
+  // so its dropped versions keep counting at their highest bid.
   const exposureQuery = db.prepare(`select coalesce(sum(cost), 0) as total from (
       select coalesce(max(case when state in ('mined', 'reverted') then spent end),
-        max(case when state in ('signed', 'refused', 'freed') then wei end), 0) as cost
+        max(case when state in ('signed', 'refused', 'freed', 'dropped') then wei end), 0) as cost
       from renewal_sends where nonce >= ? group by nonce)`);
   exposureQuery.setReadBigInts(true);
   const spentQuery = db.prepare("select coalesce(sum(spent), 0) as total from renewal_sends where nonce >= ? and state in ('mined', 'reverted')");
@@ -237,7 +239,10 @@ export function releaseGas({ db, tx }: Pick<Store, "db" | "tx">, reads: Reads, w
   const rowsAt = (nonce: number) => at.all(nonce).map(rowOf);
   const rowsFor = (agentId: string) => agentRows.all(agentId).map(rowOf);
 
-  /** What the renewal has committed: a settled nonce at its receipt's cost, an open one at its highest signed version. */
+  /**
+   * What the renewal has committed: a settled nonce at its receipt's cost, any other at its highest signed version,
+   * a nonce used without a receipt of ours included.
+   */
   const exposure = () => (exposureQuery.get(first) as { total: bigint }).total;
 
   /** The next nonce the renewal takes, and the one it has open, if any. A gap in the run holds everything. */
@@ -335,7 +340,10 @@ export function releaseGas({ db, tx }: Pick<Store, "db" | "tx">, reads: Reads, w
         return live.reduce((n, r) => n + Number(free.run(r.hash).changes), 0);
       });
     },
-    /** Two readers show the nonce used by a transaction this renewal did not sign: none of its versions can land. */
+    /**
+     * Two readers show the nonce used and no receipt of ours: none of its versions can land any more, and they stay
+     * counted against the cap at their highest bid.
+     */
     drop(nonce: number) {
       return Number(db.prepare("update renewal_sends set state = 'dropped' where nonce = ? and state in ('signed', 'refused', 'freed')").run(nonce).changes);
     },
