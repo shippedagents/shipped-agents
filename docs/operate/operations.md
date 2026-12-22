@@ -616,10 +616,10 @@ already holds, and refusing a renewal would put the seat into grace and toward a
 cause. A new seat is refused like any other new hire.
 
 Grok QA launches are the one exception, since each spends on the client's own Grok account. While paused, a seat's
-`/grok bot` and `/grok build` are refused with the same `503 paused`, and a launch signed before the pause is not sent:
-the message fails with "The desk is paused, so it sends no Grok launch. Nothing was sent to Grok." Site proofs, status
-and cancel still work. `SA_GROK_LAUNCHES=0` switches launches off the same way without pausing anything else; its
-refusal is `400 bad_request`: "This desk has Grok QA launches switched off. Nothing was recorded."
+`/grok bot` and `/grok build` are refused with the same `503 paused`, and a launch queued before the pause fails with
+"The desk is paused, so it sends no Grok launch. Nothing was sent to Grok." Site proofs, status and cancel still work.
+`SA_GROK_LAUNCHES=0` switches launches off the same way and pauses nothing else; its refusal is `400 bad_request`:
+"This desk has Grok QA launches switched off. Nothing was recorded."
 
 ```sh
 npm run cli -- ops pause "Model provider incident: hold new work"
