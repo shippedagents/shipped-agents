@@ -57,6 +57,11 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "" } }), /SA_INVITE_ONLY is required/, "a release chooses invite only or open");
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "true" } }), /SA_INVITE_ONLY is 1/);
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
+  // The bare first nonce of the single-slot renewal is refused at build, as the desk refuses it at boot.
+  for (const value of ["1398", "{}", '{"firstNonce":1656}']) assert.throws(with_({ settings: { SA_RELEASE_GAS: value } }), /SA_RELEASE_GAS is a JSON object/, value);
+  const renewal = { firstNonce: 1656, wallet: "0x00000000000000000000000000000000000000d1", registry: "0x00000000000000000000000000000000000000e2",
+    previous: [`0x${"1".repeat(64)}`], agents: 1100, wallets: 1102, capWei: "2529900000000000", txWei: "6000000000000" };
+  assert.doesNotThrow(with_({ settings: { SA_RELEASE_GAS: JSON.stringify(renewal) } }));
   const board = { origin: "https://agents.board.example", site: "agents.board.example", title: "Board" };
   const auto = JSON.stringify({ ...board, agents: [{ agentId: 101, wallet: `0x${"11".repeat(20)}`, name: "Desk One" }] });
   assert.match(renderCompose(template, { ...release, settings: { ...release.settings, SA_BOARD_AUTO: auto } }), /SA_BOARD_AUTO/);
