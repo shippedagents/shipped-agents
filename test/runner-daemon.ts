@@ -3,8 +3,8 @@
  * script runs, the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read this user's
  * files, a second run changes nothing, the boot check gets through its sandbox to vfkit, the undo refuses a folder the
  * runner planted a hard link in, and a folder of other keys where it copies to, and otherwise copies the keys, settings
- * and images back and removes the rest. No VM boots: hosted Apple Silicon
- * runners have no nested virtualization. CI's macOS job runs it; never run it on a Mac someone uses.
+ * and images back and removes the rest. No VM boots: hosted Apple silicon runners have no nested virtualization, and
+ * the image's kernel is random bytes. CI's macOS jobs run it; never run it on a Mac someone uses.
  *
  *   RUNNER_DAEMON=1 node --test test/runner-daemon.ts
  */
@@ -12,7 +12,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { arch, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleRunner } from "../ops/runner-bundle.ts";
 import { homeOf } from "../runner/home.ts";
@@ -93,14 +93,18 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.equal(daemonPid(), pid, "and leaves the runner serving");
 
   // The owner's boot check, as the daemon's user in its sandbox: it writes only where the sandbox lets it, and gets to
-  // vfkit, which stops only because this Mac, itself a VM, offers no nested virtualization.
+  // vfkit. On Apple silicon vfkit stops because this Mac, itself a VM, offers no nested virtualization. CI's Intel
+  // fallback may offer it, and then vfkit gets as far as the random kernel and stops there: either way vfkit ran under
+  // the sandbox and the error is its own.
   const daemonEnv = [`HOME=${RUNNER_HOME}`, "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=en_US.UTF-8", `TMPDIR=${RUNNER_HOME}/.shipped-runner/tmp`, "SHIPPED_RUNNER_TEST_DESK=1"];
-  const boot = as("/usr/bin/env", "-i", ...daemonEnv, "/usr/bin/sandbox-exec", "-f", `${PREFIX}/sandbox.sb`, `${PREFIX}/node`, `${PREFIX}/shipped-runner.mjs`, "boot");
+  // Longer than the check's 120 s wait for a VM that started but never connects.
+  const boot = spawnSync("/usr/bin/sudo", ["-u", USER, "/usr/bin/env", "-i", ...daemonEnv, "/usr/bin/sandbox-exec", "-f", `${PREFIX}/sandbox.sb`, `${PREFIX}/node`, `${PREFIX}/shipped-runner.mjs`, "boot"], { encoding: "utf8", cwd: "/", timeout: 180_000 });
   process.stdout.write(`boot: ${boot.stdout}${boot.stderr}`);
   assert.equal(boot.status, 1);
   assert.match(boot.stdout, new RegExp(`^Booting image ${image} as ${USER}, with no network and no work\\.$`, "m"));
   assert.doesNotMatch(boot.stderr, /operation not permitted|EPERM|EACCES/i, "nothing the check writes is closed to it");
-  assert.match(boot.stderr, /vfkit (exited as soon as it started: |said: ).*(virtuali[sz]ation|not supported|not available)/i, "vfkit ran and stopped for want of virtualization");
+  assert.match(boot.stderr, /vfkit (exited as soon as it started: |said: )\S/, "vfkit ran and stopped with an error of its own");
+  if (arch() === "arm64") assert.match(boot.stderr, /vfkit (exited as soon as it started: |said: ).*(virtuali[sz]ation|not supported|not available)/i, "for want of virtualization");
   assert.equal(sudo("/bin/ls", "-A", `${RUNNER_HOME}/.shipped-runner/jobs`).trim(), "", "and left nothing in the jobs folder");
 
   // A runner that was taken over plants a hard link to a root-owned file where the undo copies from.
