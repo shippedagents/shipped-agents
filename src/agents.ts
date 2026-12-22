@@ -7,7 +7,7 @@ import { specOf } from "./chains.ts";
 import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
-import { evidenceHashOf } from "./evidence.ts";
+import { EVIDENCE_FORMAT, evidenceHashOf } from "./evidence.ts";
 import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
@@ -297,9 +297,17 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
             if (settled.agent_id === id && settled.measurement === live && settled.state === "mined") return landed(settled);
           }
           if (mine.length) throw new Error(`The registry holds agent ${id}'s proof for this measurement, and two readers do not show which version landed yet. Nothing was sent.`);
-          // None of this desk's versions carries it, as after a restore from a backup taken mid-renewal: the desk cannot
-          // serve the document it names, so a proof it can serve goes out, within the same caps.
-          log.warn("renewal: the registry holds a proof for this measurement that the desk has no record of; a new one is sent", { agent: id, evidenceHash: held.evidenceHash });
+          if (held.mode !== "tdx" || held.binding !== binding.toLowerCase()) throw new Error(`The registry holds a proof of agent ${id} for this measurement bound to another wallet. Nothing was sent.`);
+          // None of this desk's versions carries it, as after a restore from a backup taken mid-renewal. The registry
+          // already carries this measurement, so nothing is sent: the agent is recorded from it, with a record that names
+          // the registry's hash and is expired at once. It takes no work until the routine refresh after the handback
+          // gives it a document the desk can serve.
+          const record = JSON.stringify({ format: EVIDENCE_FORMAT, type: "tdx", chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId: id,
+            agentWallet: wallet, binding, composeHash: enclave.composeHash, createdAt: 0, recordedFrom: "registry", evidenceHash: held.evidenceHash });
+          store.agents.setEvidence(id, record);
+          failing.delete(id);
+          log.warn("renewal: the registry already holds this measurement's proof, and no version of the desk carries it; recorded from the registry, nothing sent", { agent: id, evidenceHash: held.evidenceHash });
+          return held.evidenceHash;
         }
       }
       const reuse = resend ?? guard.documents(id).findLast((doc) => {
@@ -536,6 +544,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
           else {
             const state = evidenceState(row.evidence, enclave.composeHash);
             if (renewing && state === "changed" && budget.openNonces().length && !budget.lookup(row.agent_id)) return;
+            // A routine refresh waits for the handback: the renewal holds the desk's nonce until then.
+            if (renewing && state === "expired") return;
             // A reorg can lose the new binding even after its evidence was saved locally.
             if (state !== "current" || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address, state !== "expired");
           }

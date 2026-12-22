@@ -171,15 +171,23 @@ test("a landed version left in another state is found from the registry's record
   assert.equal(sent.length, 1);
 });
 
-test("a registry record of this measurement that no version of the desk carries gets a proof the desk can serve", async (t) => {
+test("a registry record of this measurement that no version of the desk carries is recorded from the registry, and nothing is sent", async (t) => {
   const { world, sent, build } = renewing(t, 1);
   // As after a restore from a backup taken mid-renewal: the registry names a document the desk no longer holds.
-  world.mock.chain.runtimes.set("1", ["tdx", live, `0x${"ab".repeat(32)}`, bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 1n, wallet(1)), 1n]);
-  const { pool } = build(["mine"]);
+  const lost = `0x${"ab".repeat(32)}` as const;
+  world.mock.chain.runtimes.set("1", ["tdx", live, lost, bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 1n, wallet(1)), 1n]);
+  const { pool } = build([]);
+  pool.deskWrites.setRuntime = async () => assert.fail("the registry already carries this measurement: nothing is sent");
   await pool.keep();
   assert.deepEqual(pool.failing(), []);
-  assert.equal(evidenceOf(world, "1"), live);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 0);
+  const record = JSON.parse(world.store().agents.get("1")!.evidence!);
+  assert.deepEqual([record.composeHash, record.recordedFrom, record.evidenceHash, record.createdAt], [live, "registry", lost, 0]);
+  assert.equal(pool.ready(world.store().agents.get("1")!), false, "it takes no work until a refresh gives it a document the desk can serve");
+  // Later passes of the renewal leave it as it is.
+  await pool.keep();
+  assert.equal(sent.length, 0);
+  assert.deepEqual(pool.failing(), []);
 });
 
 test("while one proof is open the pass settles that agent first and makes or sends no other proof", async (t) => {
