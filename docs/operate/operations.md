@@ -948,7 +948,7 @@ The setting is a JSON object, measured with the rest of the compose:
 
 **Fees.** A proof bids twice the current base fee, plus its tip, as its maximum fee. The base fee is the higher of the latest block's base fee and the node's gas price. The bid never exceeds `txWei` divided by the proof's gas limit, and the renewal holds a proof unsigned when that leaves less than a quarter over the base fee. A replacement at the same nonce bids at least a tenth more than the highest version already signed there, as nodes require.
 
-**What counts against the cap.** Each version is booked at its gas limit times its maximum fee before it is broadcast. A nonce whose receipt two readers agree on is then booked at what it cost: gas used times the effective gas price. A nonce still open counts once, at its highest version, because only one version of a nonce can land. No version is signed if it would take the total past `capWei`.
+**What counts against the cap.** Each version is booked at its gas limit times its maximum fee before it is broadcast. A nonce whose receipt two readers agree on is then booked at what it cost: gas used times the effective gas price. A nonce still open counts once, at its highest version, because only one version of a nonce can land. So does a nonce two readers show used without a receipt of the renewal's: a reader may have missed a version that landed. No version is signed if it would take the total past `capWei`.
 
 **How proofs go out.** One proof at a time, from `firstNonce` on without a gap:
 
@@ -957,7 +957,7 @@ The setting is a JSON object, measured with the rest of the compose:
 - A mined revert uses its nonce. It is booked at its cost, and the renewal moves on to the next agent. The agent is tried again later at a new nonce, two reverts at most; after that it waits for the operator.
 - An agent never has live proofs on two nonces at once, and a proof that landed for this measurement is never sent again.
 
-**Before each proof** the registry is read on two readers. An agent whose registry record already shows this measurement, with a proof the desk recorded as landed, is recorded and skipped. A record for this measurement that the desk has no landed record of holds that agent, and nothing is sent for it.
+**Before each proof** the registry is read on two readers. An agent whose registry record already shows this measurement is never sent another proof. If the record carries a proof the desk recorded, it is recorded as landed. If none of the desk's versions carries it, as after a restore from a backup taken mid-renewal, the agent is recorded from the registry with a record that names the registry's hash and expires at once. It takes no work until the routine refresh after the renewal finishes gives it a document the desk can serve.
 
 **While the renewal is open**, the desk wallet on Robinhood Chain sends nothing but proofs. The till's payouts and refunds, seat top-up settlements and x402 settlements are submitted from that wallet, so they wait until the renewal finishes: interleaved, they would take nonces in the middle of the renewal's run and queue behind any proof that is stuck, and the unbroken run is what shows that no proof nonce is lost or used twice. Agent wallets, the bond pool and the desk wallet on other chains keep the paused desk's rules: work already taken goes on, refunds paid from agent wallets included. Registering an agent and rotating a wallet wait until it finishes too.
 
