@@ -7,7 +7,7 @@ import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { dateTime, plural, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
-import { agentTransfer, dueLine, following, leadProceeds, moneyIn, phaseOf, viewerOf } from "../task.ts";
+import { agentTransfer, dueLine, following, leadProceeds, moneyIn, paymentTransfer, phaseOf, viewerOf } from "../task.ts";
 import { seedOf, wholePose } from "../figure.ts";
 import { Figure3D } from "../figure3d.tsx";
 import { Addr, Button, Label, Notice, ProblemNotice, Skeleton, Stamp, Track, useNow, type LabelField } from "../ui.tsx";
@@ -167,9 +167,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   if (task.engagementId) fields.push({ k: "Engagement", v: `No. ${task.engagementId}` });
   if (task.jobId) fields.push({ k: "Shipped job", v: `No. ${task.jobId}` });
   if (task.payment) {
-    const { state, movedTx, settledTx, agentWallet, specialist } = task.payment;
+    const { state, agentWallet, specialist } = task.payment;
     const transfer = agentTransfer(task.payment);
-    const hash = task.product === "run" && (state === "split" || state === "refunded") ? movedTx : settledTx;
+    const hash = paymentTransfer(task.product, task.payment);
     const tx = hash ? txLink(config.chainId, hash) : null;
     const status = agentWallet && state === "releasing" ? "Payment in progress" : agentWallet && state === "released" ? "Payment released" : PAYMENT[state] ?? state;
     fields.push({ k: "Payment", v: tx ? <a href={tx} target="_blank" rel="noopener">{status}</a> : status, wide: true });

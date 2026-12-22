@@ -15,8 +15,13 @@ export function runBudget({ db }: Pick<Store, "db">, task: string, current: numb
   return current === null ? Number(saved) : Math.min(current, Number(saved));
 }
 
-/** The quote, task, payment hold and admission commit together. Refunds never return a slot. */
+/** The quote, task, payment hold and admission commit together. Refunds never return a slot; a payment that never arrived does (`releaseRun`). */
 export function admitRun({ db }: Pick<Store, "db">, limit: number, task: string, payment: string, modelNanos: number | null) {
   const result = db.prepare(`insert into metered_admissions (task_id, payment_id, model_nanos) select ?, ?, ? where (${count}) < ?`).run(task, payment, modelNanos, limit);
   if (!result.changes) throw runLimitReached();
+}
+
+/** A held payment that lapsed or was called off unpaid ran nothing, so its slot goes to the next hire. */
+export function releaseRun({ db }: Pick<Store, "db">, task: string) {
+  db.prepare("delete from metered_admissions where task_id = ?").run(task);
 }

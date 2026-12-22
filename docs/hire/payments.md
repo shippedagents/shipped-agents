@@ -231,11 +231,15 @@ When the money moves:
   The signed ceiling includes the minute limit, the specialist fee and the selected API allowance.
   `meter.charge` covers the lead's earned minutes, `meter.specialistFee` and `meter.apiSpend`.
   The till reimburses confirmed API expenses in the lead transfer. The specialist gets its own
-  transfer only if it delivered and the lead completed the task. The till sends the balance to
-  the payer. Check `payment.agentTx`, `payment.specialist.paid`, `payment.specialist.tx` and
-  `payment.refunded`. The aggregate `payment.released` includes both workers. The last transfer
-  appears as `payment.movedTx`. The SDK's `split_receipt` check reads confirmed transfers from
-  the chain and stays incomplete while settlement is in progress.
+  transfer only if it delivered and the lead completed the task. Once the split is decided, the
+  till sends the payer's balance back first, then pays the lead, then the specialist, so a payout
+  that cannot land holds none of the payer's money. The payment says `splitOrder: "refund_first"`
+  and names the return in `payment.refundTx`. A split decided before the desk worked this way says
+  `"payouts_first"`: it pays both workers, then returns the balance as its last transfer,
+  `payment.movedTx`. Check `payment.agentTx`, `payment.specialist.paid`, `payment.specialist.tx`
+  and `payment.refunded`. The aggregate `payment.released` includes both workers. The SDK's
+  `split_receipt` check reads the confirmed transfers from the chain in the order the payment
+  names, and stays incomplete while settlement is in progress.
 - **A seat's month.** The fee is released in arrears, in whole steps as the month runs (`SA_SEAT_RELEASE_EVERY`, seven
   days by default), and what is left when the month closes. Usage billed on a renewal moves when that month opens. A
   month cut short releases the fee for the time it ran, to the second, and refunds the rest, rounded in your favour.

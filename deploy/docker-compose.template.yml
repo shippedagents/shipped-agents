@@ -20,7 +20,7 @@ services:
       - no-new-privileges:true
     stop_grace_period: 30s
     tmpfs:
-      - /tmp:size=64m,mode=1777
+      - /tmp:size=2048m,mode=1777
     volumes:
       - /var/run/dstack.sock:/var/run/dstack.sock
       - shipped-agents-data:/data

@@ -59,6 +59,7 @@ for (const pooled of [false, true]) {
       });
     }
     const worker = createWorker({
+      pause: null,
       config, chains, store, pool: agents, books, policy, enclave, gas, bondPool: pool, hooks: h.desk.hooks,
       driver: scriptedDriver(() => [{ tool: "deliver", input: { summary: "The scan is done.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }]),
       skills: () => ({ prompt: "", active: [] }), products: () => [], seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }),

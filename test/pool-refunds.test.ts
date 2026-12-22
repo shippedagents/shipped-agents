@@ -215,7 +215,7 @@ before(async () => {
     desk: d.w.accounts.desk.address,
     now: () => Math.floor(Date.now() / 1000) + later,
   });
-  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: { ...pool, fuel: (agent, wei, what, options) => (fuels.push([what, options?.finishing]), pool.fuel(agent, wei, what, options)) } });
+  worker = createWorker({ pause: null, config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: { ...pool, fuel: (agent, wei, what, options) => (fuels.push([what, options?.finishing]), pool.fuel(agent, wei, what, options)) } });
   await chain().setCode({ address: DEEDS, bytecode: WORK });
   await mint(poolAccount.address, U(100));
   await chain().setBalance({ address: poolAccount.address, value: parseEther("1") });

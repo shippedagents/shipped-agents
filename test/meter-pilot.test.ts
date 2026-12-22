@@ -4,7 +4,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { deskWorld } from "./desk-world.ts";
 
-const env = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" };
+const env = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" };
 const task = { product: "run", mode: "task", minutes: 8, brief: "Check the documentation and cite each source." } as const;
 
 test("the metered pilot checks the client and payer without restricting fixed-price work", async (t) => {

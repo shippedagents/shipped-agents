@@ -328,9 +328,9 @@ await shipped.seat.secrets.delete(seatId, "crm-lookup", "CRM_API_KEY");
 
 ## Test a site with Grok
 
-Use a private seat to ask Grok to try your public site as a guest. **Grok may bill your account outside the
-seat's spending cap.** Each request needs its own signature in **Messages**, the CLI or the client library.
-A session, schedule or mail message cannot start a test.
+Use a private seat to ask Grok to try your public site as a guest. **Grok bills each test to your own Grok
+account, outside the seat's spending cap. Set any spending limit in Grok.** Each request needs its own signature
+in **Messages**, the CLI or the client library. A session, schedule or mail message cannot start a test.
 
 1. Sign `/grok prove play.example.com` with your own host. Copy the returned `shipped-grok=…` line into
    `https://play.example.com/.well-known/shipped-agents.txt` on your site. The code only works for that host
@@ -350,10 +350,10 @@ By default the desk requests a Build run without a repository. Enable this in Gr
 disposable cloud environment, as in `/grok build game play.example.com qa-mac`. The environment determines
 the operating system. Keep wallets, credentials, connected accounts and production repositories out of it.
 The desk disables automatic pull requests. The instructions to stay on the site and avoid purchases and
-changes are requests to Grok. Limit access and spending in Grok itself.
+changes are requests to Grok. Limit what the environment can reach in Grok itself.
 
-Both setups accept `visit` for guest onboarding or `game` to hatch and name a pet, try a simulated practice trade
-and check what persisted. Both ask for fresh and returning visits on desktop (1440 by 900) and touch phone
+Both setups accept `visit` for guest onboarding or `game` to play through the site's main interactive flow with
+free or simulated options and check what persisted. Both ask for fresh and returning visits on desktop (1440 by 900) and touch phone
 (390 by 844), screenshots, video, console errors and failed requests. Check the report for skipped steps.
 
 The CLI prompts for the secret without showing it. Set `PROOF_TASK_ID`, `LAUNCH_TASK_ID` and
@@ -371,15 +371,18 @@ npm run cli -- seat results 26697 "$STATUS_TASK_ID"
 
 **Bot** returns a receipt. A routine can filter an accepted request. Open the Bot chat to check what ran.
 **Build** returns a run status. Sign `/grok status <launch-task-id>` to check again or
-`/grok cancel <launch-task-id>` to stop an active run. Use the original launch task ID on the same seat.
-Replacing a key or webhook while a launch waits in the queue stops that launch. A desk restored
+`/grok cancel <launch-task-id>` to stop an active run. Use the original launch task ID on the same seat. If you
+add a follow-up to the run in Grok, status and cancel act on the newest run of that launch.
+Replacing a key or webhook while a launch waits in the queue stops that launch. So does a pause of the desk, which
+sends nothing to Grok; sign the launch again once the desk takes work. A desk restored
 from backup cannot start a queued launch. Store your Grok credentials again after a restore.
 A request already sent to Grok can keep running.
-If delivery was uncertain, check Grok before signing another launch. A new message can start another billable run.
+If delivery was uncertain, check Grok before signing another launch: each new message starts a new run.
 
-A finished run can contain failures. The desk reports Grok's findings and lists available artifact names and sizes.
-Review the files in Grok. Shipped does not verify the browser observations. Ending the seat or wiping its data
-leaves external runs and files in Grok. If the seat expires or you reach its limits, stop the run in Grok.
+A finished run can contain failures. The desk confirms the run belongs to your launch on this seat, reports Grok's
+findings with links and keys removed, and lists each artifact's name and size. Open the screenshots and video in
+Grok. Ending the seat or wiping its data leaves external runs and files in Grok. If the seat expires or you reach
+its limits, stop the run in Grok.
 
 ## When the seat ends
 

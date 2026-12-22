@@ -38,6 +38,8 @@ export interface SeatView {
   /** Present while this month or one paid ahead runs on the client's own Anthropic API key. Never the key. */
   modelKey?: { month: "own" | "desk"; storedAt: number | null; checkedAt: number | null };
   notices: { at: number; text: string }[];
+  /** Whether the seat can run Grok QA: only a private seat can. */
+  grokQa?: boolean;
   next: string | null;
 }
 
