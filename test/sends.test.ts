@@ -250,6 +250,26 @@ test("a transaction already mined is never replaced, though this process still h
   assert.equal(await nonceOf(account.address), 1);
 });
 
+test("a transaction held unmined that this process never signed, as after a restart, is replaced from the node's copy", async () => {
+  const key = generatePrivateKey();
+  const outside = privateKeyToAccount(key);
+  await testClient.setBalance({ address: outside.address, value: parseEther("10") });
+  const to = someone();
+  const receipt = await withoutMining(async () => {
+    const raw = await outside.signTransaction({ chainId: 31337, nonce: 0, to, value: 3n, gas: 21_000n, maxFeePerGas: parseEther("0.00000002"), maxPriorityFeePerGas: 1_000_000n });
+    const held = await reads.sendRawTransaction({ serializedTransaction: raw });
+    const next = await replace(reads, queued(privateKeyToAccount(key)), held);
+    await testClient.mine({ blocks: 1 });
+    const mined = await reads.waitForTransactionReceipt({ hash: next, pollingInterval: 20 });
+    const before = await reads.getTransaction({ hash: next });
+    assert.ok(before.maxFeePerGas! > parseEther("0.00000002"));
+    assert.deepEqual([before.nonce, before.to?.toLowerCase(), before.value], [0, to.toLowerCase(), 3n]);
+    return mined;
+  });
+  assert.equal(receipt.status, "success");
+  await assert.rejects(replace(reads, queued(privateKeyToAccount(key)), receipt.transactionHash), (error: unknown) => error instanceof SendError && /mined already/.test(error.message));
+});
+
 test("a receipt that never comes ends as unknown with the hash, not as a failure", async () => {
   const account = await fresh();
   const writes = chains.writer(account);
