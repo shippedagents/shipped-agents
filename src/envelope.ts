@@ -1,6 +1,8 @@
 import { keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { verifyLines, type CheckResult, type Line } from "./lines.ts";
+import type { SpecialistResult } from "./specialist-proof.ts";
+import type { RunBill } from "./meter.ts";
 import type { RunPart } from "./runreport.ts";
 import type { Refund } from "./refund.ts";
 import type { Manifest } from "./subagents/manifest.ts";
@@ -32,6 +34,11 @@ export interface Deliverable {
   runner?: RunnerPart;
   /** A commissioned run's: its findings, result and stops, from which the desk rendered the body and the stuck list. */
   run?: RunPart;
+  /** A run paid by the minute, with its charge and unused prepayment in USDG base units. */
+  meter?: RunBill;
+  specialist?: SpecialistResult;
+  /** The x402 authorization this multi-agent delivery settles against. */
+  paymentId?: string;
   /** A hire worked by subagents: each part's title and where its section stands in the body, and the manifest of them. */
   parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
   subagents?: Manifest;

@@ -4,9 +4,11 @@ import { randomUUID } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { usdgToUnits } from "@shippedcalls/sdk";
+import { hashJson, usdgToUnits } from "@shippedcalls/sdk";
 import type { Agent } from "../src/agents.ts";
 import { queued } from "../src/chain.ts";
+import { createClient, DeskRefusal } from "../src/client.ts";
+import { guard, type Net } from "../src/net.ts";
 import { loopDriver, type Driver, type MessagesApi } from "../src/model.ts";
 import { SESSION_NOTE, SESSION_SCOPE } from "../src/runs.ts";
 import { forWorker, messageHash, SESSION_STOPPED } from "../src/seats.ts";
@@ -30,8 +32,8 @@ const DESK = "http://desk.test";
 const brief = "Answer our partner inbox and keep notes on every thread.";
 const shop = fresh().address;
 
-async function seat(client: PrivateKeyAccount, agentId: string, caps: Record<string, string> = { allSeats: "4" }) {
-  const q = await d.quote({ product: "seat", client: client.address, brief, agent: agentId, caps });
+async function seat(client: PrivateKeyAccount, agentId: string, caps: Record<string, string> = { allSeats: "4" }, visibility: "parties" | "public" = "parties") {
+  const q = await d.quote({ product: "seat", client: client.address, brief, agent: agentId, caps, visibility });
   const res = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
   const body = (await res.json()) as { task: { id: string } };
   assert.equal(res.status, 202, JSON.stringify(body));
@@ -102,11 +104,104 @@ async function payingAgent() {
 }
 const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
 /** The desk's worker for this file's agents, each seat message through the desk's one gate. */
-const workerWith = (driver: Driver) => createWorker({ config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: d.policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
+const workerWith = (driver: Driver, net?: () => Net) => createWorker({ vault: d.vault, net, config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: d.policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
 const charge = (units: bigint) => units + (units * BigInt(d.config.seats.markupBps) + 9_999n) / 10_000n;
 
 const pay = (amount: string) => ({ tool: "pay_transfer", input: { to: shop, amount, asset: "USDG", purpose: "Market data for the message" } });
 const deliver = { tool: "deliver", input: { summary: "The message is answered.", body: "# Answer\n\nWhat the message asked for.", stuck: [] } };
+
+test("Grok rejects ordinary message signatures, altered commands and unsigned sessions before queuing work", async () => {
+  const wallet = await d.client(20_000_000n);
+  const agentId = await payingAgent();
+  await seat(wallet, agentId);
+  const path = `/v1/seats/${agentId}/messages`;
+  const text = "/grok bot game play.example.com";
+  const at = now();
+  for (const hash of [messageHash(text), hashJson({ action: "grok.qa", text, externalCharges: false }), hashJson({ action: "grok.qa", text: "/grok bot visit play.example.com", externalCharges: true })]) {
+    const signature = await wallet.signMessage({ message: seatMessage(agentId, DESK, at, hash) });
+    const response = await d.post(path, { text, at, signature });
+    assert.equal(response.status, 401);
+    assert.equal(((await response.json()) as { error: string }).error, "bad_signature");
+  }
+  const session = await open(wallet, "0");
+  const response = await d.request(path, { method: "POST", headers: { "content-type": "application/json", "x-client-session": session }, body: JSON.stringify({ text }) });
+  assert.equal(response.status, 401);
+  assert.equal(((await response.json()) as { error: string }).error, "signature_required");
+  assert.deepEqual(await end(session), { ended: true, stopped: 0 });
+  const { seat: api } = createClient({ desk: DESK, chainId: 31337, wallet, fetch: d.fetcher(), confirm: () => true });
+  await assert.rejects(api.message(agentId, "/grok bot game play.example.com extra"), (e: unknown) => e instanceof DeskRefusal && e.status === 400 && e.code === "bad_request");
+  assert.deepEqual((await api.results(agentId)).messages, []);
+});
+
+test("a public seat refuses a signed Grok command", async () => {
+  const wallet = await d.client(20_000_000n);
+  const agentId = await payingAgent();
+  await seat(wallet, agentId, {}, "public");
+  const { seat: api } = createClient({ desk: DESK, chainId: 31337, wallet, fetch: d.fetcher(), confirm: () => true });
+  await assert.rejects(api.message(agentId, "/grok prove play.example.com"), (e: unknown) => e instanceof DeskRefusal && e.status === 400 && e.code === "bad_request" && /private seat/.test(e.message));
+  assert.deepEqual((await api.results(agentId)).messages, []);
+});
+
+test("the signed Grok Bot request uses sealed seat secrets and returns the receipt to the client", async () => {
+  const wallet = await d.client(20_000_000n);
+  const agentId = await payingAgent();
+  await seat(wallet, agentId);
+  const { seat: api } = createClient({ desk: DESK, chainId: 31337, wallet, fetch: d.fetcher(), confirm: () => true });
+  const url = "https://api2.cursor.sh/automations/webhook/site-qa";
+  const key = "test-routine-token";
+  await api.secrets.put(agentId, "shipped-grok", "BOT_URL", url);
+  await api.secrets.put(agentId, "shipped-grok", "BOT_KEY", key);
+  let status = 200;
+  let posts = 0;
+  let proof = "";
+  const net = () => guard({
+    env: {},
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    transport: async (req) => {
+      if (req.url === "https://play.example.com/.well-known/shipped-agents.txt") return new Response(proof);
+      assert.equal(req.url, url);
+      assert.equal(req.headers.get("authorization"), `Bearer ${key}`);
+      posts++;
+      return new Response(key, { status });
+    },
+  });
+  const worker = workerWith({ run: async () => assert.fail("Grok commands are handled directly") }, net);
+  const request = await api.message(agentId, "/grok prove play.example.com");
+  await worker.tick();
+  const result = await api.result(agentId, request.taskId);
+  assert.equal(result.state, "delivered", JSON.stringify(result));
+  const body = (result.result as { body: string }).body;
+  assert.ok(!body.toLowerCase().includes(wallet.address.toLowerCase()));
+  const line = body.match(/^shipped-grok=[a-f0-9]{64}$/m)?.[0];
+  assert.ok(line);
+  proof = line;
+  assert.equal(posts, 0);
+  const launch = await api.message(agentId, "/grok bot game play.example.com");
+  assert.match(d.store.tasks.get(launch.taskId)!.quote_id, /^msg:grok:/);
+  await worker.tick();
+  const receipt = await api.result(agentId, launch.taskId);
+  assert.equal(receipt.state, "delivered", JSON.stringify(receipt));
+  assert.match(JSON.stringify(receipt.result), /accepted the webhook/);
+  assert.equal(posts, 1);
+  assert.deepEqual(paid(agentId, launch.taskId), []);
+
+  status = 503;
+  const refused = await api.message(agentId, "/grok bot visit play.example.com");
+  await worker.tick();
+  const failure = await api.result(agentId, refused.taskId);
+  assert.equal(failure.state, "failed");
+  assert.match(String(failure.error), /HTTP 503/);
+  assert.equal(posts, 2);
+  for (const secret of [key, url]) assert.ok(!JSON.stringify([receipt, failure]).includes(secret));
+
+  const pending = await api.message(agentId, "/grok bot game beta.example.com");
+  await api.secrets.put(agentId, "shipped-grok", "BOT_URL", url + "-other");
+  await worker.tick();
+  const stopped = await api.result(agentId, pending.taskId);
+  assert.equal(stopped.state, "failed");
+  assert.match(String(stopped.error), /credentials changed/);
+  assert.equal(posts, 2);
+});
 
 test("one gate holds a seat message's run to the least of its seat's room, its share across the wallet's seats and its session's ceiling, from now, through a retry, two seats at once and an end while it launches, and a session's message steers its own run only", async () => {
   const client = await d.client(20_000_000n);

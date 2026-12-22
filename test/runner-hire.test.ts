@@ -109,10 +109,10 @@ test("a runner quote's public terms say runner and nothing more; its private par
   // The two halves agree or neither is read: a runner part on terms without runner, or runner terms without the part.
   const { runner: _, ...without } = q.private;
   const parsed = privateTermsSchema.parse(q.private);
-  assert.equal(privateFits("job", parsed, true, true), true);
-  assert.equal(privateFits("job", parsed, true, false), false);
-  assert.equal(privateFits("job", privateTermsSchema.parse(without), true, true), false);
-  assert.equal(privateFits("job", parsed, false, true), false, "a test machine goes with a workroom");
+  assert.equal(privateFits("job", parsed, true, undefined, false, true), true);
+  assert.equal(privateFits("job", parsed, true, undefined, false, false), false);
+  assert.equal(privateFits("job", privateTermsSchema.parse(without), true, undefined, false, true), false);
+  assert.equal(privateFits("job", parsed, false, undefined, false, true), false, "a test machine goes with a workroom");
   assert.throws(() => termsOf({ terms: canonical({ ...JSON.parse(q.document), runner: undefined }), private: canonical(q.private) }), /does not fit/);
 });
 

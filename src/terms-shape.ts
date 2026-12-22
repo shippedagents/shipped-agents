@@ -42,11 +42,18 @@ const termsFields = {
   client: wallet,
   price: z.strictObject({ amount: units, asset: z.string().regex(/^eip155:\d{1,12}:0x[0-9a-fA-F]{40}$/), symbol: z.literal("USDG"), decimals: z.literal(6) }),
   payment: z.enum(["shipped-job", "x402"]),
+  mode: z.literal("task").optional().describe("A one-off task charged by the minute without a starting docs URL."),
+  meter: z.strictObject({
+    minutes: z.number().int().min(1).max(1440), perMinute: units,
+    payout: z.literal("agent").optional().describe("Release the charge to the agent wallet in these terms."),
+    specialist: z.strictObject({ agentId: decimal, wallet, fee: units }).optional().describe("Signed reservation for one other agent, payable only on delivery of its work."),
+    apiBudget: units.optional().describe("The total USDG an agent may pay for x402 calls on a one-off task. Included in the price."),
+  }).optional().describe("A run charged by the started minute. The price is the prepaid ceiling. Unused minutes return to the payer on delivery, with a full refund on failure."),
   skills: z.array(skillId),
   catalog: z
     .array(z.strictObject({ id: skillId, version: z.number().int(), skillVersion: z.string().regex(/^[0-9][0-9A-Za-z.+-]{0,31}$/), hash: hash32 }))
     .optional()
-    .describe("A job's or a seat's catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version."),
+    .describe("The selected catalog skills, each at the catalog version the desk loads and with that version's skill hash. The desk refuses the hire when one is no longer offered at that version."),
   deadline: nullable(z.number().int()),
   seatDays: nullable(z.number().int()),
   review: nullable(z.strictObject({
@@ -148,7 +155,8 @@ export const privateTermsSchema = z
     salt: z.string().regex(/^0x[0-9a-f]{64}$/).describe("32 random bytes, so nobody can find the words by hashing guesses."),
     title: z.string().min(3).max(300),
     brief: z.string().min(1).max(1_500),
-    docsUrl: nullable(z.url({ protocol: /^https$/ })).describe("A run's docs address; null for a job or a seat."),
+    specialistBrief: z.string().min(20).max(1_500).optional(),
+    docsUrl: nullable(z.url({ protocol: /^https$/ })).describe("A commissioned product run's docs address. Null for other hires."),
     uploads: z.array(z.strictObject({ name: skillId, hash: hash32 })).max(20).describe("A seat's own skills by name and hash; empty for a job or a run."),
     inputs: inputsSchema.optional().describe("A workroom hire's files, each by name, size and sha256: the client uploads each before accepting, and the agent reads them in /in. Absent when it brings none."),
     checks: checksSchema.optional().describe("A workroom job's acceptance checks, each a command and its timeout: once the agent delivers, the desk runs each on the delivered files in a fresh workroom, and records whether it passed. Absent when the job names none."),
@@ -198,13 +206,16 @@ export const privateTermsSchema = z
  * mandate for a seat alone, parts for a job alone, files for a workroom hire alone, acceptance checks, with what
  * they decide, for a workroom job alone, and a test machine for a runner hire alone, which is a workroom hire.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; signs?: unknown; invitedSingle?: true; runner?: unknown }, workroom = false, runner = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { specialistBrief?: string; docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean; signs?: unknown; invitedSingle?: true; runner?: unknown }, workroom = false, mode?: "task", delegated = false, runner = false) =>
+  (part.specialistBrief !== undefined) === delegated &&
+  (!delegated || (mode === "task" && !workroom)) &&
   runner === (part.runner !== undefined) &&
   (!runner || (workroom && product !== "seat")) &&
   (part.subagents === undefined || part.parts !== undefined) &&
   (part.signs === undefined || (product === "job" && part.parts === undefined)) &&
   (part.invitedSingle === undefined || (product === "job" && part.parts === undefined)) &&
-  (product === "run") === (part.docsUrl !== null) &&
+  (mode === undefined || product === "run") &&
+  (product === "run" && mode !== "task") === (part.docsUrl !== null) &&
   (product === "job" || part.parts === undefined) &&
   (product === "seat" || (part.uploads.length === 0 && part.caps === undefined && part.trading === undefined)) &&
   (workroom || part.inputs === undefined) &&

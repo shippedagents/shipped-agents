@@ -48,12 +48,15 @@ export interface Terms {
   client: Address;
   price: { amount: string; asset: string; symbol: "USDG"; decimals: 6 };
   payment: "shipped-job" | "x402";
+  mode?: "task";
+  specialistBrief?: string;
+  meter?: { specialist?: { agentId: string; wallet: Address; fee: string }; minutes: number; perMinute: string; apiBudget?: string; payout?: "agent" };
   title: string;
   brief: string;
   docsUrl: string | null;
   skills: string[];
   /**
-   * A job's or a seat's catalog skills, `skills` in order, each at the version the desk loads and with that version's
+   * The selected catalog skills, `skills` in order, each at the version the desk loads and with that version's
    * skill hash. The desk loads exactly these, and refuses the hire when one is no longer offered. Absent from runs, and
    * from terms issued before quotes named versions.
    */
@@ -186,7 +189,7 @@ export interface RunnerOffers {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model" | "runner"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">> & { runner?: true };
+export type PublicTerms = Omit<Terms, "specialistBrief" | "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model" | "runner"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">> & { runner?: true };
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -196,6 +199,7 @@ export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs"
 export interface PrivateTerms {
   format: "shipped-agents/terms-private/v1";
   salt: Hex;
+  specialistBrief?: string;
   title: string;
   brief: string;
   docsUrl: string | null;
@@ -262,9 +266,9 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const served = JSON.parse(row.terms) as Terms;
   if (!row.private) return served;
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
-  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true, (served as { runner?: unknown }).runner === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
+  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true, served.mode, !!served.meter?.specialist, (served as { runner?: unknown }).runner === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.runner ? { runner: part.runner } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}), ...(part.invitedSingle ? { invitedSingle: true as const } : {}) };
+  return { ...served, ...(part.specialistBrief ? { specialistBrief: part.specialistBrief } : {}), title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.runner ? { runner: part.runner } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}), ...(part.invitedSingle ? { invitedSingle: true as const } : {}) };
 }
 
 /**
@@ -363,9 +367,40 @@ export const visibilityOf = (request: QuoteRequest): Visibility => request.visib
 /** The agent's bond on a job of `price`: the desk's share of the price, at most SA_HIRE_BOND_CAP when it sets one. */
 export const jobBond = (price: bigint, config: Pick<Config, "workerBondBps"> & Partial<Pick<Config, "bondCap">>) => bondOf(price, config.workerBondBps, config.bondCap ?? null);
 
+export function runPrice(minutes: number | undefined, { prices, runMeter }: Pick<Config, "prices" | "runMeter">): bigint {
+  if (minutes === undefined) return prices.run;
+  if (!runMeter) throw new QuoteError("meter_unavailable", "This desk offers fixed-price runs only. Ask without minutes.");
+  if (minutes < runMeter.minMinutes || minutes > runMeter.maxMinutes) throw new QuoteError("bad_minutes", `Choose a limit from ${runMeter.minMinutes} to ${runMeter.maxMinutes} minutes, including report checks.`);
+  return BigInt(minutes) * BigInt(runMeter.perMinute);
+}
+
+type Run = Extract<QuoteRequest, { product: "run" }>;
+
+export function taskPrice(request: Pick<Run, "minutes" | "specialist" | "apiBudget">, config: Pick<Config, "prices" | "runMeter">) {
+  const time = runPrice(request.minutes, config);
+  if (!request.specialist) return time;
+  if (!config.runMeter?.specialists || config.runMeter.payout !== "agent") throw new QuoteError("agent_unavailable", "This desk does not offer specialist hires.");
+  return time + usdgToUnits(request.specialist.fee, "specialist.fee") + usdgToUnits(request.apiBudget ?? "0", "apiBudget");
+}
+
+export function runMeterFor(request: Pick<Run, "mode" | "minutes" | "apiBudget" | "skills">, rate: Config["runMeter"]): Terms["meter"] {
+  const { minutes, mode } = request;
+  if (mode === "task" && (!rate?.tasks || minutes === undefined)) throw new QuoteError("task_unavailable", "This desk does not offer a task without a published minute rate and time limit.");
+  if (minutes === undefined || !rate) return;
+  const meter = { minutes, perMinute: rate.perMinute, ...(rate.payout ? { payout: rate.payout } : {}) };
+  if (mode !== "task") return meter;
+  const budget = usdgToUnits(request.apiBudget ?? "0", "apiBudget");
+  const max = BigInt(rate.apiMax ?? "0");
+  if (budget > max || budget > BigInt(rate.perMinute)) throw new QuoteError("bad_api_budget", `This task can spend at most ${usdg(max)} on APIs.`);
+  if (budget > 0n && !request.skills?.length) throw new QuoteError("bad_api_budget", "Pick a catalog skill for the task to spend on, or leave out the API budget.");
+  return { ...meter, apiBudget: budget.toString() };
+}
+
+export const runTitle = (run: Pick<Run, "docsUrl" | "mode">) => run.mode === "task" ? "One-off task" : `Commissioned run of ${new URL(run.docsUrl!).host}`;
+
 /** A job's price. `single`: an invited wallet's private job of one part, which the hire minimum does not apply to. */
 export function priceOf(request: QuoteRequest, config: Config, single = false): bigint {
-  if (request.product === "run") return config.prices.run;
+  if (request.product === "run") return taskPrice(request, config);
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
   if (config.hire && !single && amount < config.hire.min) throw new QuoteError("below_hire_minimum", `A job hire on this desk is at least ${usdgText(config.hire.min)} USDG, whether one agent works it or it is split into parts. Ask for ${usdgText(config.hire.min)} USDG or more. Nothing was quoted.`);
@@ -453,11 +488,22 @@ export const SCREEN_READS = 10_000;
 /** The same for a hire worked by subagents, so a hundred parts with briefs of their own take a handful of reviews. */
 export const SCREEN_READS_PARTS = 40_000;
 
+export type ScreenTerms = Terms & { forSpecialist?: { agentId: string; fee: string } };
+
 /**
  * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
  * pieces the screen reads whole, each the hire's brief and as many whole parts as fit beside it.
  */
-export function screenPieces(terms: Terms): Terms[] {
+export function screenPieces(terms: Terms): ScreenTerms[] {
+  if (terms.specialistBrief) {
+    const { specialistBrief, meter, ...whole } = terms;
+    if (!meter?.specialist) throw new Error("Missing specialist reservation.");
+    const { agentId, fee } = meter.specialist;
+    return [terms, {
+      ...whole, brief: specialistBrief, skills: [], catalog: [], forSpecialist: { agentId, fee },
+      meter: { minutes: meter.minutes, perMinute: meter.perMinute, apiBudget: "0" },
+    }];
+  }
   if (!terms.parts?.length) return [terms];
   const { parts: _, ...whole } = terms;
   return briefPieces(terms).map((brief) => ({ ...whole, brief }));
@@ -490,7 +536,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; runner?: RunnerOffers | null; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; specialistWallet?: Address; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; runner?: RunnerOffers | null; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -542,13 +588,23 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   // The desk names its own only for a first hire that carries none (src/desk.ts `bondFor`).
   const bond = ctx.bond ?? jobBond(price, config);
   const split = partsOf(request, price, config);
+  const meter = request.product === "run" ? runMeterFor(request, config.runMeter) : undefined;
+  const specialist = request.product === "run" && request.specialist;
+  if (specialist) {
+    const wallet = ctx.specialistWallet;
+    if (!meter || request.mode !== "task" || workroom || !wallet || specialist.agent === ctx.agentId.toString() || [ctx.agentWallet, request.client, ctx.provider, ...request.ownPayees].some((address) => address.toLowerCase() === wallet.toLowerCase())) {
+      throw new QuoteError("agent_unavailable", "Choose another pool agent with a separate wallet for this task.");
+    }
+    meter.specialist = { agentId: specialist.agent, wallet, fee: usdgToUnits(specialist.fee, "specialist.fee").toString() };
+  }
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
   const part: PrivateTerms = {
     format: "shipped-agents/terms-private/v1",
     salt: toHex(randomBytes(32)),
-    title: request.product === "job" ? request.title : request.product === "run" ? `Commissioned run of ${new URL(request.docsUrl).host}` : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
+    title: request.product === "job" ? request.title : request.product === "run" ? runTitle(request) : ctx.seat?.renews ? "Monthly seat, renewed" : "Monthly seat",
     brief: request.brief,
-    docsUrl: request.product === "run" ? request.docsUrl : null,
+    ...(specialist ? { specialistBrief: specialist.brief } : {}),
+    docsUrl: request.product === "run" ? request.docsUrl ?? null : null,
     uploads,
     ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
@@ -573,9 +629,11 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     client: request.client,
     price: { amount: price.toString(), asset: caip10(USDG, config.chainId), symbol: "USDG", decimals: 6 },
     payment: request.product === "job" ? "shipped-job" : "x402",
+    ...(meter ? { meter } : {}),
+    ...(request.product === "run" && request.mode ? { mode: request.mode } : {}),
     title: PUBLIC_TITLES[request.product],
-    skills: request.product === "run" ? [] : request.skills,
-    ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
+    skills: request.skills ?? [],
+    ...(request.product !== "run" || request.mode === "task" ? { catalog: pinsFor(request.skills ?? [], ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
     ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V4 : DELIVERY_V2 } : {}),

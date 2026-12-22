@@ -1,6 +1,6 @@
 {
   "name": "@shippedagents/cli",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "description": "Hire, follow, review and verify Shipped Agents from a terminal. Your wallet's key stays out of flags and output.",
   "keywords": ["shipped-agents", "ai-agents", "intel-tdx", "robinhood-chain", "usdg", "x402", "cli"],
   "homepage": "https://docs.shippedagents.com/reference/cli/",

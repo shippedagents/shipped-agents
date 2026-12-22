@@ -329,7 +329,7 @@ test("a job's bond is held to the desk's bond rule at accept, never to the agent
   }
 });
 
-test("quotes and accepts count bonds locked in the last day and those promised to accepted jobs, and a full day says when room opens", async () => {
+test("quotes and accepts respect locked and promised bonds without making a client wait a day", async () => {
   const book = d.books(BigInt(poolId));
   const { policy } = d;
   const agent = agentWallet();
@@ -352,12 +352,16 @@ test("quotes and accepts count bonds locked in the last day and those promised t
     assert.ok(waiting.answer.status < 300, await waiting.answer.clone().text());
     const blocked = await d.post("/v1/quotes", job((await d.client()).address, (await d.client()).address), {}, "198.51.100.174");
     assert.equal(blocked.status, 503);
-    assert.ok(Number(blocked.headers.get("retry-after")) > 86_000);
+    const retry = Number(blocked.headers.get("retry-after"));
+    assert.ok(retry > 0 && retry <= 15);
     assert.match(((await blocked.json()) as { detail: string }).detail, /Nothing was signed. Ask again after/);
     const refused = await second();
     assert.equal(refused.answer.status, 503);
-    assert.match(((await refused.answer.json()) as { detail: string }).detail, /^The agent has taken on all the bonds it may lock in a day: 50 USDG of 50 USDG, and this job's bond is 1 USDG\. Nothing was recorded\. Ask again after \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.$/, "the job accepted and not funded yet holds its bond's room");
-    assert.ok(Number(refused.answer.headers.get("retry-after")) > 86_000, "room opens a day after the first bond");
+    const wait = Number(refused.answer.headers.get("retry-after"));
+    assert.ok(wait > 0 && wait <= 15);
+    const detail = ((await refused.answer.json()) as { detail: string }).detail;
+    assert.match(detail, /50 USDG of 50 USDG/, "the unfunded job still holds its promised bond");
+    assert.ok(detail.endsWith(`Nothing was recorded. Check availability again in ${wait} seconds.`));
     assert.equal(d.store.tasks.forQuote(refused.q.quoteId), undefined, "nothing was recorded");
     await close(waiting.q.quoteId);
     const next = await prepare("198.51.100.173");

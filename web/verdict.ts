@@ -7,6 +7,9 @@ const TEST_MACHINE: (typeof UNATTESTED)["name"] = "test_machine";
 
 /** Every check the client makes on a report, in reading order, with what a pass establishes in plain words. */
 export const CHECKS: { name: string; label: string; short: string; establishes: string }[] = [
+  { name: "specialist", short: "the specialist fee and API expenses", label: "Specialist work and API expenses", establishes: "The specialist fee matches the approved terms and any signed delivery. API expenses match the recorded payments." },
+  { name: "split_receipt", short: "the payment transfers", label: "Funding, agent payouts and refund", establishes: "The USDG transfers on chain match the signed task and its bill." },
+  { name: "meter", short: "the run bill", label: "The run bill adds up", establishes: "The charge and refund match the signed rate, limit and reported time. Check the task for settlement." },
   { name: "envelope", short: "its public envelope", label: "Matches its public envelope", establishes: "The report is the one its public envelope describes, hash for hash." },
   { name: "step_one", short: "step one's task", label: "It is this task's step one", establishes: "Step one names this task, its client, its agent and its job." },
   { name: "format", short: "step one's format", label: "In the format its terms name", establishes: "Step one is in the format the job's terms name, so it shows everything the client signed for." },

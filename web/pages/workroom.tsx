@@ -34,16 +34,18 @@ export function WorkroomFields({ build, update, err }: FieldsProps) {
   // A build kept from a desk that offered workrooms still shows its choice here, so it can be turned off.
   if (config.workroom !== true && !build.workroom) return null;
   const job = product === "job";
+  const specialist = product === "run" && build.run.mode === "task" && !!build.run.specialist;
   const turn = (on: boolean) => update(on ? { workroom: true, job: { ...build.job, visibility: "parties" }, run: { ...build.run, visibility: "parties" } } : { workroom: false });
   const error = err("workroom");
   return (
     <fieldset class="stack">
       <legend>Workroom</legend>
       <label class="check-row">
-        <input type="checkbox" {...described("c-workroom", { hint: true, error })} checked={build.workroom} onChange={(e) => turn(e.currentTarget.checked)} />
+        <input type="checkbox" {...described("c-workroom", { hint: true, error })} checked={build.workroom} disabled={specialist && !build.workroom} onChange={(e) => turn(e.currentTarget.checked)} />
         <span>Have the agent work in a workroom</span>
       </label>
       <div class="field-hint" id="c-workroom-hint">
+        {specialist && <p>To use a workroom, remove the specialist under Terms.</p>}
         <p>{config.runner ? ON_MACHINE : WHAT}</p>
         <p>With a workroom, the {job ? "job" : "run"}'s brief and report are never published. They are shown to you{job ? " and your reviewer" : ""}, and the agent works from them, so the public choice under Terms is off.</p>
       </div>

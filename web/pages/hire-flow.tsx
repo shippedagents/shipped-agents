@@ -63,7 +63,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
       ),
       wide: true,
     },
-    { k: "Price", v: usdg(terms.price.amount), big: true },
+    { k: terms.meter ? "Prepaid limit" : "Price", v: usdg(terms.price.amount), big: true },
   ];
   if (terms.product === "job" && terms.review) {
     const council = terms.review.reviewer === "council";
@@ -108,7 +108,23 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
     }
   } else {
     fields.push({ k: "Paid through", v: "x402, into the desk's till" });
-    if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "None", wide: true });
+    if (terms.mode === "task") {
+      const limit = terms.meter?.apiBudget;
+      const specialist = terms.meter?.specialist;
+      fields.push({ k: "Work", v: "One-off task" }, skillsField(terms), {
+        k: "API calls", v: limit && limit !== "0" ? `Selected skills can spend up to ${usdg(limit)} in total. ${specialist ? "You prepay this separately and get unused funds back." : "Included in the minute price."}` : "Free calls only", wide: true,
+      });
+      if (specialist) fields.push(
+        { k: "Specialist", v: <><a href={href.agent(specialist.agentId)}>Agent {specialist.agentId}</a> · <Addr value={specialist.wallet} /></>, wide: true },
+        { k: "Specialist brief", v: <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{terms.specialistBrief}</span>, wide: true },
+        { k: "Specialist fee", v: `${usdg(specialist.fee)} reserved. The lead can request only this brief, once. You get the fee back if unused.`, wide: true },
+        { k: "Lead time limit", v: usdg(BigInt(terms.meter!.minutes) * BigInt(terms.meter!.perMinute)) },
+      );
+    } else if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "None", wide: true });
+    if (terms.meter) fields.push({ k: "Time limit", v: `Up to ${terms.meter.minutes} minutes at ${usdg(terms.meter.perMinute)} per started minute. Report checks count toward the time limit but are free. Unused minutes are refunded.`, wide: true });
+    if (terms.meter?.payout === "agent") fields.push({
+      k: "Initial payout", v: terms.meter.specialist ? "The lead receives the time charge and API costs. The specialist receives its fee on delivery. The desk controls both wallets." : "The charge goes to the agent wallet shown below. The desk controls that wallet and may move the funds later.", wide: true,
+    });
     if (terms.product === "seat") {
       fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, skillsField(terms));
       const bill = terms.bill;
@@ -171,11 +187,13 @@ export function signSteps(terms: Shown, till: string | null, chain: string): { t
     ];
   }
   const own = terms.uploads ?? [];
+  const specialist = terms.meter?.specialist;
+  const reserved = specialist ? ` You also reserve ${usdg(specialist.fee)} for agent ${specialist.agentId} and ${usdg(terms.meter?.apiBudget ?? "0")} for API calls. Unused funds are returned.` : "";
   return [
     engagement,
     ...files,
     ...(own.length ? [{ title: `Send your ${own.length === 1 ? "skill" : `${own.length} skills`}`, body: `${listOf(own.map((u) => u.name))} ${own.length === 1 ? "goes" : "go"} to the desk, sealed and kept for this quote alone. The terms you sign name each by its hash, so only those files are taken. They load when the seat is recorded, and are dropped if it never is. It moves no money and asks for no signature.` }] : []),
-    { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. ${terms.product === "run" ? "The till releases it to the desk when the report is delivered, and sends it back to you if the run fails." : "The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does."}` },
+    { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. ${terms.meter ? `You pay ${usdg(terms.meter.perMinute)} for each started minute up to ${terms.meter.minutes}.${reserved} The till returns unused minutes on delivery and everything on failure. The report includes a receipt.` : terms.product === "run" ? "The till releases it to the desk when the report is delivered, and sends it back to you if the run fails." : "The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does."}` },
   ];
 }
 

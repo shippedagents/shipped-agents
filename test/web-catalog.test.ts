@@ -103,6 +103,9 @@ test("catalog: conflicts are said at the skills that cause them, over the limit 
   assert.deepEqual(forJob.map((c) => [c.kind, c.skills]), [["blocking", ["crm-lookup"]], ["blocking", ["crm-twin"]]]);
   assert.equal(forJob[0]!.message, "crm-lookup needs a secret, such as an API key, which only a monthly seat can hold. Take a seat to use it, or pick another skill for the job.");
   assert.match(conflictsOf(many, reachOf([], read, null), 20, "job")[0]!.message, /^A job takes at most 20 skills/);
+  const [task] = conflictsOf(["crm-lookup"], reachOf([catalog[0]!], read, null), 20, "task");
+  assert.equal(task!.kind, "blocking");
+  assert.match(task!.message, /another skill for the task/);
 });
 
 test("catalog: a chosen skill no longer listed stops the quote, and a link adds skills without replacing the loadout", () => {

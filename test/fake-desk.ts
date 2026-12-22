@@ -12,6 +12,7 @@ export const REGISTRY: Address = "0x1111111111111111111111111111111111111111";
 export const TILL: Address = "0x7111111111111111111111111111111111111117";
 export const PROVIDER: Address = "0x00000000000000000000000000000000000000d1";
 export const AGENT_WALLET: Address = "0x00000000000000000000000000000000000000a1";
+export const SPECIALIST_WALLET: Address = "0x00000000000000000000000000000000000000a2";
 
 export interface Requirement {
   scheme: string;
@@ -99,6 +100,7 @@ export function fakeDesk({ chainId = 4663, till = TILL, env = {}, invited = fals
     const url = new URL(request.url);
     const path = url.pathname;
     const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+    if (path === "/agents/13/data.json") return json({ agentId: "13", identity: { wallet: SPECIALIST_WALLET } });
     if (path === "/v1/catalog") {
       const products = [...listed].map((id): CatalogListing => ({ id, version: 3, skill: { name: id, version: "1.2.0", hash: `0x${"5a".repeat(32)}`, hosts: [] } }));
       return json({ order: "name", products: tamper.catalog ? tamper.catalog(products) : products });
@@ -115,13 +117,13 @@ export function fakeDesk({ chainId = 4663, till = TILL, env = {}, invited = fals
       let quote: Quote;
       try {
         // Every catalog skill this stand-in desk is asked for is listed at version 3.
-        const pins = parsed.data.product === "run" ? [] : parsed.data.skills.map((id) => ({ id, version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }));
+        const pins = (parsed.data.skills ?? []).map((id) => ({ id, version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }));
         for (const pin of pins) listed.add(pin.id);
         // A model key sent is taken as the desk takes a checked one: the hire runs on it, and the terms say so.
         const model = typeof parsed.data.modelKey === "string" ? { provider: "anthropic" as const, key: "client" as const, name: config.model.name } : null;
         // With `invited`, every client is on the invite list, as on a desk that is invite only.
         const single = invited && parsed.data.product === "job" && parsed.data.parts === undefined && parsed.data.subagents !== true && (parsed.data.visibility ?? "parties") === "parties";
-        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins, model, single });
+        quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, specialistWallet: SPECIALIST_WALLET, now: clock(), registry: REGISTRY, pins, model, single });
       } catch (error) {
         if (error instanceof QuoteError) return refuse(400, error.code, error.message);
         throw error;

@@ -12,6 +12,7 @@ import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
 import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS, taskMessage } from "./signing.ts";
+import { runCount } from "./metered-limit.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { bundleCost, bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
@@ -525,6 +526,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // A scripted desk takes work without a model key: its script does the work.
   app.get("/v1/config", (c) => {
     const view = publicView(config);
+    if (view.runMeter && config.runLimit !== undefined) {
+      view.runMeter = { ...view.runMeter, remaining: Math.max(0, config.runLimit - runCount(store)) };
+    }
     const bundleMax = bundleLimit(config.maxSeats);
     const team = {
       bundleMax,

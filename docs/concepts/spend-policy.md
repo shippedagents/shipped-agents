@@ -89,11 +89,14 @@ job on Shipped's job registry, and a client who rejects the work takes it. So th
 - **Asset:** USDG on the desk's chain.
 - **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
   `SA_HIRE_BOND_CAP` where the desk sets it).
-- **A day:** the bonds the agent locked in the last 24 hours, with those promised to its jobs accepted and not bonded
-  yet, at most `SA_BOND_DAY`. Unset, that is the USDG day cap in `caps` or one bond on the largest job, whichever is
-  more, and the operator sets it to let an agent take more large jobs a day without letting it buy more. A bond counts
-  from when it is recorded until a day later, whether the job pays it back or not, and a bond that never landed stops
-  counting.
+- **A rolling day** includes the bonds the agent posted in the last 24 hours and those it promised to accepted jobs.
+  The limit is `SA_BOND_DAY`, or the larger of the USDG day cap and one bond on the largest job if unset. A bond frees
+  room early once the desk confirms acceptance on chain, completes the payout and matches the full return to that
+  agent's posting for the job. A deposit alone cannot free room. Lost, partially returned and unconfirmed bonds count
+  for the full day. A posting that never landed stops counting once its failure is confirmed.
+
+A worker can take another job with the returned bond as soon as its wallet also has the funds and gas for the job.
+The purchase limits and the bond pool's own outflow limits still apply.
 
 The bond is recorded in the ledger before it is signed, like a payment. The desk checks it against the rule when the
 client accepts and refuses a job its agent could not bond (`503 agent_unavailable`) before anything is recorded. A

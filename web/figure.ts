@@ -1,7 +1,7 @@
 // The build sheet explains the state. The mech brightens with the brief, skills and terms.
 
 import type { Errors } from "./hire.ts";
-import type { Build, StepKey } from "./console.ts";
+import { takesSkills, type Build, type StepKey } from "./console.ts";
 
 /** The figure module's pose: each answered step adds light, with full brightness once paid. */
 export interface Pose {
@@ -31,11 +31,10 @@ export interface PoseInput {
 const clear = (errors: Errors) => Object.keys(errors).length === 0;
 
 export function poseOf({ build, problems, verdict, recorded, paid }: PoseInput): Pose {
-  const takes = build.product === "job" || build.product === "seat";
+  const takes = takesSkills(build);
   const written = verdict !== "declined" && build.brief.trim() !== "" && clear(problems.brief) ? 1 : 0;
   const accepted = written && (verdict === "accepted" || recorded) ? 1 : 0;
-  // A run takes no skills, so choosing it answers the step; a job or a seat answers it with a pick, an upload or Continue.
-  const answered = build.product === "run" || (takes && (build.skills.length > 0 || build.uploads.length > 0 || build.confirmed.includes("skills")));
+  const answered = build.product !== null && (!takes || build.skills.length > 0 || (build.product === "seat" && build.uploads.length > 0) || build.confirmed.includes("skills"));
   const skills = answered && clear(problems.skills) ? 1 : 0;
   const terms = build.product !== null && clear(problems.terms) ? 1 : 0;
   return { torso: written, head: accepted, armL: skills, armR: skills, shoulderL: skills, shoulderR: skills, hips: terms, legL: terms, legR: terms, paid: paid ? 1 : 0 };

@@ -5,7 +5,7 @@
 import { formatUnits, type Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
-import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, spread, type Errors, type JobForm, type RunForm } from "./hire.ts";
+import { AGENT_ID, checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, offersSpecialists, openFor, runRequest, seatRequest, specialistFee, spread, taskApiMax, taskFields, type Errors, type JobForm, type RunForm, type RunPool } from "./hire.ts";
 import { dateTime, jobMinimum, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
@@ -30,7 +30,7 @@ export interface Build {
   brief: string;
   job: Omit<JobForm, "brief">;
   run: Omit<RunForm, "brief">;
-  /** Catalog product ids, for a job or a seat. Kept when another engagement is chosen, and used again when it comes back. */
+  /** Catalog product ids for a job, a one-off task or a seat. Kept when another engagement is chosen, and used again when it comes back. */
   skills: string[];
   /** The catalog version and skill hash of each chosen skill as it was listed when chosen, so a later update shows. */
   versions: Record<string, Chosen>;
@@ -113,11 +113,11 @@ export interface Chosen {
   hash: string;
 }
 
-/** The products that take catalog skills: a job loads exactly the ones chosen, a seat keeps them for its month. */
-export const takesSkills = (product: Product | null): product is "job" | "seat" => product === "job" || product === "seat";
+export const oneOff = (b: Pick<Build, "product" | "run">) => b.product === "run" && b.run.mode === "task";
+export const takesSkills = (b: Pick<Build, "product" | "run">) => b.product === "job" || b.product === "seat" || oneOff(b);
 
 /** What the desk checks before a quote: the product and what the client wrote at step 02, as the request sends it. */
-export type Draft = { product: "job"; title: string; brief: string } | { product: "run"; docsUrl: string; brief: string } | { product: "seat"; brief: string };
+export type Draft = { product: "job"; title: string; brief: string } | { product: "run"; docsUrl: string; brief: string; minutes?: number } | ({ product: "run"; brief: string } & ReturnType<typeof taskFields>) | { product: "seat"; brief: string };
 
 export interface BriefCheck {
   for: Draft;
@@ -131,7 +131,8 @@ export function draftOf(build: Build): Draft | null {
     const parts = build.job.parts.length > 1 && build.job.parts.every((p) => unitsOf(p.amount) !== null) ? build.job.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })) : undefined;
     return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}), ...(parts ? { parts } : {}) };
   }
-  if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim() };
+  if (oneOff(build)) return { product: "run", brief: build.brief.trim(), ...taskFields(runForm(build), build.skills) };
+  if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim(), ...(build.run.minutes !== undefined ? { minutes: Number(build.run.minutes) } : {}) };
   if (build.product === "seat") return { product: "seat", brief: build.brief.trim() };
   return null;
 }
@@ -164,17 +165,26 @@ export function declinedAtSigning(build: Build, detail: string): Build {
 }
 
 const DRAFT_KEYS: Record<Draft["product"], string[]> = { job: ["product", "title", "brief"], run: ["product", "docsUrl", "brief"], seat: ["product", "brief"] };
-/** Keys a kept draft may carry besides those: a job's price, once one is typed. */
-const DRAFT_OPTIONAL: Record<Draft["product"], string[]> = { job: ["amount"], run: [], seat: [] };
 
 function restoreCheck(raw: unknown): BriefCheck | null {
   const c = raw as { for?: Record<string, unknown>; advice?: Record<string, unknown> } | null;
   const draft = c?.for;
   const advice = c?.advice;
-  if (!draft || !advice || typeof draft.product !== "string" || !(draft.product in DRAFT_KEYS)) return null;
-  const keys = DRAFT_KEYS[draft.product as Draft["product"]];
-  const optional = DRAFT_OPTIONAL[draft.product as Draft["product"]];
-  if (!keys.every((k) => typeof draft[k] === "string") || !Object.keys(draft).every((k) => keys.includes(k) || (optional.includes(k) && typeof draft[k] === "string"))) return null;
+  if (!draft || !advice || typeof draft.product !== "string" || !Object.hasOwn(DRAFT_KEYS, draft.product)) return null;
+  const task = draft.product === "run" && draft.mode === "task";
+  if (task && !Number.isInteger(draft.minutes)) return null;
+  const keys = task ? ["product", "mode", "brief"] : DRAFT_KEYS[draft.product as Draft["product"]];
+  const optional = (k: string) => {
+    if (task && (k === "skills" || k === "ownPayees")) return Array.isArray(draft[k]) && draft[k].every((v) => typeof v === "string");
+    if (task && k === "apiBudget") return typeof draft.apiBudget === "string";
+    if (task && k === "specialist") {
+      const s = draft.specialist as Record<string, unknown> | null;
+      return !!s && ["agent", "fee", "brief"].every((key) => typeof s[key] === "string") && Object.keys(s).length === 3;
+    }
+    if (draft.product === "job" && k === "amount") return typeof draft.amount === "string";
+    return draft.product === "run" && k === "minutes" && Number.isInteger(draft.minutes);
+  };
+  if (!keys.every((k) => typeof draft[k] === "string") || !Object.keys(draft).every((k) => keys.includes(k) || optional(k))) return null;
   if ((advice.decision !== "accepted" && advice.decision !== "declined") || typeof advice.reason !== "string" || typeof advice.code !== "string") return null;
   return { for: draft as Draft, advice: advice as unknown as Advice };
 }
@@ -214,6 +224,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
   const product = r.product === "job" || r.product === "run" || r.product === "seat" ? r.product : null;
   const job = r.job && typeof r.job === "object" ? r.job : {};
   const run = r.run && typeof r.run === "object" ? r.run : {};
+  const specialist = run.mode === "task" && run.specialist && typeof run.specialist === "object" ? run.specialist as Record<string, unknown> : null;
   return {
     product,
     brief: text(r.brief, 20_000),
@@ -228,7 +239,14 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       parts: restoreParts(job.parts),
       split: job.split === "custom" ? "custom" : "equal",
     },
-    run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "public" ? "public" : "parties" },
+    run: {
+      docsUrl: text(run.docsUrl, 2_048),
+      payees: text(run.payees, 2_000),
+      visibility: run.visibility === "public" ? "public" : "parties",
+      ...(run.mode === "task" ? { mode: "task", apiBudget: text(run.apiBudget, 40) } : {}),
+      ...(specialist ? { specialist: { agent: text(specialist.agent, 21), fee: text(specialist.fee, 40), brief: text(specialist.brief, 1501) } } : {}),
+      ...(run.minutes !== undefined ? { minutes: text(run.minutes, 5) } : {}),
+    },
     skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
     versions: restoreVersions(r.versions),
     uploads: Array.isArray(r.uploads)
@@ -257,7 +275,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom" | "seats"> & Partial<Pick<DeskConfig, "runner">>;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom" | "seats" | "runMeter"> & Partial<Pick<DeskConfig, "runner">>;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
@@ -270,6 +288,8 @@ export interface Context {
   changed?: readonly string[];
   /** Chosen catalog skills that ask for secrets, which only a seat holds. */
   keyed?: readonly string[];
+  /** Free pool agents, while choosing a lead and a specialist. Null while reading the roster. */
+  pool?: RunPool | null;
 }
 
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
@@ -277,7 +297,7 @@ const FIELDS: Record<StepKey, string[]> = {
   engagement: ["product"],
   brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks", "runner", "runnerSites", "runnerHosts", "runnerBrowser", "runnerSecrets"],
   skills: ["skills"],
-  terms: ["amount", "deadline", "reviewerWallet", "payees", "parts"],
+  terms: ["amount", "deadline", "reviewerWallet", "payees", "parts", "minutes", "apiBudget", "specialist", "specialistFee", "specialistBrief"],
   wallet: ["capModel", "capSpend", "capAllSeats"],
   review: [],
 };
@@ -285,24 +305,25 @@ const FIELDS: Record<StepKey, string[]> = {
 const pick = (errors: Errors, keys: string[]): Errors => Object.fromEntries(Object.entries(errors).filter(([k, v]) => v && keys.includes(k)));
 
 /** Every problem in the build, by step. Nothing here is a warning: each one stops the quote. */
-export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [], changed = [], keyed = [] }: Context): Record<StepKey, Errors> {
+export function problemsOf(build: Build, { config, client, now, listed = null, unkept = [], unread = [], changed = [], keyed = [], pool }: Context): Record<StepKey, Errors> {
   const all: Errors =
     build.product === "job"
       ? checkJob(jobForm(build), { config, client, now })
       : build.product === "run"
-        ? checkRun(runForm(build), { client })
+        ? checkRun(runForm(build), { client, runMeter: config.runMeter, skills: build.skills, lead: build.agent, pool })
         : checkSeat({ brief: build.brief, skills: build.skills });
-  const engagement: Errors = build.product === null ? { product: "Choose a job, a run or a seat." } : openFor(config, build.product) ? { product: openFor(config, build.product)! } : {};
+  const closed = build.product === null ? (config.runMeter?.tasks ? "Choose an engagement." : "Choose a job, a run or a seat.") : all.product ?? openFor(config, build.product);
+  const engagement: Errors = closed ? { product: closed } : {};
   const gone = listed ? build.skills.filter((id) => !listed.includes(id)) : [];
   const seat = build.product === "seat";
   const clash = seat ? uploadConflicts(build.uploads, build.skills).find((c) => c.kind === "blocking") : undefined;
   const one = (list: readonly string[]) => list.length === 1;
-  const skills: Errors = !takesSkills(build.product)
+  const skills: Errors = !takesSkills(build)
     ? {}
     : gone.length
       ? { skills: `${gone.join(", ")} ${one(gone) ? "is" : "are"} no longer in the catalog. Remove ${one(gone) ? "it" : "them"} to ask for a quote.` }
-      : build.product === "job" && keyed.length
-        ? { skills: keyedText(keyed) }
+      : !seat && keyed.length
+        ? { skills: keyedText(keyed, oneOff(build)) }
         : clash
           ? { skills: clash.message }
           : seat && unkept.length
@@ -311,7 +332,7 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
               ? { skills: `This page has not read what ${unread.join(", ")} ${one(unread) ? "lets" : "let"} the agent do. The quote waits until every chosen skill is read.` }
               : changed.length
                 ? { skills: `${changed.join(", ")} changed in the catalog since you chose ${one(changed) ? "it" : "them"}. Read the new version, then keep it to ask for a quote.` }
-                : build.product === "job" && build.skills.length > SKILL_LIMIT
+                : !seat && build.skills.length > SKILL_LIMIT
                   ? { skills: `Pick at most ${SKILL_LIMIT} skills.` }
                   : pick(all, FIELDS.skills);
   const own = pick(all, FIELDS.brief);
@@ -354,7 +375,8 @@ export function seatCapsOf(build: Pick<Build, "caps">): { model?: string; spend?
 function roomProblems(build: Build, config: Pick<DeskConfig, "workroom"> & Partial<Pick<DeskConfig, "runner">>): Errors {
   if (!roomy(build)) return {};
   const errors: Errors = { ...runnerProblems(build.runner, config.runner) };
-  if (config.runner && !config.runner.live) errors.workroom = "Shipped's test machine, where this desk runs every workroom, is offline right now. Ask again in a few minutes, or turn the workroom off.";
+  if (oneOff(build) && build.run.specialist) errors.workroom = "Turn off the workroom or remove the specialist under Terms.";
+  else if (config.runner && !config.runner.live) errors.workroom = "Shipped's test machine, where this desk runs every workroom, is offline right now. Ask again in a few minutes, or turn the workroom off.";
   else if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
   const files = inputsProblem(build.inputs);
   if (files) errors.inputs = files;
@@ -381,8 +403,8 @@ function roomOf(build: Build, config: Partial<Pick<DeskConfig, "runner">>): Part
 }
 
 /** Why a job cannot take skills that ask for secrets, said at the Skills step and the same as the desk's refusal. */
-export const keyedText = (ids: readonly string[]) =>
-  `${ids.join(", ")} ${ids.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${ids.length === 1 ? "it" : "them"}, or pick other skills for the job.`;
+export const keyedText = (ids: readonly string[], task = false) =>
+  `${ids.join(", ")} ${ids.length === 1 ? "needs a secret, such as an API key," : "need secrets, such as API keys,"} which only a monthly seat can hold. Take a seat to use ${ids.length === 1 ? "it" : "them"}, or pick other skills for the ${task ? "task" : "job"}.`;
 
 /** Chosen skills whose listing moved on since they were chosen. A skill chosen before versions were kept counts as unchanged. */
 export const changedOf = (build: Pick<Build, "skills" | "versions">, listings: readonly { id: string; version: number; skill: { hash: string } }[] | null) =>
@@ -440,7 +462,7 @@ export function statusOf(key: StepKey, build: Build, problems: Record<StepKey, E
     case "engagement":
       return build.product === null ? "todo" : bad ? "problem" : "done";
     case "skills":
-      return !takesSkills(build.product) ? "none" : bad ? "problem" : shown ? "done" : "todo";
+      return !takesSkills(build) ? "none" : bad ? "problem" : shown ? "done" : "todo";
     case "wallet":
       return bad ? (shown ? "problem" : "todo") : "info";
     case "review":
@@ -480,10 +502,10 @@ export function progressOf(build: Build, problems: Record<StepKey, Errors>, hire
   const advice = adviceOf(build);
   const seat = build.product === "seat";
   return {
-    engagement: build.renew ? `the renewal of seat ${build.renew}` : build.product && ENGAGEMENT[build.product],
+    engagement: build.renew ? `the renewal of seat ${build.renew}` : oneOff(build) ? "a one-off task" : build.product && ENGAGEMENT[build.product],
     brief: advice?.decision === "declined" ? "declined" : advice?.complete || hire.recorded ? "accepted" : "open",
     declined: advice?.decision === "declined" ? declineText(advice) : null,
-    skills: takesSkills(build.product) ? build.skills.length + (seat ? build.uploads.length : 0) : null,
+    skills: takesSkills(build) ? build.skills.length + (seat ? build.uploads.length : 0) : null,
     loaded: seat ? build.uploads.filter((u) => u.state === "loaded").map((u) => u.name) : [],
     terms: build.product !== null && Object.keys(problems.terms).length === 0,
     hire: hire.active ? "active" : hire.paid ? "paid" : hire.signed ? "signed" : "unsigned",
@@ -513,7 +535,7 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 export function requestOf(build: Build, client: Address, config: Pick<DeskConfig, "hire"> & Partial<Pick<DeskConfig, "runner">> = {}): QuoteInput {
   const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
   if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills, config), ...roomOf(build, config), ...figure };
-  if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build, config) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
+  if (build.product === "run") return { ...runRequest(runForm(build), client, build.skills), ...(roomOf(build, config) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   const caps = seatCapsOf(build);
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...(Object.keys(caps).length ? { caps } : {}), ...figure };
 }
@@ -545,7 +567,18 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
     return { ...base, ...room, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties", checks, ...partsOfRequest(r.parts) }, quoteId: null };
   }
   if (request.product === "run") {
-    return { ...base, ...room, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
+    const task = request.mode === "task";
+    return {
+      ...base, ...room, product: "run", brief: text(request.brief), quoteId: null,
+      skills: task ? [...(request.skills ?? [])] : base.skills,
+      run: {
+        ...(task ? { mode: "task", apiBudget: text(request.apiBudget), ...(request.specialist ? { specialist: { ...request.specialist } } : {}) } : {}),
+        minutes: request.minutes?.toString(),
+        docsUrl: text(request.docsUrl),
+        visibility: request.visibility === "public" ? "public" : "parties",
+        payees: (request.ownPayees ?? []).join("\n"),
+      },
+    };
   }
   const caps = (r.caps ?? {}) as Record<string, unknown>;
   return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, caps: { model: text(caps.model), spend: text(caps.spend), allSeats: text(caps.allSeats) }, quoteId: null };
@@ -568,11 +601,23 @@ export interface Due {
 }
 
 /** What is due now: what the client pays or funds on signing. Never includes what the agent may spend later. */
-export function dueNow(build: Build, config: Pick<DeskConfig, "prices">, quoted: bigint | null): Due {
+export function dueNow(build: Build, config: Pick<DeskConfig, "prices" | "runMeter">, quoted: bigint | null): Due {
   if (quoted !== null) return { units: quoted, from: "quote" };
   if (build.product === "job") {
     const typed = unitsOf(build.job.amount);
     return typed === null ? { units: null, from: "none" } : { units: typed, from: "build" };
+  }
+  if (oneOff(build) && (!config.runMeter?.tasks || !build.run.minutes)) return { units: null, from: "none" };
+  if (build.product === "run" && build.run.minutes !== undefined) {
+    const meter = config.runMeter;
+    const minutes = Number(build.run.minutes);
+    if (!meter || !/^[1-9]\d{0,3}$/.test(build.run.minutes) || minutes < meter.minMinutes || minutes > meter.maxMinutes) return { units: null, from: "none" };
+    const time = BigInt(meter.perMinute) * BigInt(minutes);
+    if (!oneOff(build) || !build.run.specialist) return { units: time, from: "build" };
+    const fee = specialistFee(build.run.specialist.fee);
+    const api = unitsOf(build.run.apiBudget?.trim() || "0");
+    if (!offersSpecialists(meter) || !fee || api === null || api > taskApiMax(meter)) return { units: null, from: "none" };
+    return { units: time + fee + api, from: "build" };
   }
   if (build.product === "run") return config.prices.run ? { units: BigInt(config.prices.run), from: "desk" } : { units: null, from: "none" };
   if (build.product === "seat") return config.prices.seat ? { units: BigInt(config.prices.seat), from: "desk" } : { units: null, from: "none" };
@@ -623,11 +668,12 @@ const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 export interface Link {
   product: Product | null;
+  agent?: string;
   skills: string[];
   /** The agent the build drew, so whoever opens the link sees the same one. */
   figure?: DraftFigure;
   job: Partial<Pick<Build["job"], "amount" | "deadline" | "reviewer" | "reviewerWallet" | "visibility">>;
-  run: Partial<Pick<Build["run"], "payees" | "visibility">>;
+  run: Partial<Pick<Build["run"], "mode" | "payees" | "visibility" | "minutes" | "apiBudget" | "specialist">>;
 }
 
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
@@ -645,7 +691,15 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
   const job: Link["job"] = {};
   const run: Link["run"] = {};
   const report = visibilityOf(q.get("report"));
-  const skills = takesSkills(product) ? [...new Set((q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s)))].slice(0, SKILL_LIMIT) : [];
+  if (product === "run" && q.get("mode") === "task") {
+    run.mode = "task";
+    const agent = q.get("specialist") ?? "";
+    const fee = q.get("specialistFee") ?? "";
+    if (AGENT_ID.test(agent)) run.specialist = { agent, fee: specialistFee(fee) ? fee.trim() : "", brief: "" };
+    const budget = q.get("apiBudget");
+    if (budget && budget.length <= 40 && unitsOf(budget) !== null) run.apiBudget = budget;
+  }
+  const skills = product === "job" || product === "seat" || run.mode === "task" ? [...new Set((q.get("skills") ?? "").split(",").filter((s) => s.length <= 64 && SKILL_ID.test(s)))].slice(0, SKILL_LIMIT) : [];
   if (product === "job") {
     const amount = q.get("amount");
     const units = amount === null ? null : unitsOf(amount);
@@ -658,19 +712,33 @@ export function linkOf(fragment: string, now = Math.floor(Date.now() / 1000)): L
     if (report) job.visibility = report;
   }
   if (product === "run") {
+    const minutes = q.get("minutes");
+    if (minutes && /^[1-9]\d{0,3}$/.test(minutes) && Number(minutes) <= 1440) run.minutes = minutes;
     const payees = [...new Set((q.get("payees") ?? "").split(",").filter((a) => ADDRESS.test(a)))].slice(0, LIMITS.payees);
     if (payees.length) run.payees = payees.join("\n");
     if (report) run.visibility = report;
   }
   const figure = draftFigureOf({ id: q.get("figure"), version: Number(q.get("version")) });
-  return { product, skills, job, run, ...(figure ? { figure } : {}) };
+  const agent = q.get("agent") ?? "";
+  return { product, skills, job, run, ...(run.mode && AGENT_ID.test(agent) ? { agent } : {}), ...(figure ? { figure } : {}) };
 }
 
 /** The fragment that reopens this build: its product, skills and terms, and nothing it was written with. */
 export function linkFor(build: Build): string {
   const q = new URLSearchParams();
   if (build.product) q.set("product", build.product);
-  if (takesSkills(build.product) && build.skills.length) q.set("skills", build.skills.join(","));
+  if (oneOff(build)) {
+    q.set("mode", "task");
+    if (build.agent) q.set("agent", build.agent);
+    const s = build.run.specialist;
+    if (s && AGENT_ID.test(s.agent)) {
+      q.set("specialist", s.agent);
+      if (specialistFee(s.fee)) q.set("specialistFee", s.fee.trim());
+    }
+    const budget = build.run.apiBudget?.trim();
+    if (budget && unitsOf(budget)) q.set("apiBudget", budget);
+  }
+  if (takesSkills(build) && build.skills.length) q.set("skills", build.skills.join(","));
   if (build.product === "job") {
     if (unitsOf(build.job.amount) !== null) q.set("amount", build.job.amount.trim());
     if (build.job.deadline) q.set("due", String(build.job.deadline));
@@ -681,6 +749,7 @@ export function linkFor(build: Build): string {
     }
   }
   if (build.product === "run") {
+    if (build.run.minutes && /^[1-9]\d{0,3}$/.test(build.run.minutes) && Number(build.run.minutes) <= 1440) q.set("minutes", build.run.minutes);
     const payees = build.run.payees.split(/[\s,]+/).filter((a) => ADDRESS.test(a));
     if (payees.length) q.set("payees", payees.join(","));
     q.set("report", build.run.visibility);
@@ -694,8 +763,22 @@ export function linkFor(build: Build): string {
 }
 
 /** A build as a link sets it: the product chosen, its skills added to the loadout, its terms set. */
-export function withLink(build: Build, { product, skills, job, run, figure }: Link): Build {
-  return { ...build, ...(product ? { product } : {}), skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))], job: { ...build.job, ...job }, run: { ...build.run, ...run }, ...(figure ? { figure } : {}) };
+export function withLink(build: Build, { product, agent, skills, job, run, figure }: Link): Build {
+  const switching = product === "run" && build.run.mode !== run.mode;
+  const previous = switching ? { ...build.run, mode: undefined, minutes: undefined, apiBudget: undefined, specialist: undefined, visibility: "parties" as const } : build.run;
+  const merged = { ...previous, ...run };
+  if (run.specialist && run.specialist.agent === previous.specialist?.agent) {
+    merged.specialist = { ...run.specialist, brief: previous.specialist.brief };
+  }
+  return {
+    ...build,
+    ...(product ? { product } : {}),
+    ...(agent ? { agent } : {}),
+    skills: [...build.skills, ...skills.filter((s) => !build.skills.includes(s))],
+    job: { ...build.job, ...job },
+    run: merged,
+    ...(figure ? { figure } : {}),
+  };
 }
 
 /** True once the client has put anything in the build, so a link may no longer change it without asking. */
@@ -712,7 +795,7 @@ export interface Change {
   from: string | null;
 }
 
-const PRODUCT_NAME: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
+export const PRODUCT_NAME: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
 const reviewerName = (j: Build["job"]) => (j.reviewer === "council" ? "Shipped's council" : j.reviewerWallet.trim() || null);
 const jobReport = (j: Build["job"]) => (j.visibility === "public" ? "Public" : j.reviewer === "council" ? "You and the council" : "You and the reviewer");
 const runReport = (r: Build["run"]) => (r.visibility === "public" ? "Public" : "Only you");
@@ -724,7 +807,8 @@ export function linkChanges(build: Build, link: Link): Change[] {
   const add = (label: string, from: string | null, to: string | null) => {
     if (to !== null && from !== to) out.push({ label, from, to });
   };
-  add("Engagement", build.product ? PRODUCT_NAME[build.product] : null, next.product ? PRODUCT_NAME[next.product] : null);
+  const engagement = (b: Build) => oneOff(b) ? "A one-off task" : b.product && PRODUCT_NAME[b.product];
+  add("Engagement", engagement(build), engagement(next));
   const added = link.skills.filter((s) => !build.skills.includes(s));
   if (added.length) out.push({ label: "Catalog skills added", from: build.skills.length ? build.skills.join(", ") : null, to: added.join(", ") });
   if (link.product === "job") {
@@ -734,8 +818,15 @@ export function linkChanges(build: Build, link: Link): Change[] {
     add("Who reads the report", jobReport(build.job), link.job.reviewer !== undefined || link.job.visibility !== undefined ? jobReport(next.job) : null);
   }
   if (link.product === "run") {
+    add("Minute limit", build.run.minutes ?? "Fixed price", link.run.minutes ?? null);
+    if (link.agent) add("Lead agent", build.agent, link.agent);
+    if (link.run.specialist) {
+      add("Specialist", build.run.specialist?.agent ?? null, link.run.specialist.agent);
+      add("Specialist fee in USDG", build.run.specialist?.fee ?? null, link.run.specialist.fee || "Set under Terms");
+    }
+    if (link.run.mode === "task") add("API limit in USDG", build.run.apiBudget || "0", link.run.apiBudget ?? null);
     add("Payment addresses", build.run.payees.trim() ? build.run.payees.trim().split(/[\s,]+/).join(", ") : null, link.run.payees !== undefined ? link.run.payees.split("\n").join(", ") : null);
-    add("Who reads the report", runReport(build.run), link.run.visibility !== undefined ? runReport(next.run) : null);
+    add("Who reads the report", runReport(build.run), link.run.visibility !== undefined || build.run.mode !== link.run.mode ? runReport(next.run) : null);
   }
   return out;
 }

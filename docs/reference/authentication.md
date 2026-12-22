@@ -452,7 +452,8 @@ five minutes of the desk's clock, as a read proof's is, and each signature opens
   digits, `-` or `_`. Retry the same message on the same seat and session with that key to get `409 replayed` and
   the first `taskId`, even when the queue is full. A new session starts a new set of keys. Check the seat's messages
   before resending on a new session. Up to five messages across all sessions can wait to start on one seat.
-  A sixth answers `429 too_many_queued`.
+  A sixth answers `429 too_many_queued`. A `/grok` command answers `401 signature_required`. Omit the session header
+  and [sign the request](#act-on-a-seat) with the seat holder's wallet.
 
 What its messages may pay is the session's `spend` in all, across its messages and seats, and within each seat's own
 allowance and caps; a payment past it is refused, and the agent is told to say so in its answer. A message it sends
@@ -494,7 +495,8 @@ dropped. Shipped's SDK exports it, as the import below shows.
 
 | Action | Route under `/v1/seats/{agentId}` | Body | Content hash |
 | --- | --- | --- | --- |
-| Send a message | `POST /messages` | `{ text }` | `0x` and the SHA-256 of `text`, in hex |
+| Send an ordinary message | `POST /messages` | `{ text }` | `0x` and the SHA-256 of `text`, in hex |
+| Send a Grok QA request | `POST /messages` | `{ text }` | `hashJson({ action: "grok.qa", text, externalCharges: true })` |
 | Upload a skill | `POST /skills` | `{ bundle }` | `hashJson(bundle)` |
 | Load a catalog skill | `POST /skills/catalog` | `{ product }` | `hashJson({ action: "skill.select", product })` |
 | Remove a skill | `POST /skills/{name}/remove` | | `hashJson({ action: "skill.remove", name })` |
@@ -507,6 +509,11 @@ dropped. Shipped's SDK exports it, as the import below shows.
 | Order a top-up | `POST /topups` | `{ model, spend }` | `hashJson({ action: "usage.topup", model, spend })` |
 | Cancel the renewal | `POST /renewal/cancel` | | `hashJson({ action: "renewal.cancel" })` |
 | Delete the seat's data | `POST /data/delete` | | `hashJson({ action: "data.delete" })` |
+
+The desk reserves `/grok` at the start of a message when followed by whitespace or the end of the text. On a
+private seat, sign the entire command unchanged, including any environment name. Use the Grok QA hash for every
+command, including `prove`, `status` and `cancel`. An ordinary message signature returns `401 bad_signature`.
+Grok receives launch details and may charge outside the seat's spending cap.
 
 The hash covers the values the desk stores, after its defaults: send every field of a schedule (`days` defaults to all
 seven, `timeZone` to `UTC`), and a top-up's `model` and `spend` as strings of USDG base units (`"0"` when left out). A

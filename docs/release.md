@@ -193,6 +193,10 @@ order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP` and 0.2.0 with `SA_PINNE
 knows both, passes on the desk before the release and after it. It can also offer what the desk still running does not take yet, so the desk is paused
 until both are out.
 
+The first desk with Grok commands also needs the 0.5.0 client and CLI. Earlier versions sign ordinary seat
+messages only. Check a private seat with `/grok prove` and your own host after deployment. This request returns
+a site verification code without contacting Grok. Launch a test only with permission to charge the Grok account.
+
 ### Build the image
 
 ```sh
@@ -274,9 +278,9 @@ Six optional settings decide how a release opens and which jobs it takes:
   to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
   Leave the setting out of the next release, because with it every start pauses the desk again
   ([Pause new work](operate/operations.md#pause-new-work)).
-- `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
-  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
-  `SA_HIRE_BOND_CAP`.
+- `SA_BOND_DAY` sets a rolling 24-hour limit on each agent's job bonds in USDG. The [bond rule](concepts/spend-policy.md)
+  frees room early for a confirmed full return on a paid job. The limit must cover at least one bond on the largest
+  job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to `SA_HIRE_BOND_CAP`.
 - `SA_HIRE_MIN`: the least a job hire comes to, in USDG, and with it a client may split a hire into parts. One agent
   works every part, so a hire has at most `SA_HIRE_PARTS_PER_AGENT` parts, from 2 to 10 (unset, 10, or as many parts
   at `SA_PRICE_JOB_MIN` as fit in `SA_PRICE_JOB_MAX` if fewer). `SA_PRICE_JOB_MIN` becomes the least a part pays. The

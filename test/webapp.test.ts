@@ -130,6 +130,20 @@ test("the dashboard and team checkout load together by name and hash when the se
   assert.ok(!readFileSync(join(first.out, "index.html"), "utf8").includes(team.path));
 });
 
+test("seat tools and the schedule review load together, sharing the app's Preact runtime", () => {
+  const seat = first.files.find((f) => /^seat\.[A-Z0-9]+\.js$/.test(f.path))!;
+  const text = readFileSync(join(first.out, seat.path), "utf8");
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  for (const words of ["Review recurring work", "Discard draft", "Times in a schedule are at least", "Sign and show the names"]) {
+    assert.ok(text.includes(words), words);
+    assert.ok(!app.includes(words), words);
+  }
+  assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']|\.__[kH]\b/);
+  assert.match(text, /\bbindHost\b/);
+  assert.ok(app.includes(`/web/${seat.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, seat.path))).digest("base64")}`));
+  assert.ok(!readFileSync(join(first.out, "index.html"), "utf8").includes(seat.path));
+});
+
 test("the skill checker is a module of its own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
   const checker = first.files.find((f) => /^checker\.[A-Z0-9]+\.js$/.test(f.path))!;
   assert.ok(checker, "the checker module is a file of its own");
@@ -162,8 +176,23 @@ test("the run check is a module of its own that imports nothing, which the app k
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /run-check/, "the page does not ask for it");
 });
 
-test("the figure, workroom, team, checker and run check modules call nothing the page's policy refuses", () => {
-  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^team\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/, /^run-check\.[A-Z0-9]+\.js$/]) {
+test("hire options, terms, task controls and listing forms load on demand with the shared Preact runtime", () => {
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  const html = readFileSync(join(first.out, "index.html"), "utf8");
+  for (const [prefix, words] of [["start.", "Write a one-off task"], ["list.", "Sign and submit for review"], ["terms.", "Allow the lead to hire one specialist"], ["task.", "Withdrawing sends all of it"]] as const) {
+    const file = first.files.find((f) => f.path.startsWith(prefix) && f.path.endsWith(".js"))!;
+    const text = readFileSync(join(first.out, file.path), "utf8");
+    assert.ok(text.includes(words) && !app.includes(words));
+    assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']|\.__[kH]\b/);
+    assert.match(text, /\bbindHost\b/);
+    const integrity = "sha384-" + createHash("sha384").update(text).digest("base64");
+    assert.ok(app.includes("/web/" + file.path) && app.includes(integrity));
+    assert.ok(!html.includes(file.path));
+  }
+});
+
+test("deferred modules call nothing the page's policy refuses", () => {
+  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^start\.[A-Z0-9]+\.js$/, /^list\.[A-Z0-9]+\.js$/, /^terms\.[A-Z0-9]+\.js$/, /^task\.[A-Z0-9]+\.js$/, /^team\.[A-Z0-9]+\.js$/, /^seat\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/, /^run-check\.[A-Z0-9]+\.js$/]) {
     const file = first.files.find((f) => name.test(f.path))!;
     const text = readFileSync(join(first.out, file.path), "utf8");
     for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), `${file.path}: ${call}`);

@@ -3,12 +3,9 @@ import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
-import { partsNamed } from "../../src/client/endings.ts";
 import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts";
-import { sectionSize } from "../../src/delivery.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
-import { outputsOf } from "../../src/subagents/manifest.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, date, dateTime, plural, short, usdg } from "../format.ts";
@@ -16,8 +13,8 @@ import { href } from "../routes.ts";
 import { viewerOf } from "../task.ts";
 import { listOf, summarize } from "../verdict.ts";
 import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
-import { txLink, useTerms } from "./task.tsx";
-import { RunnerReport, WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
+import { TaskPanel, txLink, useTerms } from "./task.tsx";
+import { RunnerReport, WorkroomReport } from "./workroom.tsx";
 
 type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
@@ -275,162 +272,6 @@ const pretty = (raw: string) => {
   }
 };
 
-/** Step one, what a job's reviewer rules on while the report is sealed: the counts, the payments and how it checks. */
-function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<typeof useTerms> }) {
-  const d = result.delivery;
-  if (!d) return <Notice title="Step one cannot be read"><p>The desk served something that is not step one.</p></Notice>;
-  return (
-    <section class="stack" aria-labelledby="step-one-head">
-      <h2 id="step-one-head">Step one</h2>
-      <dl class="terms">
-        <dt>Delivered</dt>
-        <dd>
-          {dateTime(d.delivered.at)}
-          {d.delivered.deadline !== null ? `, ${d.outcome.onTime ? "by" : "after"} the deadline of ${dateTime(d.delivered.deadline)}` : ""}
-        </dd>
-        <dt>Requests recorded</dt>
-        <dd>
-          {d.counts.requests}, to {d.counts.endpoints} {d.counts.endpoints === 1 ? "endpoint" : "endpoints"} on {d.counts.origins} {d.counts.origins === 1 ? "site" : "sites"}
-        </dd>
-        {d.outcome.paidCalls && (
-          <>
-            <dt>Paid calls that worked</dt>
-            <dd>
-              {d.outcome.paidCalls.succeeded} of {d.outcome.paidCalls.paid} answered with a success
-            </dd>
-          </>
-        )}
-        <dt>Places it got stuck</dt>
-        <dd>{d.counts.stuck}</dd>
-        <dt>Payments</dt>
-        <dd>{d.counts.payments}</dd>
-        <dt>Report's hash</dt>
-        <dd class="addr">{d.report.hash}</dd>
-      </dl>
-      {d.parts && (
-        <>
-          <h3>The hire's {d.parts.length} parts</h3>
-          <p class="muted">Each part's title is the client's. The desk counted the rest in the sealed report, and the stuck points are the subagents' own words, cut and with addresses left out. Once the report is released, the page checks all of it against the report and the agent's signed list of the parts.</p>
-          <ol class="stack-sm wraps">
-            {d.parts.map((p) => (
-              <li key={p.part}>
-                {shown(p.title)}
-                <span class="muted"> · {p.state === "delivered" ? sectionSize({ ...p, heading: null, cut: false }) : "not delivered"}{p.stuck ? `, stuck in ${plural(p.stuck, "place")}` : ""}</span>
-              </li>
-            ))}
-          </ol>
-          {d.refund && (
-            <p>
-              On an acceptance, <strong>{usdg(d.refund.amount)}</strong> comes back to the client for {partsNamed(d.refund.parts)}: {d.refund.parts.length === 1 ? "its share" : "their shares"} of the price. The agent has already signed the payment, and this page holds it to the terms the client signed.
-            </p>
-          )}
-          {d.stuck?.points.length ? (
-            <>
-              <h3>Where the subagents got stuck</h3>
-              <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
-                {d.stuck.points.map((p, i) => (
-                  <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
-                ))}
-                {d.stuck.more > 0 && <li class="muted">{plural(d.stuck.more, "more stuck point")}</li>}
-              </ul>
-            </>
-          ) : null}
-        </>
-      )}
-      {d.parts ? null : d.outline ? (
-        <>
-          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows headings at the first heading level used, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Other heading levels and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
-          <h3>Outline of the report</h3>
-          {d.outline.length ? (
-            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
-              {d.outline.map((s, i) => (
-                <li key={i}>
-                  {s.more ? <span class="muted">{plural(s.more, "more section")}</span> : s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
-                  <span class="muted"> · {sectionSize(s)}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p class="muted">The body has no text.</p>
-          )}
-          {d.outline.some((s) => s.cut) && <p class="muted">A long heading shows its start, then "…".</p>}
-          <h3>Where the agent got stuck</h3>
-          {d.stuck?.points.length ? (
-            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
-              {d.stuck.points.map((p, i) => (
-                <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
-              ))}
-              {d.stuck.more > 0 && <li class="muted">{plural(d.stuck.more, "more stuck point")}</li>}
-            </ul>
-          ) : (
-            <p class="muted">The agent did not report getting stuck.</p>
-          )}
-        </>
-      ) : (
-        <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
-      )}
-      <Payments payments={d.payments} />
-      {d.workroom && <WorkroomStepOne step={d.workroom} terms={terms} />}
-      <h3>Checks</h3>
-      <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
-        {result.verdict.checks.map((c) => (
-          <li key={c.name}>
-            <strong>{c.ok ? "Passed" : "Failed"}:</strong> {c.detail}
-          </li>
-        ))}
-        {result.verdict.notChecked.map((c) => (
-          <li key={c.name}>
-            <strong>Not checked:</strong> {c.detail}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-/**
- * A hire's parts, each read from its own section and nothing else, under a header its text cannot make: the number, the
- * title and the subagent, apart from the text, whose headings start two levels below it.
- */
-function PartSections({ d }: { d: Parameters<typeof outputsOf>[0] }) {
-  const outputs = outputsOf(d);
-  if (!outputs) return <Markdown source={shown(d.body)} />;
-  return (
-    <>
-      {outputs.map((output, i) => {
-        const entry = d.subagents!.parts[i]!;
-        return (
-          <section key={i} class="section hire-part" aria-labelledby={`part-${i + 1}`}>
-            <header class="part-head">
-              <span class="part-no">
-                Part {i + 1} of {outputs.length}
-              </span>
-              <h2 id={`part-${i + 1}`}>{shown(d.parts![i]!.title)}</h2>
-              <p class="part-state">
-                {output && entry.state === "delivered" ? (
-                  <>
-                    Delivered by subagent <span class="addr">{short(entry.subagent)}</span>, {plural(entry.record.requests, "request")}
-                  </>
-                ) : (
-                  "Not delivered"
-                )}
-              </p>
-            </header>
-            {output && entry.state === "delivered" ? (
-              <div class="part-text">
-                <Markdown source={shown(output.summary)} top={4} />
-                <Markdown source={shown(output.body)} top={4} />
-              </div>
-            ) : (
-              <p>This part was not delivered. {entry.state === "not_delivered" ? shown(entry.why) : ""}</p>
-            )}
-          </section>
-        );
-      })}
-    </>
-  );
-}
-
 export function ReportPage({ taskId }: { taskId: string }) {
   const { anon, session, connect, config } = useApp();
   const [task, setTask] = useState<TaskView | null>(null);
@@ -541,7 +382,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {stepOne ? (
-            <StepOne result={stepOne} terms={terms} />
+            <TaskPanel what="Reading the delivery">{({ StepOne }) => <StepOne result={stepOne} terms={terms} />}</TaskPanel>
           ) : (
             <>
               {(task.visibility === "parties" || asked) && <p>Step one is read by {task.product === "job" ? "the client and the reviewer" : "the client"}: your wallet signs a message that proves which wallet you are, which grants nothing else and moves no money.</p>}
@@ -612,6 +453,11 @@ export function ReportPage({ taskId }: { taskId: string }) {
 
   const d = result.report?.deliverable;
   const s = summarize(result.verdict);
+  const specialistOk = result.verdict.checks.some((c) => c.name === "specialist" && c.ok);
+  const metered = result.verdict.checks.some((c) => c.name === "meter" && c.ok);
+  const needsProof = d?.meter?.specialistFee !== undefined || d?.meter?.apiSpend !== undefined || !!d?.specialist;
+  const receipt = metered && (!needsProof || specialistOk) ? d?.meter : null;
+  const transfers = s.rows.find((row) => row.name === "split_receipt")?.status;
   return (
     <div class="wrap page">
       {crumbs}
@@ -634,6 +480,20 @@ export function ReportPage({ taskId }: { taskId: string }) {
                 )}
                 <h1 tabIndex={-1}>{d.heading}</h1>
                 <p class="summary">{shown(d.summary)}</p>
+                {receipt && (
+                  <div class="stack-sm">
+                    <p>{plural(receipt.seconds, "second")} of work, billed as {plural(receipt.minutes, "minute")} at {usdg(receipt.perMinute)} each.</p>
+                    {needsProof && (
+                      <dl class="terms" aria-label="Task bill">
+                        <dt>Lead time</dt><dd>{usdg(BigInt(receipt.perMinute) * BigInt(receipt.minutes))}</dd>
+                        <dt>API calls</dt><dd>{usdg(receipt.apiSpend ?? "0")}</dd>
+                        <dt>Specialist</dt><dd>{receipt.specialistFee === "0" ? "Unused · no fee" : usdg(receipt.specialistFee ?? "0")}</dd>
+                      </dl>
+                    )}
+                    <p>Charge {usdg(receipt.charge)}. Refund {usdg(receipt.refund)}. <A href={href.task(taskId)}>Check settlement</A></p>
+                    {needsProof && <p>{transfers === "passed" ? "Transfers verified on chain." : transfers === "failed" ? "The transfers failed verification. See the checks below." : "The bill has been checked. The transfers are unverified."}</p>}
+                  </div>
+                )}
                 <p class="muted" style={{ fontSize: "14px" }}>
                   Delivered {dateTime(d.deliveredAt)} by <a href={href.agent(d.agentId)}>agent {d.agentId}</a>
                   {d.jobId ? ` on Shipped job ${d.jobId}` : ""}.
@@ -645,7 +505,15 @@ export function ReportPage({ taskId }: { taskId: string }) {
                   <a href="#verdict-head">See the checks</a>
                 </p>
               </header>
-              {d.subagents ? <PartSections d={d} /> : <Markdown source={shown(d.body)} />}
+              {d.subagents ? <TaskPanel what="Reading job parts">{({ PartSections }) => <PartSections d={d} />}</TaskPanel> : <Markdown source={shown(d.body)} />}
+              {d.specialist && specialistOk && (
+                <section class="section stack-sm" aria-labelledby="specialist">
+                  <h2 id="specialist">Specialist delivery</h2>
+                  <p>Signed by <a href={href.agent(d.specialist.agentId)}>agent {d.specialist.agentId}</a> · <Addr value={d.specialist.wallet} /></p>
+                  <p>{shown(d.specialist.summary)}</p>
+                  <Markdown source={shown(d.specialist.body)} top={3} />
+                </section>
+              )}
               <section class="section" aria-labelledby="stuck">
                 <h2 id="stuck">Where the agent got stuck</h2>
                 {d.stuck.length ? (
