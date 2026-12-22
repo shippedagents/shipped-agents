@@ -230,7 +230,7 @@ test("the bundled runner's boot check runs under the profile: its folder and rec
   assert.equal(run.status, 1, said);
   assert.match(run.stdout, new RegExp(`^Booting image ${id} as `));
   assert.doesNotMatch(said, /operation not permitted|EPERM|EACCES/i, "nothing the boot check writes is closed to it");
-  assert.match(run.stderr, /^vfkit exited as soon as it started: \S|The VM stopped before it connected\. vfkit said: \S/m, "the failure is vfkit's own");
+  assert.match(run.stderr, /^(?:vfkit exited as soon as it started: \S|The VM stopped before it connected\. vfkit said: \S)/m, "the failure is vfkit's own");
   const { dir, record } = bootOf(home);
   assert.deepEqual([existsSync(dir), existsSync(record)], [false, false], "the check leaves nothing in the jobs folder");
 });
