@@ -3568,7 +3568,7 @@ Answers:
 
 ### `POST /v1/ops/renew-proofs`
 
-Start the measured fleet renewal after checking a fresh sealed backup during this pause. Each proof can spend gas within the release allowance.
+Start the measured fleet renewal after checking a fresh sealed backup during this pause. After a restart it carries on from where it stopped, and a proof already on chain is never sent again. Each proof bids twice the base fee within the release's per-transaction and total caps.
 
 Use **operator**.
 
@@ -3591,6 +3591,54 @@ Answers:
 - `403` Not an operator.
 - `404` No operator is set on this desk.
 - `409` The desk must be paused with a verified backup and a configured renewal.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/renewal`
+
+The measured fleet renewal's state without reading the chain: its first nonce, the measurement, what it has committed and spent against its cap, the open nonces, the agents whose proof reverted, and whether it was handed back.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The renewal's state.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No fleet renewal is configured.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/renewal/reconcile`
+
+Settle the renewal's open proof nonces on two chain readers: a version that landed is booked at its cost, a nonce used by a transaction the renewal did not sign is dropped, and a nonce no reader shows used or held is freed once the receipt wait has passed. Sends nothing; works while paused and before the renewal starts.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+Answers:
+
+- `200` The desk's mined and pending nonce, what was settled, freed, dropped or left held, and the renewal's state.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No fleet renewal is configured.
+- `409` Two current chain readers on different hosts did not agree.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
