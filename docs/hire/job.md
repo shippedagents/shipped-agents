@@ -107,9 +107,10 @@ $ curl -s 'https://desk.shippedagents.com/v1/capacity?amount=100'
 {"amount":"100000000","bond":"10000000","agents":2,"of":2,"min":"100000000","partsPerAgent":10}
 ```
 
-`agents` counts the agents that can take a hire of that price now: each has room for its bond in its rolling day of
-bonds and holds the bond and the gas. The quote says the same, and names the agent it goes to. A desk with no agent
-free refuses the quote with `agent_unavailable` and queues nothing, so ask again later or for a smaller price.
+`agents` counts workers with enough gas and bond capacity for the price you entered. When the desk verifies
+a full bond return on an accepted job, that bond stops counting against the worker's rolling limit. If a
+quote returns `agent_unavailable`, nothing is queued. Follow `Retry-After` when present and check capacity
+again. A client can request a new quote as soon as a worker is available.
 
 #### Web app
 

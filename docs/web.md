@@ -28,9 +28,9 @@ problems once you choose **Continue** on it, or ask for the quote, and each prob
 The build's state, its checks, the request it becomes and the order line's figures are one pure module,
 `web/console.ts`.
 
-- **Engagement**: a job, a commissioned run or a monthly seat, each with the desk's published price. A product the desk
+- **Engagement**: a job, a run or a monthly seat. Desks with minute pricing can also offer a [one-off task](hire/run.md#hire-for-a-one-off-task). A product the desk
   cannot take says why, and a renewal fixes the seat.
-- **Brief**: the brief, with a job's title or a run's docs address. **Continue** or **Check the brief** sends what is
+- **Brief**: the brief, with a job's title or a product test's docs address. **Continue** or **Check the brief** sends what is
   written to `POST /v1/briefs/check` (with the wallet, once one is connected), and the step shows the desk's answer: a
   decline under the brief with what to change, an acceptance with what the agent would deliver, or the fixed rules'
   answer when the model did not read it, with why. The answer holds only for the brief as it was checked: a new word in
@@ -56,7 +56,10 @@ The build's state, its checks, the request it becomes and the order line's figur
   was chosen stops the quote at the Skills step, which names both versions and offers to read the new one and **Keep
   the new version**. A quote that pins a version listed after that read, before the quote was made, is set aside
   unsigned and the build goes back to the Skills step the same way. The quote's terms list each skill with its version
-  and hash, and the task page repeats them. A run says why it takes none.
+  and hash, and the task page repeats them. A commissioned product test takes none. A one-off task can use pinned catalog skills within its API limit.
+- On a [two-agent task](hire/run.md#let-your-agent-hire-a-specialist), the client chooses the specialist,
+  approves a separate brief and fee and reviews a single maximum. The build link omits the private instructions.
+  The report shows the specialist's signed result. The task shows each transfer as it settles.
 - **Terms**: a job's price, deadline, reviewer and who reads the report; a run's payment addresses and who reads the
   report; a seat's month. Under a job's deadline the step gives the fund-by time it sets (the deadline less the desk's
   `minWorkSeconds`): the agent takes the job only if the payment lands by then, and posts its bond when it starts. The
@@ -181,8 +184,8 @@ node ops/build-web.ts --audit      # bundle bytes by package
 ```
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
-and the x402 libraries. Separate modules hold the figure, workroom controls, team controls, skill checker and run check.
-The output includes `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `team.<hash>.js`, `checker.<hash>.js`,
+and the x402 libraries. Separate modules hold the figure, workroom controls, team controls, seat tools, skill checker and run check.
+The output includes `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `team.<hash>.js`, `seat.<hash>.js`, `checker.<hash>.js`,
 `run-check.<hash>.js`, the five fonts, the icon, the mech still and the clip under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
@@ -208,16 +211,17 @@ to the client as `runCheck`. It carries the check and the renderer's own files a
 stops on any other import. A report without a run part, and every other page, never fetches it.
 
 The first load includes the script and the stylesheet. `test/webapp.test.ts` limits their combined size to
-1,232,896 bytes and 299,008 with brotli. The figure, workroom controls, team controls, skill checker and run
+1,232,896 bytes and 299,008 with brotli. The figure, workroom controls, team controls, seat tools, skill checker and run
 check load only when needed. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
 about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps
 another 44 KB out: its schema compiler, which needs eval (the page's policy refuses it, and `web/zod.ts` sets
 `jitless`), and its JSON Schema reader, which nothing in the app calls. The team dashboard and bulk hire form load together on `/seats` from `team.<hash>.js`.
-The workroom file picker and report sections load from `workroom.<hash>.js` when needed. The app names both
-modules by their SHA-384 hashes, preloads each with that integrity and shares its own Preact runtime and
-helpers through `web/pages/later.tsx`. Each module can only import through its own host file.
+The workroom file picker and report sections load from `workroom.<hash>.js` when needed. Opening a seat's Skills,
+Secrets, Mail contacts or Schedules tab loads `seat.<hash>.js`. Its review and the desk both use `src/schedule.ts`
+for schedule limits and due times. The app preloads each module with its SHA-384 integrity value and shares its
+Preact runtime and helpers through `web/pages/later.tsx`. Each module imports only its own files and its host.
 The fonts are 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The

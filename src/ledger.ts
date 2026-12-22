@@ -58,7 +58,7 @@ export interface CardRef {
 export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final"; from?: number; by?: number; seenIn?: Hash };
 
 type Body =
-  | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string })
+  | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string; bondWallet?: Address })
   | ({ type: "sent"; ref: number } & Sent)
   | { type: "settled"; ref: number; tx: Hash }
   | { type: "failed"; ref: number; reason: string };
@@ -148,7 +148,14 @@ export function readEntries(path: string): { entries: Entry[]; torn: number; siz
   return { entries, torn, size: Buffer.byteLength(text), unterminated: tail !== "" && torn === 0 };
 }
 
-export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = (_message: string) => {} } = {}) {
+interface LedgerOptions {
+  now?: () => number;
+  onRecover?: (message: string) => void;
+  bondReturned?: (entry: Authorized) => boolean;
+  onBondError?: (agentId: string, seq: number) => void;
+}
+
+export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000), onRecover = () => {}, bondReturned, onBondError }: LedgerOptions = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const release = lock(path);
   let fd: number;
@@ -175,11 +182,16 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
 
   const outcomes = new Map<number, Entry & { type: "settled" | "failed" }>();
   const sends = new Map<number, Entry & { type: "sent" }>();
+  const posted = new Map<string, number>();
   for (const e of entries) index(e);
 
   function index(e: Entry) {
     if (e.type === "settled" || e.type === "failed") outcomes.set(e.ref, e);
     if (e.type === "sent") sends.set(e.ref, e);
+    if (e.type === "settled") {
+      const payment = entries[e.ref];
+      if (payment?.type === "authorized" && payment.kind === "bond") posted.set(payment.scope, (posted.get(payment.scope) ?? 0) + 1);
+    }
   }
 
   function append(body: Body): Entry {
@@ -204,7 +216,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
 
   function open(ref: number): Authorized {
     const entry = entries[ref];
-    if (!entry || entry.type !== "authorized") throw new LedgerError(`Entry ${ref} is not a payment.`);
+    if (!Number.isSafeInteger(ref) || !entry || entry.type !== "authorized") throw new LedgerError(`Entry ${ref} is not a payment.`);
     if (outcomes.has(ref)) throw new LedgerError(`Payment ${ref} is already ${outcomes.get(ref)!.type}.`);
     return entry;
   }
@@ -212,16 +224,28 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   // Only purchases count against the caps: a bond is held to its own rule (`checkBond`).
   const counted = (e: Entry): e is Authorized => e.type === "authorized" && e.kind === "payment" && outcomes.get(e.seq)?.type !== "failed";
 
-  /**
-   * The agent's bonds in one asset over the last day, oldest first, as payments count: authorized and not failed. A
-   * bond the job paid back still counts, as a settled payment does.
-   */
-  function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }): Bonded[] {
+  // A settled bond records money going out. Only a matching job settlement can confirm the return,
+  // and a single settlement cannot release two postings for the same task.
+  function returned(e: Authorized, self: Address) {
+    if (!bondReturned || outcomes.get(e.seq)?.type !== "settled" || posted.get(e.scope) !== 1 || e.bondWallet !== getAddress(self)) return false;
+    try {
+      return bondReturned(e) === true;
+    } catch {
+      onBondError?.(e.agentId, e.seq);
+      return false;
+    }
+  }
+
+  function bondsToday({ chainId, asset, agentId }: { chainId: number; asset: Address; agentId: string }, self: Address): Bonded[] {
     const since = now() - DAY;
     const wanted = getAddress(asset);
-    return entries
-      .filter((e): e is Authorized => e.type === "authorized" && e.kind === "bond" && e.agentId === agentId && e.chainId === chainId && getAddress(e.asset) === wanted && e.at > since && outcomes.get(e.seq)?.type !== "failed")
-      .map((e) => ({ amount: BigInt(e.amount), freesAt: e.at + DAY }));
+    const bonds: Bonded[] = [];
+    for (const e of entries) {
+      if (e.type !== "authorized" || e.kind !== "bond" || e.at <= since || e.agentId !== agentId) continue;
+      if (e.chainId !== chainId || getAddress(e.asset) !== wanted || outcomes.get(e.seq)?.type === "failed" || returned(e, self)) continue;
+      bonds.push({ amount: BigInt(e.amount), freesAt: e.at + DAY });
+    }
+    return bonds;
   }
 
   /** Sums `value` of the entries that pass `filter`, for one scope and over the last day, failed payments left out. */
@@ -294,7 +318,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
       checkPayee(policy, auth, self);
       checkCard(cardLimits, auth.amount * 10n ** BigInt(DOLLAR_DECIMALS - auth.card.decimals), cards(auth));
     } else if (auth.kind === "payment") check(policy, auth, spent(auth), self, dollars(policy, auth) as Spent);
-    else if (auth.kind === "bond") checkBond(policy, auth, self, { today: bondsToday(auth), ahead });
+    else if (auth.kind === "bond") checkBond(policy, auth, self, { today: bondsToday(auth, self), ahead });
     else if (auth.amount <= 0n) throw new LedgerError("An amount has to be more than zero.");
     if (auth.kind !== "payment" && auth.mark !== null) throw new LedgerError(`A ${auth.kind} carries no mark.`);
     const room = auth.kind === "payment" ? allowanceLeft(policy, auth.agentId) : null;
@@ -354,7 +378,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     authorize(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits): Authorized {
       checks(policy, self, auth, cardLimits);
       const { call, via, card, zero: _zero, ...rest } = auth;
-      const body = { ...rest, ...(call ? { call } : {}), ...(via ? { via: getAddress(via) } : {}), ...(card ? { card } : {}), type: "authorized" as const, to: getAddress(auth.to), asset: getAddress(auth.asset), amount: auth.amount.toString() };
+      const body = { ...rest, ...(auth.kind === "bond" ? { bondWallet: getAddress(self) } : {}), ...(call ? { call } : {}), ...(via ? { via: getAddress(via) } : {}), ...(card ? { card } : {}), type: "authorized" as const, to: getAddress(auth.to), asset: getAddress(auth.asset), amount: auth.amount.toString() };
       return append(body) as Authorized;
     },
     /**
@@ -436,7 +460,7 @@ export function verify(entries: readonly Entry[]): number | null {
     if (entry.type === "authorized" && !/^\d+$/.test(entry.amount)) return i;
     if (entry.type !== "authorized") {
       const target = entries[entry.ref];
-      if (entry.ref >= i || target?.type !== "authorized" || closed.has(entry.ref)) return i;
+      if (!Number.isSafeInteger(entry.ref) || entry.ref < 0 || entry.ref >= i || target?.type !== "authorized" || closed.has(entry.ref)) return i;
       if (entry.type !== "sent") closed.add(entry.ref);
     }
     prev = hash;
@@ -445,7 +469,7 @@ export function verify(entries: readonly Entry[]): number | null {
 }
 
 /** One ledger per agent, opened once per process so every caller shares the same headroom. */
-export function books(dir: string, options: { onRecover?: (message: string) => void } = {}) {
+export function books(dir: string, options: LedgerOptions = {}) {
   const open = new Map<string, Ledger>();
   const get = (agentId: bigint | string): Ledger => {
     const key = agentId.toString();

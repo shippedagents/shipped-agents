@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { custom, decodeFunctionData, encodeFunctionResult, keccak256, stringToBytes, verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CallsError, canonical } from "@shippedcalls/sdk";
+import { CallsError, canonical, hashJson } from "@shippedcalls/sdk";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { CheckFailed, createClient, Declined, describeState, DeskRefusal, keptRequest, OverLimit, QuoteExpired, RateLimited, ShippedError, Unreachable, type ClientOptions, type Hire, type Step } from "../src/client.ts";
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
@@ -13,7 +13,7 @@ import { engagementTypedData } from "../src/registry.ts";
 import type { QuoteView } from "../src/shapes.ts";
 import { teamDocument } from "../src/team.ts";
 import type { TeamTerms } from "../src/terms-shape.ts";
-import { briefsMessage } from "../src/signing.ts";
+import { briefsMessage, seatMessage } from "../src/signing.ts";
 import { fakeDesk, recording, REGISTRY, TILL, type CatalogListing } from "./fake-desk.ts";
 
 const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
@@ -61,6 +61,54 @@ function setup(options: Partial<ClientOptions> = {}, desk = fakeDesk()) {
   const client = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: jobs.jobs, limit: "1000", maxWait: 5, ...options });
   return { desk, signer, client, jobs };
 }
+
+test("confirming a Grok launch shows the whole environment and the separate spending warning", async () => {
+  const steps: Step[] = [];
+  const { client, signer } = setup({ confirm: async (step) => (steps.push(step), false) });
+  const command = `/grok build visit ${"a".repeat(55)}.${"b".repeat(55)}.example.com ${"qa-".repeat(25)}mac`;
+  assert.ok(command.length > 200);
+  await assert.rejects(client.seat.message("7", command), Declined);
+  assert.ok(steps[0]!.lines.includes(command));
+  assert.equal(steps[0]!.pays, 0n);
+  assert.deepEqual(steps[0]!.details, { agentId: "7", action: "grok.qa", text: command, operation: "build", externalCharges: true });
+  assert.match(steps[0]!.lines.join(" "), /outside your seat/);
+  assert.equal(signer.signed.length, 0);
+});
+
+test("a USDG limit alone cannot authorize an external launch or block a cancellation", async () => {
+  const { client, signer, desk } = setup({ limit: "0" });
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/seats/7/messages") ? Response.json({ taskId: randomUUID() }, { status: 202 }) : null);
+  for (const command of ["bot game", "build visit"]) {
+    await assert.rejects(client.seat.message("7", `/grok ${command} play.example.com`), Declined);
+  }
+  assert.equal(signer.signed.length, 0);
+  assert.ok(desk.requests.every((r) => !r.url.endsWith("/messages")));
+  const launch = randomUUID();
+  for (const text of ["ordinary message", "/grok prove play.example.com", `/grok status ${launch}`, `/grok cancel ${launch}`]) {
+    await client.seat.message("7", text);
+  }
+  assert.equal(signer.signed.length, 4);
+});
+
+test("the session client refuses Grok requests before sending them", async () => {
+  const { client, signer, desk } = setup();
+  await assert.rejects(client.seats.message("7", "/grok bot game play.example.com"), (e: unknown) => e instanceof ShippedError && e.code === "signature_required");
+  assert.equal(signer.signed.length, 0);
+  assert.equal(desk.requests.length, 0);
+});
+
+test("each Grok signature covers the full command and external charges", async () => {
+  const { client, signer, desk } = setup({ confirm: () => true });
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/seats/7/messages") ? Response.json({ taskId: randomUUID() }, { status: 202 }) : null);
+  const launch = randomUUID();
+  for (const text of ["/grok prove play.example.com", "/grok bot game play.example.com", "/grok build visit play.example.com QA Cloud", `/grok status ${launch}`, `/grok cancel ${launch}`]) {
+    await client.seat.message("7", text);
+    const body = (await desk.requests.at(-1)!.json()) as { text: string; at: number; signature: Hex };
+    assert.equal(body.text, text);
+    const message = seatMessage("7", "https://desk.test", body.at, hashJson({ action: "grok.qa", text, externalCharges: true }));
+    assert.ok(await verifyMessage({ address: signer.address, message, signature: body.signature }));
+  }
+});
 
 test("hires a job in one call: quote, check, sign, accept, check the job on chain, fund", async () => {
   const { client, signer, jobs, desk } = setup();
@@ -1069,4 +1117,31 @@ test("readRaw revalidates an envelope cached before a revision", async () => {
   envelope = "revised envelope";
   assert.equal((await client.readRaw(task.id)).envelopeRaw, "revised envelope");
   assert.deepEqual(caches, ["no-cache", "no-cache"]);
+});
+
+test("a metered run signs the ceiling, checks the rate, and refuses an unrequested pricing mode", async () => {
+  const env = { SA_PRICE_RUN_MINUTE: "0.100001" };
+  const { desk, signer, client } = setup({}, fakeDesk({ env }));
+  const request = { ...runOf(signer.address), minutes: 10 };
+  await assert.rejects(client.commissionRun(request, { maxPrice: "1" }), OverLimit);
+  assert.equal(signer.signed.length, 0);
+  const { hire } = await client.commissionRun(request, { maxPrice: "1.00001" });
+  assert.equal(hire.quote.terms.price.amount, "1000010");
+  assert.equal(desk.payments[0]!.authorization.value, "1000010");
+  assert.equal(client.spent(), 1_000_010n);
+  for (const rate of ["100000", null]) {
+    const d = fakeDesk({ env });
+    d.tamper.config = (c) => ({ ...c, runMeter: rate && { perMinute: rate, minMinutes: 7, maxMinutes: 120 } });
+    const buyer = setup({}, d);
+    await assert.rejects(buyer.client.commissionRun({ ...runOf(buyer.signer.address), minutes: 10 }), (e: unknown) => e instanceof CheckFailed && e.check === "price");
+    assert.equal(buyer.signer.signed.length, 0);
+  }
+  for (const minutes of [undefined, 11]) {
+    const buyer = setup({}, fakeDesk({ env }));
+    const saved = await buyer.client.quote({ ...runOf(buyer.signer.address), minutes: 10 });
+    const asked = { ...runOf(buyer.signer.address), minutes };
+    const resume: Hire = { product: "run", request: asked, quote: saved, signature: null, taskId: null, jobId: null, funded: null };
+    await assert.rejects(buyer.client.commissionRun(asked, { resume }), (e: unknown) => e instanceof CheckFailed && e.check === "price");
+    assert.equal(buyer.signer.signed.length, 0);
+  }
 });

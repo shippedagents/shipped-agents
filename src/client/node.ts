@@ -126,12 +126,12 @@ export async function loadAccount({ env = process.env, keystore, ask = askSecret
  * how an agent of a development desk at http://127.0.0.1 is checked. Without it every evidence address goes through
  * the network guard, which takes public https addresses only.
  */
-export function nodeChecks({ rpc, pccsUrl, desk, baseRpc }: { rpc?: string; pccsUrl?: string; desk?: string; baseRpc?: string } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent" | "base"> {
+export function nodeChecks({ rpc, pccsUrl, desk, baseRpc, pins }: { rpc?: string; pccsUrl?: string; desk?: string; baseRpc?: string; pins?: import("../evidence.ts").Pins } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent" | "base"> {
   return {
     verifyQuote: async (quote) => (await import("../evidence.ts")).verifyQuote(quote, { pccsUrl }),
     verifyAgent: async (agentId, { allowUnattested, registry }) => {
       const verify = await import("../verify.ts");
-      const result = await verify.verifyAgent({ agentId, registry, rpc, allowUnattested, pccsUrl, ...(desk ? { fetchEvidence: verify.evidenceFrom(desk) } : {}) });
+      const result = await verify.verifyAgent({ agentId, registry, rpc, allowUnattested, pccsUrl, pins, ...(desk ? { fetchEvidence: verify.evidenceFrom(desk) } : {}) });
       return result as unknown as Awaited<ReturnType<NonNullable<ClientOptions["verifyAgent"]>>>;
     },
     // The app's approvals are read at the block a report was delivered in, so the endpoint must keep Base's history.

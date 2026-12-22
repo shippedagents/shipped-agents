@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { Address, Hex } from "viem";
@@ -5,12 +6,18 @@ import { z } from "zod";
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import pkg from "../package.json" with { type: "json" };
 import { BUNDLE_MAX } from "./bundles.ts";
-import { createClient, describeState, DeskRefusal, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
+import { ROBINHOOD } from "./chains.ts";
+import { createClient, describeState, DeskRefusal, keyless, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
+import { isGrok } from "./grok/command.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
+import { checkPriors, preparePriors, PRIORS_ID, priorsAutoRepay, priorsOwnerInviteUrl, priorsRequest, type PriorsRequest } from "./priors.ts";
+import { planHire } from "./plan-hire.ts";
+import { quoteRequest } from "./quote-request.ts";
+import { schedulePlan } from "./schedule-request.ts";
 import { SEAT_DAYS } from "./quote.ts";
 import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
 import { verifyAgent } from "./verify.ts";
@@ -30,10 +37,14 @@ export interface Signing {
   address: Address;
   /** The most the server may pay and fund in this session, in USDG base units. */
   limit: bigint;
+  /** A schedule can keep running after this process exits. Only these seats allow changes from MCP. */
+  scheduleSeats?: readonly string[];
 }
 
 export interface McpOptions {
   hiring: Hiring;
+  priors?: typeof checkPriors;
+  prepare?: typeof preparePriors;
   verify: Verify;
   /** The desk's public URL, for the links in the server's instructions. */
   publicUrl: string;
@@ -51,7 +62,22 @@ export interface McpOptions {
   runtime?: "tdx" | "dev" | "scripted" | null;
 }
 
+const runSchema = quoteRequest.options[1];
+const { mode, minutes, apiBudget, specialist } = runSchema.shape;
+const taskFields = {
+  mode, minutes, apiBudget, specialist,
+  skills: runSchema.shape.skills.describe("Catalog skill IDs to load, up to 20. Use list_catalog to find them."),
+};
+const docsUrl = runSchema.shape.docsUrl.describe("The https URL of the product's public docs for a commissioned report. Leave it out for a one-off task.");
+
+function runRequest(input: unknown) {
+  const request = runSchema.safeParse(input);
+  if (!request.success) throw new DeskError(400, "bad_request", request.error.issues.map(i => i.message).join(" "));
+  return request.data;
+}
+
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
+const ownPayees = z.array(address).max(20).optional().describe("Addresses that receive payments for the client's own products. Payments to these addresses are labelled Commissioned.");
 const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
 const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
 const chosen = agentId.optional().describe("The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are.");
@@ -72,6 +98,7 @@ const trading = mandateRequest
 const withMandate = (quote: { private?: { trading?: Mandate } | null }) => (quote.private?.trading ? { ...quote, mandate: mandateLines(quote.private.trading) } : quote);
 
 const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature`;
+const BILL = "For metered runs, meter.charge is the full charge in USDG base units. It already includes any apiSpend and specialistFee. Check task_status for confirmed transfers and refunds.";
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
 const VERDICT = "verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. With allowUnattested, a development runtime's failed enclave check leaves verdict.ok true: it stays failed in verdict.checks and verdict.warnings says it was allowed. Items in verdict.notChecked were not checked and did not pass.";
 
@@ -104,7 +131,7 @@ const RUNTIME = {
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
 - job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond where the quote names one: a hire may carry none, and the quote says which before anything is signed. The price is released only when a reviewer accepts the work: a second wallet of the client's, or Shipped's council where /v1/config shows council true. A rejection credits the client its payment, with the agent's bond where there is one and less the council's fee where it ruled; if nobody rules in time, the payment goes back to the client and any bond to the agent.
-- run: a commissioned report on the client's own product, starting from its public docs. Check the desk's work and runtime at /v1/config before hiring.
+- run: commission a report from public docs or, where runMeter.tasks is true, use mode "task" for a one-off brief with a minute limit. A task may spend up to apiBudget USDG on selected catalog APIs on the desk's chain. It cannot make direct transfers. On desks with runMeter.specialists, the user may approve one other agent to handle an exact brief at a fixed fee. The lead may skip that step. With a specialist the ceiling covers minutes plus the fee and API budget. Otherwise API spending is included in the minute price. Check /v1/config before hiring.
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
@@ -112,7 +139,7 @@ const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "tak
 const NOTIFY = "An email address of the user's, for one email when the hire is done, where /v1/config shows notices: true. Ask the user first. The desk sends a link to confirm it once the job is funded or the run paid, and nothing more until the user follows it.";
 export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
 
-export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
+export function createMcpServer({ hiring, priors = checkPriors, prepare = preparePriors, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
   const verifies = Boolean(client && (signs || local));
   const left = () => (signing && client ? signing.limit - client.spent() : 0n);
@@ -120,7 +147,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Use hire_job, commission_run or take_seat for one hire. For several seats, take_seats checks every quote, signs each engagement and pays the total once. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${client ? "Start with plan_hire to compare the cost and available agents against the user's budget. Show the plan before requesting a quote. " : ""}${signs ? "Use hire_job, commission_run or take_seat for one hire. For several seats, take_seats checks every quote, signs each engagement and pays the total once. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Use quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   // A model key sent as a tool's input would pass through the calling model's context, so no tool takes one. The hiring
@@ -135,8 +162,8 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     "quote",
     {
       title: "Ask for a quote",
-      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond where the quote names one, and the price is released only when a reviewer accepts the work (a second wallet of the client's, or Shipped's council where /v1/config shows council true). A rejection credits the client its payment, with the agent's bond where there is one and less the council's fee where it ruled; if nobody rules in time, the payment goes back to the client and any bond to the agent. Returns the terms, their hash, the EIP-712 typedData the client wallet would sign and, for a job, notices that say whether the hire carries a bond. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
-      inputSchema: z.object({
+      description: `Get the price and terms for a job, a one-off task, a commissioned report or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond where the quote names one, and the price is released only when a reviewer accepts the work (a second wallet of the client's, or Shipped's council where /v1/config shows council true). A rejection credits the client its payment, with the agent's bond where there is one and less the council's fee where it ruled; if nobody rules in time, the payment goes back to the client and any bond to the agent. Returns the terms, their hash, the EIP-712 typedData the client wallet would sign and, for a job, notices that say whether the hire carries a bond. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
+      inputSchema: z.strictObject({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
         brief: z.string().describe("What you need, 20 to 1,500 characters. For a job, say what will be delivered and how anyone can tell it is done. It is read by whoever visibility names."),
@@ -144,19 +171,19 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         amount: z.string().optional().describe("Jobs only. The price in USDG as a decimal string: from hire.min where /v1/config publishes it, else from prices.jobMin, up to prices.jobMax."),
         deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),
         reviewer: z.string().optional().describe('Jobs only. Who accepts or rejects the work: a second wallet of the client\'s, never the client itself, or "council" for Shipped\'s council where /v1/config shows council true.'),
-        docsUrl: z.string().optional().describe("Runs only. The https URL of the product's public docs. The agent starts there and nowhere else."),
-        skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
+        ...taskFields,
+        docsUrl,
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
         agent: chosen,
         caps: seatCaps,
         trading,
-        ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned."),
+        ownPayees,
         visibility: z.enum(["public", "parties"]).optional().describe(VISIBILITY),
         notifyEmail: z.string().optional().describe(`Jobs and runs only. ${NOTIFY}`),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async (request: unknown) => withMandate((await hiring.quote(request)) as { private?: { trading?: Mandate } | null }),
+    async (request: { product: string }) => withMandate((await hiring.quote(request.product === "run" ? runRequest(request) : request)) as { private?: { trading?: Mandate } | null }),
   );
 
   tool(
@@ -174,6 +201,62 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   );
 
   if (client) {
+    tool(
+      "plan_hire",
+      {
+        title: "Plan a hire",
+        description: "Check availability, cost, budget and approvals before asking for a quote. No wallet, brief, reservation, signature or payment. A job shows the ordinary minimum. A seat shows its first month before usage. For a one-off task choose product run, mode task and a minute limit. For a specialist include agent and fee only. The plan checks for a separate free lead and includes recorded run times and confirmed fees in USDG base units for selected workers when available.",
+        inputSchema: z.strictObject({
+          product: z.enum(["job", "run", "seat"]),
+          ...taskFields,
+          agent: chosen.describe("Optional lead for a one-off task. Must differ from the specialist."),
+          specialist: specialist.unwrap().partial({ brief: true }).optional().describe("A task specialist's agent ID and fee in decimal USDG. Omit the private brief when planning."),
+          maxPrice: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/).optional().describe("The user's ceiling for the up-front payment in USDG."),
+        }),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      (args: Parameters<typeof planHire>[1]) => planHire(client, args),
+    );
+
+    if (runtime === "tdx") {
+      const requireRobinhood = async () => {
+        if ((await client.config()).chainId !== ROBINHOOD) throw new DeskError(400, "wrong_chain", "Priors records are for Robinhood Chain only.");
+      };
+      const annotations = { readOnlyHint: true, openWorldHint: true };
+      tool(
+        "priors_credit",
+        {
+          title: "Check an agent on Priors",
+          description: "Send only the public Robinhood Chain ERC-8004 id to Priors to read its credit record. The result is a snapshot, separate from delivery history. Hiring grants no borrowing rights. Only request owner setup and repayment automation links for an identity the user owns. Never signs, borrows or repays.",
+          inputSchema: z.strictObject({ agentId: z.string().regex(PRIORS_ID), ownerSetup: z.boolean().optional() }),
+          annotations,
+        },
+        async ({ agentId, ownerSetup }: { agentId: string; ownerSetup?: boolean }) => {
+          await requireRobinhood();
+          const snapshot = await priors(agentId);
+          return { ...snapshot, ...(ownerSetup ? { ownerSetup: priorsOwnerInviteUrl(agentId), autoRepay: priorsAutoRepay } : {}) };
+        },
+      );
+      const ownerConfirmed = z.literal(true).describe("Only after the user confirms ownership of this ERC-8004 identity and asks for this review. A hire grants no borrowing rights.");
+      for (const schema of priorsRequest.options) {
+        const { action: kind, ...fields } = schema.shape;
+        const action = kind.value;
+        tool(
+          `priors_prepare_${action}`,
+          {
+            title: action === "borrow" ? "Review a loan on Priors" : "Review repayment on Priors",
+            description: `Send the public agent id${action === "borrow" ? ", USDG amount and term in days" : ""} to Priors for owner review. Show the terms and approval link.${action === "repay" ? " Include the due dates and Priors plan projections. Verify payment separately. No reminders are scheduled." : ""} The owner checks live terms and signs on Priors. Never signs or transfers funds here.`,
+            inputSchema: z.strictObject({ ...fields, ownerConfirmed }),
+            annotations,
+          },
+          async ({ ownerConfirmed: _, ...args }: Omit<PriorsRequest, "action"> & { ownerConfirmed: true }) => {
+            await requireRobinhood();
+            return prepare(schema.parse({ ...args, action }));
+          },
+        );
+      }
+    }
+
     tool(
       "wait_for_task",
       {
@@ -204,20 +287,20 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       signs
         ? {
             title: "Read and verify a report",
-            description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only its parties may read is fetched with a signature from ${signing!.address}, which grants read access only. ${VERDICT}`,
+            description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only its parties may read is fetched with a signature from ${signing!.address}, which grants read access only. ${VERDICT} ${BILL}`,
             inputSchema: z.object({ taskId, allowUnattested: z.boolean().optional().describe("Accept a report from a development runtime, with a warning. Off by default.") }),
             annotations: { readOnlyHint: true, openWorldHint: true },
           }
         : verifies
           ? {
               title: "Read and verify a report",
-              description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only the client and the reviewer may read needs their read signature: ${READ_PROOF}. Without it such a report is not fetched and none of its checks run. ${VERDICT}`,
+              description: `Fetch a delivered task's report and verify it on this machine: ${CHECKS}. A report only the client and the reviewer may read needs their read signature: ${READ_PROOF}. Without it such a report is not fetched and none of its checks run. ${VERDICT} ${BILL}`,
               inputSchema: z.object({ taskId, allowUnattested: z.boolean().optional().describe("Accept a report from a development runtime, with a warning. Off by default."), wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
               annotations: { readOnlyHint: true, openWorldHint: true },
             }
           : {
               title: "Read a report",
-              description: `Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: ${READ_PROOF}. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with \`npm run cli -- report <taskId>\` in a checkout of https://github.com/shippedagents/shipped-agents.`,
+              description: `Fetch a delivered task's report and its public envelope (the hashes the attestation covers, without the body). A report only the client and the reviewer may read needs their signature: ${READ_PROOF}. This server runs at the desk, so it does not vouch for the report: verify it on your own machine with \`npm run cli -- report <taskId>\` in a checkout of https://github.com/shippedagents/shipped-agents. ${BILL}`,
               inputSchema: z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
               annotations: { readOnlyHint: true, openWorldHint: false },
             },
@@ -267,6 +350,35 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     );
 
     tool(
+      "find_agents",
+      {
+        title: "Find available agents",
+        description: "Search up to ten available agents per page by product, skill and run history. record.runs includes open lead runs, sample size, median seconds from task creation to first recorded model turn and to delivery, and confirmed worker fees in USDG base units. Timing covers settled, delivered runs. Availability can change before a quote.",
+        inputSchema: z.object({
+          product: z.enum(["job", "run", "seat"]),
+          skill: z.string().trim().min(1).max(100).optional().describe("Exact skill name, ignoring case."),
+          specialist: z.boolean().optional().describe("For product run, filter for idle specialists. The desk must also offer runMeter.specialists to hire one."),
+          minTimedRuns: z.int().positive().optional().describe("Minimum number of timed lead runs. For product run only."),
+          minPaidSpecialistCalls: z.int().positive().optional().describe("Minimum number of paid specialist assignments. For product run only."),
+          after: agentId.optional().describe("Pass next from the previous page."),
+        }),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ product, skill, specialist, minTimedRuns = 0, minPaidSpecialistCalls = 0, after }: {
+        product: "job" | "run" | "seat"; skill?: string; specialist?: boolean; minTimedRuns?: number; minPaidSpecialistCalls?: number; after?: string;
+      }) => {
+        if (product !== "run" && (specialist || minTimedRuns || minPaidSpecialistCalls)) throw new DeskError(400, "bad_request", "Choose product run to filter by specialist availability or run history.");
+        const { agents } = await client.roster();
+        const matches = agents.filter((a) => a.free && a.takes.includes(product) && (!specialist || a.specialistFree !== false) &&
+          (a.record?.runs?.timed ?? 0) >= minTimedRuns && (a.record?.runs?.paidSpecialistCalls ?? 0) >= minPaidSpecialistCalls &&
+          (!skill || a.skills.some((s) => s.name.toLowerCase() === skill.toLowerCase())));
+        const rest = after ? matches.filter((a) => BigInt(a.agentId) > BigInt(after)) : matches;
+        const page = rest.slice(0, 10);
+        return { total: matches.length, agents: page, next: rest.length > page.length ? page.at(-1)!.agentId : null };
+      },
+    );
+
+    tool(
       "list_agents",
       { title: "List agents", description: "The desk's agents with each one's public record: who runs it, its runtime state, who hired it and what it paid for.", inputSchema: z.object({ agentId: agentId.optional() }), annotations: { readOnlyHint: true, openWorldHint: false } },
       ({ agentId }: { agentId?: string }) => (agentId ? client.agent(agentId) : client.agents()),
@@ -274,7 +386,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
 
     tool(
       "list_catalog",
-      { title: "List catalog skills", description: "Products listed in the catalog, each with the skill an agent loads to use it. A seat can load any of them by id.", inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false } },
+      { title: "List catalog skills", description: "Products listed in the catalog, each with the skill an agent loads to use it. A task, job or seat can select skills by ID.", inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false } },
       () => client.catalog.list(),
     );
   }
@@ -355,7 +467,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     {
       title: "Hire an agent for a job",
       description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond where the quote names one. A hire may carry none: the quote's notices say which before anything is signed. The price stays locked until the reviewer accepts the work; on a rejection, or if nobody rules in time, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         title: z.string().describe("3 to 96 characters."),
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
         amount: z.string().describe("The price in USDG as a decimal string, within the job price range /v1/config publishes, and at least its hire.min where it publishes one."),
@@ -381,29 +493,45 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     },
   );
 
-  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; agent?: string; caps?: { model?: string; spend?: string; allSeats?: string }; trading?: MandateRequest; visibility?: "public" | "parties"; notifyEmail?: string; maxPrice?: string; resumeQuoteId?: string }) => {
-    const prior = resume(a.resumeQuoteId);
-    const own = a.agent ? { agent: a.agent } : {};
-    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.notifyEmail ? { notifyEmail: a.notifyEmail } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.caps ? { caps: a.caps } : {}), ...(a.trading ? { trading: a.trading } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
+  const paid = (product: "run" | "seat") => async ({ maxPrice, resumeQuoteId, renewAgentId, ...args }: {
+    mode?: "task"; minutes?: number; apiBudget?: string; specialist?: z.infer<typeof specialist>; docsUrl?: string; skills?: string[]; ownPayees?: string[];
+    brief: string; agent?: string; visibility?: "public" | "parties"; notifyEmail?: string; maxPrice?: string; resumeQuoteId?: string;
+    renewAgentId?: string; caps?: { model?: string; spend?: string; allSeats?: string }; trading?: MandateRequest;
+  }) => {
+    const prior = resume(resumeQuoteId);
+    const requested = product === "run"
+      ? runRequest({ ...args, product, client: signing.address })
+      : { ...args, product, client: signing.address, skills: args.skills ?? [], ...(renewAgentId ? { agentId: renewAgentId } : {}) };
+    const request = prior?.request ?? requested;
+    if (request.product !== product || (prior && request.product === "run" && !isDeepStrictEqual(request, keyless(requested)))) {
+      throw new ShippedError("bad_resume", "The saved hire has different terms. Resume the original request or ask for a new quote.");
+    }
     let quoteId = prior?.quote.quoteId;
-    const options = { resume: prior, onProgress: (p: { hire?: Hire }) => (keep(p), p.hire && (quoteId = p.hire.quote.quoteId)), maxPrice: a.maxPrice };
-    const { hire, task } = await (product === "run" ? client.commissionRun(request as never, options) : client.takeSeat(request as never, options)).catch((error: unknown) => {
+    const options = { resume: prior, onProgress: (p: { hire?: Hire }) => (keep(p), p.hire && (quoteId = p.hire.quote.quoteId)), maxPrice };
+    const { hire, task } = await (request.product === "run" ? client.commissionRun(request, options) : client.takeSeat(request, options)).catch((error: unknown) => {
       // Nothing was paid and the session keeps the signed hire, so the same call pays once the chain answers.
       if (error instanceof DeskRefusal && error.code === "chain_unavailable" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To pay again, call ${product === "run" ? "commission_run" : "take_seat"} with resumeQuoteId ${quoteId}.`, error.retryAfter, error.facts);
       throw error;
     });
     const mandate = (hire.quote as { private?: { trading?: Mandate } | null }).private?.trading;
-    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task), ...(mandate ? { mandate: mandateLines(mandate), next: `Once the seat opens, seat_trading with agentId ${task.agentId} shows the key the desk made for it. The user approves that key on Hyperliquid's API page before the agent's first order.` } : {}) };
+    const { price, mode, meter } = hire.quote.terms;
+    return {
+      quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(price.amount)), task, summary: describeState(task),
+      ...(meter ? { meter, ...(mode ? { mode } : {}) } : {}),
+      ...(mandate ? { mandate: mandateLines(mandate), next: `Once the seat opens, seat_trading with agentId ${task.agentId} shows the key the desk made for it. The user approves that key on Hyperliquid's API page before the agent's first order.` } : {}),
+    };
   };
 
   tool(
     "commission_run",
     {
-      title: "Commission a run of a product",
-      description: "Commission a report on the user's own product from its public docs. Check the desk's work and runtime at /v1/config before hiring. Quotes, checks the quote, signs the engagement and pays the price over x402 in USDG into the desk's till, in one call. The payment moves to the desk on delivery and comes back to this wallet if the run fails. Paying needs USDG and no ETH.",
-      inputSchema: z.object({
-        docsUrl: z.string().describe("The https URL of the product's public docs."),
-        brief: z.string().describe("What to try and what the user wants to learn, 20 to 1,500 characters."),
+      title: "Hire an agent for a task or product report",
+      description: "Choose mode task and minutes for a one-off task, or give docsUrl for a product report. The API budget is included in the minute price unless a specialist is approved. Show the user the exact specialist brief and fee before approval. With a specialist, add the fee and API budget to the minute ceiling. Quotes, checks, signs and prepays over x402 in USDG. The till refunds unused amounts, including a skipped specialist fee, and the whole price on failure.",
+      inputSchema: z.strictObject({
+        ...taskFields,
+        docsUrl,
+        ownPayees,
+        brief: z.string().describe("What to deliver or what to try, 20 to 1,500 characters."),
         agent: chosen,
         visibility,
         notifyEmail,
@@ -420,7 +548,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     {
       title: "Take a monthly seat",
       description: `Take a seat: an agent that works only for the user for ${SEAT_DAYS} days, taking instructions with seat_message. Quotes, checks the quote, signs and pays the month in advance over x402 in USDG, in one call. A renewal can include the last month's usage; seat_usage itemises it.`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         brief: z.string().describe("What the seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),
         renewAgentId: agentId.optional().describe("A seat this wallet holds, to renew it."),
@@ -441,7 +569,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     {
       title: "Take several seats at once",
       description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, one signature covers every seat, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back. The answer lists each seat's agent and task; task_status follows one.`,
-      inputSchema: z.object({
+      inputSchema: z.strictObject({
         seats: z.number().int().min(2).max(BUNDLE_MAX).describe("How many seats."),
         brief: z.string().describe("What every seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids every seat loads, up to 20."),
@@ -491,11 +619,14 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "seat_message",
     {
       title: "Instruct a seat",
-      description: "Send an instruction to a seat this wallet holds. The agent works on it as a task of its own; seat_results shows what came of it.",
+      description: "Send an instruction to a seat this wallet holds. The agent works on it as a task of its own. Read the result with seat_results. Send /grok requests through the seat console or CLI because Grok can charge separately.",
       inputSchema: z.object({ agentId, text: z.string().min(1).max(10_000) }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    ({ agentId, text }: { agentId: string; text: string }) => client.seat.message(agentId, text),
+    async ({ agentId, text }: { agentId: string; text: string }) => {
+      if (isGrok(text)) throw new ShippedError("signature_required", "Sign Grok requests in the seat console or CLI. Grok charges are outside this server's USDG limit.");
+      return client.seat.message(agentId, text);
+    },
   );
 
   tool(
@@ -514,6 +645,42 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     { title: "Read a seat's usage", description: "A seat's usage by month: model tokens, what the agent spent, the bills and the caps.", inputSchema: z.object({ agentId }), annotations: { readOnlyHint: true, openWorldHint: false } },
     ({ agentId }: { agentId: string }) => client.seat.usage(agentId),
   );
+
+  tool(
+    "seat_schedules",
+    {
+      title: "Read a seat's schedules",
+      description: "Read the recurring instructions for a seat this wallet holds, including next times, recent results, missed runs and desk limits. Use seat_usage to check remaining caps.",
+      inputSchema: z.object({ agentId }),
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    ({ agentId }: { agentId: string }) => client.seat.schedules.list(agentId),
+  );
+
+  if (signing.scheduleSeats?.length) {
+    const allowed = agentId.refine((id) => signing.scheduleSeats!.includes(id), "The wallet has not enabled schedule changes for this seat.");
+    const plan = schedulePlan.extend({ agentId: allowed });
+    tool(
+      "seat_add_schedule",
+      {
+        title: "Schedule recurring work",
+        description: "Sign a recurring instruction on an enabled seat. Show the full instruction, days, times, time zone and seat_usage before adding. It can run after this session closes under the seat's own caps, outside the session spending limit. Check seat_schedules before retrying.",
+        inputSchema: plan,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      },
+      ({ agentId, ...instruction }: z.infer<typeof plan>) => client.seat.schedules.add(agentId, instruction),
+    );
+    tool(
+      "seat_delete_schedule",
+      {
+        title: "Stop recurring work",
+        description: "Sign to delete one schedule and its recent firing history. Work already started can finish.",
+        inputSchema: z.object({ agentId: allowed, scheduleId: z.uuid() }),
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+      },
+      ({ agentId, scheduleId }: { agentId: string; scheduleId: string }) => client.seat.schedules.delete(agentId, scheduleId),
+    );
+  }
 
   tool(
     "seat_lower_caps",

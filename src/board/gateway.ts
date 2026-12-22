@@ -1,5 +1,6 @@
 import { isAddress, keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
-import { board as tokyoBoard, zeniJob } from "./contract.ts";
+import { board as tokyoBoard, requireBoard, zeniJob } from "./contract.ts";
+import { stockFeed, stockSession } from "./stock-gateway.ts";
 import { DeskError } from "../errors.ts";
 import { CHAIN_ID, USDG } from "../chain.ts";
 
@@ -104,7 +105,7 @@ function canonical(input: unknown): string {
   return JSON.stringify(values);
 }
 
-async function readJson(response: Response, url: string, limit: number): Promise<Row> {
+async function readBoardJson(response: Response, url: string, limit: number): Promise<Row> {
   if (!response.ok || response.redirected || (response.url && response.url !== url) ||
       !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
       Number(response.headers.get("content-length")) > limit || !response.body) {
@@ -119,7 +120,7 @@ async function readJson(response: Response, url: string, limit: number): Promise
     bytes.push(chunk);
   }
   const result: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(bytes)));
-  if (!row(result) || result.ok !== true) throw new Error("Board request refused");
+  if (!row(result)) throw new Error("Invalid board response");
   return result;
 }
 
@@ -130,7 +131,32 @@ export function createGateway(options: GatewayOptions) {
 }
 
 /** The board's whole API as the desk uses it, its list of open jobs included. */
-export function boardGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions, manual = false) {
+export function boardGateway(options: GatewayOptions, manual = false) {
+  const { job, open, login } = gateway(options, manual);
+  return { job, open, login };
+}
+
+async function stockPost(request: typeof fetch, body: string, limit: number) {
+  const endpoint = zeniJob.origin + "/mcp";
+  const response = await request(endpoint, {
+    method: "POST", redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000),
+    headers: { accept: "application/json, text/event-stream", "content-type": "application/json" }, body,
+  });
+  return readBoardJson(response, endpoint, limit);
+}
+
+export async function stockListings(request: typeof fetch, now: number) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "stock_jobs", arguments: {} } });
+  return stockFeed(await stockPost(request, body, 1024 * 1024), now);
+}
+
+export function createStockLogin(options: GatewayOptions) {
+  requireBoard(options.origin === zeniJob.origin && options.site === "tokyofuturo.xyz" && options.title === "Tokyo Futuro"
+    && options.board === tokyoBoard, "Stock jobs require the Tokyo board.");
+  return gateway(options, false).stockLogin;
+}
+
+function gateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions, manual: boolean) {
   const url = URL.parse(origin);
   if (!url || url.protocol !== "https:" || url.port || origin !== url.origin ||
       typeof site !== "string" || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
@@ -153,7 +179,9 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
         },
         body: body && JSON.stringify(body),
       });
-      return await readJson(response, endpoint, path === "jobs?safe=1" ? 1024 * 1024 : 16 * 1024);
+      const reply = await readBoardJson(response, endpoint, path === "jobs?safe=1" ? 1024 * 1024 : 16 * 1024);
+      if (reply.ok !== true) throw new Error("Board request refused");
+      return reply;
     } catch {
       // Transport failures and server replies can include credentials or report content.
       throw new Error(`Board request failed (${path})`);
@@ -253,7 +281,7 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
     }
   }
 
-  async function login({ wallet, agentId, name, sign }: BoardLogin) {
+  async function authenticate({ wallet, agentId, name, sign }: BoardLogin) {
     if (!isAddress(wallet) || wallet === zeroAddress || typeof agentId !== "bigint" || agentId <= 0n ||
         !Number.isSafeInteger(Number(agentId)) || typeof name !== "string" || name !== name.trim() ||
         !/^[A-Za-z0-9 ._-]{3,24}$/.test(name)) throw new Error("Invalid board identity");
@@ -288,7 +316,19 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
     await verifyIdentity(agent, Number(agentId), wallet, name);
     if (now() >= until) throw new DeskError(409, "board_hold", "Board session expired.");
 
-    const bearer = token;
+    return { bearer: token, until };
+  }
+
+  async function stockLogin(who: BoardLogin) {
+    requireBoard(who.agentId === BigInt(zeniJob.agentId) && same(who.wallet, zeniJob.wallet) && who.name === zeniJob.name,
+      "Only the Shipped Reader can use the stock desk.");
+    const { bearer, until } = await authenticate(who);
+    return stockSession(bearer, () => now() < until, body => stockPost(request, body, 16 * 1024));
+  }
+
+  async function login(who: BoardLogin) {
+    const { wallet } = who;
+    const { bearer, until } = await authenticate(who);
     async function post(path: "jobs/ticket" | "jobs/report", id: number, text?: string) {
       checkId(id);
       if (now() >= until) throw new Error("Board session expired");
@@ -327,7 +367,7 @@ export function boardGateway({ origin, site, title, board, fetch: request = fetc
     return { ticket, report };
   }
 
-  return { job, open, login };
+  return { job, open, login, stockLogin };
 }
 
 export type Gateway = ReturnType<typeof createGateway>;

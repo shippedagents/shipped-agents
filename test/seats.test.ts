@@ -286,6 +286,43 @@ test("a seat's spending allowance is what can still be paid before the charge fo
   assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
 });
 
+test("a seat with zero spending can run messages and schedules but cannot pay even one USDG unit", async () => {
+  const cap = d.config.seats.spendCap;
+  d.config.seats.spendCap = 0n;
+  try {
+    const { client, agentId, holding } = await buy();
+    const res = await send(client, agentId, "Read the free API and summarise the results.");
+    assert.equal(res.status, 202, await res.clone().text());
+    const msg = sentSchema.parse(await res.json());
+    assert.deepEqual(msg.warnings, []);
+    const gate = d.seats.gate(d.store.tasks.get(msg.taskId)!, false);
+    assert.ok("spend" in gate);
+    assert.equal(gate.stop(), null);
+    assert.equal(gate.spend(), 0n);
+    const book = d.books(agentId);
+    const wallet = d.store.agents.get(agentId)!.wallet as Address;
+    const run = { ...d.policy, allowance: { left: gate.spend(), from: book.entries().length } };
+    const payment = { kind: "payment" as const, agentId, scope: `task:${msg.taskId}`, client: client.address, mark: "earned" as const, product: null, skill: null, purpose: "Closes", chainId: 31337, asset: USDG, amount: 1n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") };
+    assert.throws(() => book.authorize(run, wallet, payment), (e: unknown) => e instanceof PolicyError && e.code === "over_seat_allowance");
+    gate.release();
+    finish(msg.taskId);
+
+    const schedule = { text: "Summarise the free market reports.", days: ["mon"], times: ["09:00"], timeZone: "UTC" };
+    const added = await d.post(`/v1/seats/${agentId}/schedules`, { ...schedule, ...(await act(client, agentId, hashJson({ action: "schedule.add", ...schedule }))) });
+    assert.equal(added.status, 201);
+    d.store.db.prepare("update seat_schedules set next_at = ? where holding_id = ?").run(now(), holding().id);
+    d.seats.fire();
+    const listed = schedulesSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/schedules`)).json());
+    const firing = listed.schedules[0]!.recent[0]!;
+    assert.equal(firing.outcome, "fired");
+    spendModel(agentId, firing.taskId!, 2);
+    finish(firing.taskId!);
+    assert.equal((await send(client, agentId, "Repeat the report.")).status, 409, "the model cap still applies");
+  } finally {
+    d.config.seats.spendCap = cap;
+  }
+});
+
 test("the desk's policy counts USDG as dollars, so a seat run's allowance holds its purchases as a desk's does", async () => {
   const { client, agentId } = await buy();
   const msg = sentSchema.parse(await (await send(client, agentId, "Buy last week's closes.")).json());

@@ -44,13 +44,19 @@ export const twoStep = (task: Ending) => task.product === "job" && (Boolean(task
  * The sentence for a job delivered in two steps at the point it is at, or null where the general wording for its state
  * holds: before delivery, and for an ending that left no report (a job given up or never funded).
  */
-export function endingLine(task: Ending): string | null {
+export function endingLine(task: Ending, review?: { workerBond: string; reviewerFee: string } | null): string | null {
   if (!twoStep(task)) return null;
   const back = task.refund ? ` ${refundLine(task.refund)}` : "";
   // Accepted, with the money for its failed parts on the way back: the job is settled once that is final on chain.
   if (task.state === "delivered" && task.refund?.state === "owed") return (task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED) + back;
   if (task.state === "delivered") return (task.revisions?.working ? REVISING : STEP_ONE_WAITS) + back;
   if (task.state === "paid") return (task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED) + back;
+  if (task.state === "refunded" && review?.workerBond === "0") {
+    const fee = review.reviewerFee === "0" ? "" : " less the reviewer's fee";
+    if (task.outcome === "rejected") return `The reviewer rejected the work. Shipped's registry credits the client the price${fee}. ${STAYS_SEALED}`;
+    if (task.outcome === "invalid") return `The reviewer ruled that the job cannot be judged. Shipped's registry credits the client the price${fee}. ${STAYS_SEALED}`;
+    if (task.outcome === "silence") return `Nobody ruled before the review window closed. Shipped's registry credits the client the full price. ${STAYS_SEALED}`;
+  }
   if (task.state === "refunded") return ENDINGS[task.outcome ?? ""] ?? null;
   return null;
 }

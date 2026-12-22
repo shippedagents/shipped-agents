@@ -1,4 +1,6 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statfsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statfsSync, unlinkSync } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -7,15 +9,23 @@ import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { z } from "zod";
 import type { OperatorAuth } from "./access.ts";
 import { restoreBackup } from "./backup.ts";
+import { readActivation } from "./board/buyer-activation.ts";
+import { readBuyerJournal } from "./board/buyer-journal.ts";
 import { readBoardState } from "./board/file.ts";
+import { readStockJournal } from "./board/stock-journal.ts";
+import { CHAIN_ID } from "./chain.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { attributeFault, decodeAttestation, DSTACK_RUNTIME_EVENT, eventFault, parseQuote, replayRtmrs, reportDataOf, RUNTIME_ONCE, sha256Hex, verifyQuote, type Pins } from "./evidence.ts";
 import { keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
+import { readHandback } from "./release-gas.ts";
 import { backupBlobs, header } from "./seal.ts";
 
-const limit = { bytes: 16 * 1024 * 1024, files: 1024 };
+const MiB = 1024 * 1024;
+export const BACKUP_CHECK_MIB = 512;
+export const BACKUP_UPLOAD_SECONDS = 240;
+const limit = { bytes: BACKUP_CHECK_MIB * MiB, files: 8_192 };
 const hex = z.string().regex(/^0x([0-9a-f]{2})+$/);
 const statement = z.strictObject({
   format: z.literal("shipped-agents/backup-check/v1"),
@@ -30,7 +40,7 @@ export const backupReceipt = z.strictObject({
   proof: z.strictObject({ type: z.literal("tdx"), quote: hex, attestation: hex }),
 });
 
-const tooLarge = () => new DeskError(413, "too_large", "A restore check takes up to 16 MiB.");
+const tooLarge = () => new DeskError(413, "too_large", `A restore check takes up to ${BACKUP_CHECK_MIB} MiB.`);
 const invalid = () => new DeskError(400, "bad_backup", "The archive, store or wallet checks failed. Take a fresh backup and check again.");
 
 function readBounded(path: string, maxBytes: number) {
@@ -58,7 +68,10 @@ export async function readBackup(path: string) {
   let prefix = "";
   let i = 0;
   let ended = false;
-  for await (const blob of backupBlobs([sealed])) {
+  function* chunks() {
+    for (let at = 0; at < sealed.length; at += MiB) yield sealed.subarray(at, at + MiB);
+  }
+  for await (const blob of backupBlobs(chunks())) {
     const { label } = header(blob);
     if (!i) prefix = /^(shipped-agents\/backup\/v2 [a-f0-9]{32}) 0 start$/.exec(label)?.[1] ?? "";
     if (ended || !prefix) throw invalid();
@@ -70,43 +83,54 @@ export async function readBackup(path: string) {
   return sealed;
 }
 
-async function upload(body: ReadableStream<Uint8Array>, digest: string) {
+// The sealed upload, restored files and a journal or reseal copy, with room for file rounding.
+export function backupScratch(bytes: number, stored = 0, fs = statfsSync("/tmp")) {
+  const rounding = 2 * limit.files * fs.bsize;
+  if (fs.type !== 0x01021994 || fs.ffree < 2 * limit.files + 8 || fs.bavail * fs.bsize < 3 * bytes + rounding + 8 * MiB - stored) {
+    throw new DeskError(503, "unavailable", "The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space.");
+  }
+  return "/tmp";
+}
+
+async function upload(body: ReadableStream<Uint8Array>, digest: string, file: FileHandle, temporary: typeof backupScratch, expected: number | null) {
   const reader = body.getReader();
-  const buffer = Buffer.alloc(limit.bytes);
+  const hash = createHash("sha256");
   let length = 0;
   let expired = false;
   const timer = setTimeout(() => {
     expired = true;
     void reader.cancel();
-  }, 90_000);
+  }, BACKUP_UPLOAD_SECONDS * 1000);
   try {
     for (;;) {
       const chunk = await reader.read();
-      if (expired) throw new DeskError(408, "timeout", "The backup did not arrive within 90 seconds.");
+      if (expired) throw new DeskError(408, "timeout", `The backup did not arrive within ${BACKUP_UPLOAD_SECONDS} seconds.`);
       if (chunk.done) break;
-      if (length + chunk.value.length > limit.bytes) throw tooLarge();
-      buffer.set(chunk.value, length);
-      length += chunk.value.length;
+      const next = length + chunk.value.byteLength;
+      if (next > limit.bytes) throw tooLarge();
+      if (expected !== null && next > expected) throw invalid();
+      temporary(next, length);
+      hash.update(chunk.value);
+      await file.writeFile(chunk.value);
+      length = next;
     }
   } finally {
     clearTimeout(timer);
     reader.releaseLock();
   }
-  const bytes = buffer.subarray(0, length);
-  if (sha256Hex(bytes).slice(2) !== digest) throw invalid();
-  return bytes;
-}
-
-function scratch() {
-  const fs = statfsSync("/tmp");
-  if (fs.type !== 0x01021994 || fs.bavail * fs.bsize < 3 * limit.bytes) throw new DeskError(503, "unavailable", "The restore check needs 48 MiB free in /tmp on tmpfs.");
-  return "/tmp";
+  if (!length || (expected !== null && length !== expected) || hash.digest("hex") !== digest) throw invalid();
+  temporary(length, length);
 }
 
 function boardFiles(dir: string) {
   try {
     if (!lstatSync(dir).isDirectory()) throw invalid();
-    return ["board-identity.sealed", "board.sealed"].map((name) => readBoardState(join(dir, name)));
+    const names = readdirSync(dir).filter(name => /^board(?:-(?:identity|names|[1-9]\d{0,15}))?\.sealed$/.test(name));
+    return names.sort().map(name => {
+      const sealed = readBoardState(join(dir, name));
+      if (!sealed) throw invalid();
+      return [name, sha256Hex(sealed)];
+    });
   } catch {
     throw invalid();
   }
@@ -128,6 +152,45 @@ function roster(db: DatabaseSync) {
     union all select key_name, wallet, kind, null, 0, block from pending order by key_name`).all();
 }
 
+function hasTable(db: DatabaseSync, name: string) {
+  const entry = db.prepare("select type from sqlite_master where name = ? collate nocase").get(name);
+  if (entry && entry.type !== "table") throw invalid();
+  return !!entry;
+}
+
+function releaseDigest(db: DatabaseSync, desk: string) {
+  if (!hasTable(db, "release_gas")) return null;
+  const reservations = db.prepare("select agent_id, nonce, call, evidence, kind, gas, wei from release_gas order by nonce");
+  // The new desk creates its nonce window at boot, before it verifies the previous release's backup.
+  if (!db.prepare("select 1 from release_gas limit 1").get()) return null;
+  if (!hasTable(db, "release_window") || !hasTable(db, "gas")) throw invalid();
+  const window = db.prepare("select slot, measurement, first_nonce from release_window limit 2").all();
+  if (window.length !== 1 || window[0]?.slot !== 1) throw invalid();
+  const digest = createHash("sha256").update(JSON.stringify(window[0])).update("\n");
+  // Read one proof at a time. Recovery needs all signed versions, including replacements without a receipt.
+  for (const row of reservations.iterate()) digest.update(JSON.stringify(row)).update("\n");
+  const signed = db.prepare(`select r.nonce, g.tx from release_gas r left join gas g
+    on g.chain_id = ? and g.wallet = ? and g.nonce = r.nonce order by r.nonce, g.tx`);
+  for (const row of signed.iterate(CHAIN_ID, desk.toLowerCase())) {
+    if (typeof row.tx !== "string" || !/^0x[0-9a-f]{64}$/.test(row.tx)) throw invalid();
+    digest.update(JSON.stringify(row)).update("\n");
+  }
+  return digest.digest("hex");
+}
+
+function journals(db: DatabaseSync, enclave: Enclave, desk: string) {
+  try {
+    const offers = hasTable(db, "board_offers") ? db.prepare("select job, sealed from board_offers order by job").all() : [];
+    const stock = readStockJournal(db, enclave.sealer).sealed;
+    const buyer = readBuyerJournal(db, enclave.sealer).sealed;
+    const activation = readActivation(db, enclave.sealer).sealed;
+    const handback = readHandback(db, enclave.composeHash);
+    return { offers, stock, buyer, activation, handback, release: releaseDigest(db, desk) };
+  } catch {
+    throw invalid();
+  }
+}
+
 function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
   const db = new DatabaseSync(join(dir, "desk.sqlite"), { readOnly: true });
   try {
@@ -135,6 +198,8 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
     if (db.prepare("pragma integrity_check").get()?.integrity_check !== "ok" || db.prepare("pragma foreign_key_check").get()) throw invalid();
     const rows = roster(db);
     if (canonical(rows) !== canonical(roster(wallets.db))) throw invalid();
+    const records = journals(db, enclave, wallets.desk);
+    if (!isDeepStrictEqual(records, journals(wallets.db, enclave, wallets.desk))) throw invalid();
     const keys = keystore(dir, enclave.sealer);
     const check = (name: string, wallet: string) => {
       if (keys.load(name).address.toLowerCase() !== wallet.toLowerCase()) throw invalid();
@@ -146,14 +211,14 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
       if (typeof row.key_name !== "string" || typeof row.wallet !== "string") throw invalid();
       check(row.key_name, row.wallet);
     }
-    return 2 + rows.length + Number(!!wallets.cards);
+    return { wallets: 2 + rows.length + Number(!!wallets.cards), records };
   } finally {
     db.close();
   }
 }
 
 /** The live desk is read only. Starting a paused desk here would still run settlement and registration. */
-export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Wallets, log: Logger, temporary = scratch) {
+export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Wallets, log: Logger, temporary = backupScratch) {
   let busy = false;
   return async (request: Request) => {
     const { headers, method, body } = request;
@@ -165,26 +230,37 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
     const operator = await auth.check({ method, path: url.pathname + url.search, headers, digest, localOnly: true });
     log.info("ops: request", { operator, method, path: url.pathname });
     if (enclave.mode !== "tdx") throw new DeskError(503, "unavailable", "Only an attested desk can verify a backup.");
-    if (Number(headers.get("content-length")) > limit.bytes) throw tooLarge();
+    const declared = headers.get("content-length");
+    if (declared !== null && !/^\d+$/.test(declared)) throw invalid();
+    const size = declared === null ? null : Number(declared);
+    if (size !== null && size > limit.bytes) throw tooLarge();
     if (busy) throw new DeskError(409, "busy", "Another restore check is in progress.");
     busy = true;
     try {
-      const bytes = await upload(body, digest);
-      const dir = mkdtempSync(join(temporary(), "restore-check-"));
-      let receipt, board;
+      const dir = mkdtempSync(join(temporary(size ?? 0), "restore-check-"));
+      let receipt, board, inspected;
       try {
-        const { at, files } = await restoreBackup([bytes], dir, enclave, silent, undefined, limit);
+        // Keep only the open descriptor, so the signed bytes cannot be replaced before restore.
+        const path = join(dir, "upload");
+        await using file = await open(path, "wx+", 0o600);
+        unlinkSync(path);
+        await upload(body, digest, file, temporary, size);
+        const source = file.createReadStream({ start: 0, highWaterMark: MiB, autoClose: false });
+        const { at, files } = await restoreBackup(source, dir, enclave, silent, undefined, limit);
         board = boardFiles(dir);
         if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
-        receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspect(dir, enclave, wallets) });
-      } catch {
+        inspected = inspect(dir, enclave, wallets);
+        receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspected.wallets });
+      } catch (error) {
+        if (error instanceof DeskError) throw error;
         throw invalid();
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
       const proof = await enclave.attest(sha256Hex(canonical(receipt)), "backup");
       // An enrollment or job can advance while the quote is being issued.
-      if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
+      if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir)) ||
+          !isDeepStrictEqual(inspected.records, journals(wallets.db, enclave, wallets.desk))) throw invalid();
       return backupReceipt.parse({ statement: receipt, proof });
     } catch (error) {
       if (error instanceof DeskError) throw error;

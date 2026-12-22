@@ -194,11 +194,17 @@ export interface SignedSend {
   nonce: number;
 }
 
+export interface PreparedSend {
+  request: TransactionSerializable;
+  commit(send: SignedSend, book: () => void): void;
+}
+
 /**
  * Where the gas of every transaction this process signs is booked: each version as it is signed, a repriced version
  * against the one it replaces, and the receipt of the one that landed.
  */
 export interface Meter {
+  prepare?(wallet: Address, request: TransactionSerializable): Promise<TransactionSerializable | PreparedSend>;
   signed(send: SignedSend): void;
   repriced(chainId: number, next: Hash, replaced: Hash): void;
   landed(chainId: number, receipt: TransactionReceipt): void;
@@ -338,15 +344,13 @@ function markSent(slot: Slot) {
   slot.at = Date.now();
 }
 
-function record(account: LocalAccount, chainId: number, nonce: number, raw: Hex) {
-  const hash = keccak256(raw);
+function record(account: LocalAccount, { chainId, nonce, hash }: SignedSend, raw: Hex) {
   const lane = laneOf(account.address, chainId);
   const slot = lane.slots.get(nonce);
   if (slot?.state === "reserved") slot.state = "signed";
   const now = Date.now();
   for (const [key, value] of signed) if (now - value.at > KEEP_SIGNED) signed.delete(key);
   signed.set(hash, { account, chainId, nonce, raw, at: now });
-  meter?.signed({ hash, chainId, wallet: account.address, nonce });
   wake(lane);
 }
 
@@ -384,8 +388,21 @@ export function queued<A extends LocalAccount>(account: A): A {
   if (wrapped.has(account)) return account;
   const sign = account.signTransaction;
   account.signTransaction = (async (transaction: TransactionSerializable, options?: never) => {
-    const raw = await sign(transaction as never, options);
-    if (transaction.chainId !== undefined && transaction.nonce !== undefined) record(account, transaction.chainId, transaction.nonce, raw);
+    const current = meter;
+    const prepared = current?.prepare ? await current.prepare(account.address, transaction) : transaction;
+    const { chainId, nonce } = transaction;
+    const plan = "commit" in prepared ? prepared : undefined;
+    if (plan && (chainId === undefined || nonce === undefined || plan.request.chainId !== chainId || plan.request.nonce !== nonce)) {
+      throw new Error("The prepared send changed its chain or nonce.");
+    }
+    const raw = await sign((plan?.request ?? prepared) as never, options);
+    if (chainId !== undefined && nonce !== undefined) {
+      const send = { hash: keccak256(raw), chainId, wallet: account.address, nonce };
+      const book = () => current?.signed(send);
+      if (plan) plan.commit(send, book);
+      else book();
+      record(account, send, raw);
+    }
     return raw;
   }) as A["signTransaction"];
   account.nonceManager = sends;

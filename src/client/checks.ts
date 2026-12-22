@@ -95,6 +95,7 @@ export const formatTime = (seconds: number) => new Date(seconds * 1000).toISOStr
 
 /** What the client wrote, as a quote holds it: in v2 terms' private part, in v1 terms themselves. */
 export interface Words {
+  specialistBrief?: string;
   title: string;
   brief: string;
   docsUrl: string | null;
@@ -130,10 +131,10 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [], inputs: [], checks: [] };
   const part = quote.private ?? fail("terms", "The quote holds no private part, so the brief and title it was made for cannot be checked. Nothing was signed; ask for a new quote.");
   const parsed = privateTermsSchema.safeParse(part);
-  if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true, (terms as { runner?: unknown }).runner === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
+  if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true, terms.mode, !!terms.meter?.specialist, (terms as { runner?: unknown }).runner === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
   if (parsed.data!.signs && parsed.data!.signs.signer.toLowerCase() !== terms.agentWallet.toLowerCase()) fail("terms", "The quote's signer is not the agent's own wallet. Nothing was signed.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}), ...(parsed.data!.invitedSingle ? { invitedSingle: true as const } : {}), ...(parsed.data!.runner ? { runner: parsed.data!.runner } : {}) };
+  return { title: part.title, brief: part.brief, ...(part.specialistBrief ? { specialistBrief: part.specialistBrief } : {}), docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}), ...(parsed.data!.model ? { model: parsed.data!.model } : {}), ...(parsed.data!.signs ? { signs: parsed.data!.signs } : {}), ...(parsed.data!.invitedSingle ? { invitedSingle: true as const } : {}), ...(parsed.data!.runner ? { runner: parsed.data!.runner } : {}) };
 }
 
 /**
@@ -164,6 +165,8 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const words = wordsOf(quote);
 
   if (terms.product !== request.product) fail("product", `You asked for a ${request.product} and the quote is for a ${terms.product}. Nothing was signed.`);
+  if (terms.mode !== (request.product === "run" ? request.mode : undefined)) fail("request", "The task mode changed. Nothing was signed.");
+  if (terms.meter && (request.product !== "run" || request.minutes === undefined)) fail("price", "You did not request a metered run. Nothing was signed.");
   if (request.agent !== undefined && terms.agentId !== request.agent) fail("agent", `You chose agent ${request.agent} and the quote is for agent ${terms.agentId}. Nothing was signed.`);
   const client = getAddress(request.client);
   if (!same(client, signer)) fail("client", `The quote names ${client} as the client, and the wallet signing is ${signer}. Sign with the client wallet.`);
@@ -246,8 +249,29 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const published = facts.config.prices[request.product];
     if (published === undefined) fail("price", `The desk publishes no price for a ${request.product}. Nothing was signed.`);
     if (request.product === "run") {
-      if (price !== BigInt(published!)) fail("price", `The quote's price (${usdg(price)} USDG) is not the desk's published price for a run. Nothing was signed.`);
-      if (words.docsUrl !== request.docsUrl) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
+      const asked = request.specialist;
+      const second = terms.meter?.specialist;
+      let extra = 0n;
+      if (asked) {
+        const fee = usdgToUnits(asked.fee, "specialist.fee");
+        if (request.mode !== "task" || !facts.config.runMeter?.specialists || terms.meter?.payout !== "agent" || !second ||
+            second.agentId !== asked.agent || second.agentId === terms.agentId || second.fee !== fee.toString() || fee <= 0n ||
+            words.specialistBrief !== asked.brief || [terms.agentWallet, terms.client, terms.provider, ...terms.ownPayees].some((a) => same(a, second.wallet))) {
+          fail("agent", "The specialist, wallet, fee or private brief does not match your task. Nothing was signed.");
+        }
+        extra = fee + usdgToUnits(request.apiBudget ?? "0", "apiBudget");
+      } else if (second || words.specialistBrief) fail("agent", "You did not authorize a specialist. Nothing was signed.");
+      if (request.minutes !== undefined) {
+        const meter = facts.config.runMeter;
+        if (!meter || !terms.meter || terms.meter.minutes !== request.minutes || terms.meter.perMinute !== meter.perMinute || terms.meter.payout !== meter.payout || request.minutes < meter.minMinutes || request.minutes > meter.maxMinutes || BigInt(meter.perMinute) <= 0n || price !== BigInt(request.minutes) * BigInt(meter.perMinute) + extra) fail("price", "The run does not match your time limit, the desk's published rate or the resulting maximum payment. Nothing was signed.");
+      } else if (price !== BigInt(published!)) fail("price", `The quote's price (${usdg(price)} USDG) is not the desk's published price for a run. Nothing was signed.`);
+      if (request.mode === "task") {
+        const rate = facts.config.runMeter;
+        const budget = usdgToUnits(request.apiBudget ?? "0", "apiBudget");
+        if (!rate?.tasks || !terms.catalog || terms.meter?.apiBudget !== budget.toString() || budget > BigInt(rate.apiMax ?? "0") || budget > BigInt(rate.perMinute) || (budget > 0n && !request.skills?.length)) fail("price", "The task or its API budget does not match the offer. Nothing was signed.");
+      } else if (terms.meter?.apiBudget !== undefined) fail("price", "Unexpected API budget. Nothing was signed.");
+      if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills changed. Nothing was signed.");
+      if (words.docsUrl !== (request.docsUrl ?? null)) fail("request", "The docs URL in the quote is not the one you sent. Nothing was signed.");
     } else {
       if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
       const own = (list: readonly { name: string; hash: string }[] | undefined) => canonical((list ?? []).map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })));

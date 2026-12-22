@@ -136,6 +136,46 @@ export const seatQuoteRequest = z.strictObject({
     .describe(`${KEY_DESCRIPTION} On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.`),
 });
 
+const specialist = z.strictObject({
+  agent: z.string().regex(/^[1-9]\d{0,19}$/),
+  fee: capAmount.refine((value) => /[1-9]/.test(value), "Give a positive fee in USDG."),
+  brief: brief.refine((value) => value.trim().length >= 20, "Describe the specialist's work in at least 20 characters."),
+}).optional().describe("Allow the lead to hire this other agent once for this private brief. The fee and API allowance are added to the time ceiling. Unused funds are refunded.");
+
+function validRun(run: { specialist?: z.infer<typeof specialist>; agent?: string; workroom?: true; mode?: "task"; minutes?: number; docsUrl?: string; skills?: string[]; apiBudget?: string }, ctx: z.RefinementCtx) {
+  if (run.mode === "task") {
+    if (run.specialist && (run.workroom || run.agent?.replace(/^0+(?=\d)/, "") === run.specialist.agent)) ctx.addIssue({ code: "custom", message: "Choose a different specialist and leave out the workroom." });
+    if (!run.minutes || run.docsUrl !== undefined) ctx.addIssue({ code: "custom", message: "Give a task a minute limit and leave out docsUrl." });
+    return;
+  }
+  if (!run.docsUrl || run.skills !== undefined || run.apiBudget !== undefined || run.specialist !== undefined) ctx.addIssue({ code: "custom", message: "Give a commissioned run a docsUrl. Only a task takes skills, a specialist or an API budget." });
+}
+
+/** A run request's fields, before the rules that tie them together, so a desk without the test machine can drop runner. */
+const runRequest = z.strictObject({
+  product: z.literal("run"),
+  client: address,
+  /** The product's public docs: the agent starts from here and nowhere else. */
+  docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }).optional(),
+  mode: z.literal("task").optional().describe("For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl."),
+  skills: skills.removeDefault().optional(),
+  specialist,
+  apiBudget: capAmount.optional().describe("Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero."),
+  minutes: z.number().int().min(1).max(1440).optional().describe("Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run."),
+  brief,
+  agent,
+  visibility,
+  ownPayees,
+  figure,
+  workroom,
+  inputs,
+  // Named here only to be refused with the reason: a run has no reviewer to weigh them.
+  checks,
+  runner,
+  modelKey,
+  notifyEmail,
+});
+
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
     product: z.literal("job"),
@@ -161,24 +201,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
     modelKey,
   }),
-  z.strictObject({
-    product: z.literal("run"),
-    client: address,
-    /** The product's public docs: the agent starts from here and nowhere else. */
-    docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
-    brief,
-    agent,
-    visibility,
-    ownPayees,
-    figure,
-    workroom,
-    inputs,
-    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
-    checks,
-    runner,
-    modelKey,
-    notifyEmail,
-  }),
+  runRequest.superRefine(validRun),
   seatQuoteRequest,
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
 
@@ -190,7 +213,7 @@ const [job, run, seat] = quoteRequest.options;
  * The quote request on a desk whose workrooms do not run on Shipped's test machine: the same fields less runner, so a
  * request that names one is refused as an unknown field, word for word as before the test machine existed.
  */
-export const quoteRequestWithoutRunner = z.discriminatedUnion("product", [job.omit({ runner: true }), run.omit({ runner: true }), seat], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
+export const quoteRequestWithoutRunner = z.discriminatedUnion("product", [job.omit({ runner: true }), runRequest.omit({ runner: true }).superRefine(validRun), seat], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
 
 const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
 
@@ -199,7 +222,7 @@ export const draftRequest = z.discriminatedUnion(
   "product",
   [
     z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), parts: job.shape.parts.describe("A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them."), client }),
-    z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
+    z.strictObject({ product: z.literal("run"), mode: run.shape.mode, specialist, skills: run.shape.skills, apiBudget: run.shape.apiBudget, docsUrl: run.shape.docsUrl, minutes: run.shape.minutes, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }).superRefine(validRun),
     z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
   ],
   { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) },
