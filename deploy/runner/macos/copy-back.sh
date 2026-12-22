@@ -23,9 +23,9 @@ dst=$2
 owner=$3:$4
 
 there() { [ -e "$1" ] || [ -L "$1" ]; }
-plain_dir() { [ ! -L "$1" ] && [ -d "$1" ] || die "$1 is not a plain folder; nothing was copied."; }
+plain_dir() { if [ -L "$1" ] || [ ! -d "$1" ]; then die "$1 is not a plain folder; nothing was copied."; fi; }
 plain_file() {
-  [ ! -L "$1" ] && [ -f "$1" ] || die "$1 is not a plain file; nothing was copied."
+  if [ -L "$1" ] || [ ! -f "$1" ]; then die "$1 is not a plain file; nothing was copied."; fi
   [ "$(stat -f %l "$1")" = 1 ] || die "$1 has another hard link; nothing was copied."
 }
 

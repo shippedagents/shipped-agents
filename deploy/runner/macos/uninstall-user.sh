@@ -89,7 +89,7 @@ echo "The runner's keys, settings and images, copied to $to"
 [ ! -L "$RUNNER_HOME" ] || die "$RUNNER_HOME is a symlink; nothing was copied."
 if [ -e "$to" ]; then
   # A run cut short after the copy: the copy is there, and the runner's home is still to go.
-  [ -d "$to/keys" ] && [ ! -L "$to" ] || die "$to is already there and is not the runner's copied folder. Move it aside, then run this again."
+  if [ -L "$to" ] || [ ! -d "$to/keys" ]; then die "$to is already there and is not the runner's copied folder. Move it aside, then run this again."; fi
   note "the copy is in $to"
 elif [ -e "$source" ] || [ -L "$source" ]; then
   run "$HERE/copy-back.sh" "$source" "$to" "$owner" "$owner_group"

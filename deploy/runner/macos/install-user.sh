@@ -88,7 +88,7 @@ free_id() {
 # root's or staff's, would run the runner with what that id may do.
 in_range() {
   case $2 in '' | *[!0-9]*) die "$1 has no numeric id." ;; esac
-  [ "$2" -ge 400 ] && [ "$2" -le 499 ] || die "$1 has id $2, outside 400 to 499 where this script makes it. Remove it, then run this again."
+  if [ "$2" -lt 400 ] || [ "$2" -gt 499 ]; then die "$1 has id $2, outside 400 to 499 where this script makes it. Remove it, then run this again."; fi
 }
 
 # Dies when the runner's user is in a group beyond its own and those every account is in, as macOS's nobody is.
@@ -240,7 +240,7 @@ if [ -d "$target" ]; then
   for key in sign.pem seal.pem desk.secret; do
     file=$target/keys/$key
     if [ ! -e "$file" ] && [ ! -L "$file" ]; then continue; fi
-    [ ! -L "$file" ] && [ -f "$file" ] && [ "$(stat -f %l "$file")" = 1 ] || die "$file is not a plain file with one link. Move it aside, then run this again."
+    if [ -L "$file" ] || [ ! -f "$file" ] || [ "$(stat -f %l "$file")" != 1 ]; then die "$file is not a plain file with one link. Move it aside, then run this again."; fi
     if [ "$(stat -f %Lp "$file")" != 600 ]; then run chmod 600 "$file"; fi
   done
 else
