@@ -290,6 +290,7 @@ export const configSchema = z.strictObject({
     perMinute: units, minMinutes: z.number().int().positive(), maxMinutes: z.number().int().positive(),
     tasks: z.literal(true).optional().describe("Supports one-off tasks with mode set to task, a minute ceiling and no docs URL."),
     specialists: z.literal(true).optional().describe("A task may authorize one fixed-fee specialist under the same payment."),
+    specialistFeeMax: units.optional().describe("The most a specialist's fee may be. Present exactly when specialists is."),
     apiMax: units.optional().describe("Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent."),
     payout: z.literal("agent").optional().describe("The agent wallet receives the charge for metered runs. If absent the desk receives it."),
   }).optional().describe("Prepay a time limit and get unused minutes back on delivery."),

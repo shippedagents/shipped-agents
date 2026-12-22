@@ -556,6 +556,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "specialistFeeMax": {
+                          "description": "The most a specialist's fee may be. Present exactly when specialists is.",
+                          "type": "string",
+                          "pattern": "^\\d+$"
+                        },
                         "apiMax": {
                           "description": "Maximum USDG budget for a task's x402 API calls. Included in the rate unless a specialist is authorized. Zero if absent.",
                           "type": "string",
@@ -5736,6 +5741,13 @@
                                         "string",
                                         "null"
                                       ]
+                                    },
+                                    "refundTx": {
+                                      "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -7895,6 +7907,13 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "refundTx": {
+                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -8512,6 +8531,13 @@
                                 },
                                 "movedTx": {
                                   "description": "The latest transfer out of the till, including a refund.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -9321,6 +9347,13 @@
                                     "string",
                                     "null"
                                   ]
+                                },
+                                "refundTx": {
+                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 }
                               },
                               "required": [
@@ -9853,6 +9886,13 @@
                                 },
                                 "movedTx": {
                                   "description": "The latest transfer out of the till, including a refund.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "refundTx": {
+                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -12494,6 +12534,13 @@
                                               "string",
                                               "null"
                                             ]
+                                          },
+                                          "refundTx": {
+                                            "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
                                           }
                                         },
                                         "required": [
@@ -13162,6 +13209,13 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "refundTx": {
+                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -13697,6 +13751,13 @@
                                   },
                                   "movedTx": {
                                     "description": "The latest transfer out of the till, including a refund.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "refundTx": {
+                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                     "type": [
                                       "string",
                                       "null"
@@ -14359,6 +14420,13 @@
                             },
                             "movedTx": {
                               "description": "The latest transfer out of the till, including a refund.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "refundTx": {
+                              "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                               "type": [
                                 "string",
                                 "null"
@@ -32248,6 +32316,13 @@
                                       "string",
                                       "null"
                                     ]
+                                  },
+                                  "refundTx": {
+                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   }
                                 },
                                 "required": [
@@ -33244,6 +33319,13 @@
                         },
                         "movedTx": {
                           "description": "The latest transfer out of the till, including a refund.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refundTx": {
+                          "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                           "type": [
                             "string",
                             "null"
@@ -41467,6 +41549,13 @@
                   },
                   "movedTx": {
                     "description": "The latest transfer out of the till, including a refund.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "refundTx": {
+                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                     "type": [
                       "string",
                       "null"

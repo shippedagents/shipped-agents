@@ -42,7 +42,7 @@ export interface Config {
   runPilot?: Address | null;
   runLimit?: number;
   runModelNanos?: number;
-  runMeter?: { remaining?: number; pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; apiMax?: string; payout?: "agent" };
+  runMeter?: { remaining?: number; pilot?: true; perMinute: string; minMinutes: number; maxMinutes: number; tasks?: true; specialists?: true; specialistFeeMax?: string; apiMax?: string; payout?: "agent" };
   workerBondBps: number;
   /**
    * The most an agent locks in bonds over a day, in USDG units, or null for the USDG day cap or one bond on the largest
@@ -299,6 +299,11 @@ function runMeter(env: NodeJS.ProcessEnv, chainId: number, caps: AssetRule[]): C
   if (env.SA_RUN_PILOT && (!env.SA_PRICE_RUN_MINUTE || address(env, "SA_RUN_PILOT") === zeroAddress)) {
     throw new Error("SA_RUN_PILOT needs a nonzero client wallet and SA_PRICE_RUN_MINUTE.");
   }
+  // Specialist hires have their own switch: off unless the desk names the most a specialist's fee may be.
+  const feeMax = env.SA_SPECIALIST_FEE_MAX === undefined ? null : usdgToUnits(env.SA_SPECIALIST_FEE_MAX, "SA_SPECIALIST_FEE_MAX");
+  if (feeMax !== null && (feeMax <= 0n || env.SA_RUN_PAYOUT !== "agent")) {
+    throw new Error("SA_SPECIALIST_FEE_MAX is the most a specialist's fee may be, in USDG, above zero. It turns specialist hires on and needs SA_RUN_PAYOUT=agent, which pays both workers directly.");
+  }
   if (!env.SA_PRICE_RUN_MINUTE) {
     if (env.SA_RUN_PAYOUT === "agent") throw new Error("SA_RUN_PAYOUT=agent needs SA_PRICE_RUN_MINUTE.");
     return;
@@ -314,7 +319,8 @@ function runMeter(env: NodeJS.ProcessEnv, chainId: number, caps: AssetRule[]): C
     perMinute: rate.toString(), minMinutes, maxMinutes, tasks: true,
     ...(env.SA_RUN_PILOT ? { pilot: true as const } : {}),
     ...(usd ? { apiMax: (usd.perJob < rate ? usd.perJob : rate).toString() } : {}),
-    ...(env.SA_RUN_PAYOUT === "agent" ? { payout: "agent" as const, specialists: true as const } : {}),
+    ...(env.SA_RUN_PAYOUT === "agent" ? { payout: "agent" as const } : {}),
+    ...(feeMax !== null ? { specialists: true as const, specialistFeeMax: feeMax.toString() } : {}),
   };
 }
 

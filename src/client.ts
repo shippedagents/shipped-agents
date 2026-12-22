@@ -17,7 +17,7 @@ import type { AcceptedView, Advice, bundleQuoteSchema, bundleViewSchema, Capacit
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
-import { engagementTypedData, readRegistry, type EngagementMessage } from "./registry.ts";
+import { engagementTypedData, identityAbi, readRegistry, type EngagementMessage } from "./registry.ts";
 import { seatTerms } from "./team.ts";
 import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
@@ -460,6 +460,17 @@ export function createClient(options: ClientOptions = {}) {
       const wallet = (record.identity as { wallet?: string } | undefined)?.wallet;
       if (record.agentId !== second.agentId || !wallet || wallet.toLowerCase() !== second.wallet.toLowerCase()) {
         throw new CheckFailed("agent", "The specialist wallet does not match the agent's public record. Nothing was signed.");
+      }
+      // Both workers are paid straight from the till, so each wallet has to be the one the identity registry names.
+      const named = await (async () => {
+        const identity = await readRegistry(chain(), f.registry).identity();
+        return Promise.all([view.terms.agentId, second.agentId].map((id) =>
+          chain().readContract({ address: identity, abi: identityAbi, functionName: "getAgentWallet", args: [BigInt(id)] })));
+      })().catch(() => {
+        throw new CheckFailed("agent", "The identity registry could not be read to check the lead's and the specialist's wallets. Nothing was signed. Try again.");
+      });
+      if (!isAddressEqual(named[0]!, view.terms.agentWallet as Address) || !isAddressEqual(named[1]!, second.wallet as Address)) {
+        throw new CheckFailed("agent", "The lead's or the specialist's wallet is not the one the identity registry names for that agent. Nothing was signed.");
       }
     }
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };

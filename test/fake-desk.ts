@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { getAddress, verifyTypedData, type Address, type Hex, type LocalAccount } from "viem";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { decodeFunctionData, encodeFunctionResult, getAddress, isAddressEqual, verifyTypedData, type Address, type Hex, type LocalAccount } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader } from "@x402/core/http";
 import { draftRequest } from "../src/briefs.ts";
 import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { quoteView, type QuoteView, type TaskView } from "../src/hiring.ts";
 import { buildQuote, QuoteError, quoteRequest, type Quote } from "../src/quote.ts";
-import { engagementTypedData } from "../src/registry.ts";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { IDENTITY_REGISTRY } from "../src/chain.ts";
+import { engagementTypedData, identityAbi } from "../src/registry.ts";
 
 export const REGISTRY: Address = "0x1111111111111111111111111111111111111111";
 export const TILL: Address = "0x7111111111111111111111111111111111111117";
@@ -217,4 +221,39 @@ export function recording(account: LocalAccount) {
     },
   };
   return { wallet, signed, address: getAddress(account.address) };
+}
+
+/**
+ * A chain node in miniature for the reads a client makes of the registries: the Engagement Registry at REGISTRY names
+ * the identity registry, which names each agent's wallet as `wallets` gives it. Anything else is an error.
+ */
+export async function registryNode(wallets: Record<string, Address> = { "12": AGENT_WALLET, "13": SPECIALIST_WALLET }) {
+  const answer = ({ id, method, params }: { id: number; method: string; params: [{ to: Address; data: Hex }] }) => {
+    if (method === "eth_chainId") return { jsonrpc: "2.0", id, result: "0x122f" };
+    if (method !== "eth_call") return { jsonrpc: "2.0", id, error: { code: -32601, message: "not served" } };
+    const { to, data } = params[0];
+    if (isAddressEqual(to, REGISTRY)) {
+      const call = decodeFunctionData({ abi: engagementRegistryAbi, data });
+      if (call.functionName === "getIdentityRegistry") return { jsonrpc: "2.0", id, result: encodeFunctionResult({ abi: engagementRegistryAbi, functionName: "getIdentityRegistry", result: IDENTITY_REGISTRY }) };
+    }
+    if (isAddressEqual(to, IDENTITY_REGISTRY)) {
+      const call = decodeFunctionData({ abi: identityAbi, data });
+      if (call.functionName === "getAgentWallet") {
+        const wallet = wallets[String(call.args[0])] ?? "0x0000000000000000000000000000000000000000";
+        return { jsonrpc: "2.0", id, result: encodeFunctionResult({ abi: identityAbi, functionName: "getAgentWallet", result: wallet }) };
+      }
+    }
+    return { jsonrpc: "2.0", id, error: { code: 3, message: "execution reverted" } };
+  };
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => { body += chunk; });
+    req.on("end", () => {
+      const request = JSON.parse(body);
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(Array.isArray(request) ? request.map(answer) : answer(request)));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, wallets, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
 }

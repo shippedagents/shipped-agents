@@ -12,7 +12,7 @@ import { deskWorld } from "./desk-world.ts";
 test("the quoted worker wallet receives only the metered charge", async (t) => {
   let offline = false;
   const d = await deskWorld({
-    env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" },
+    env: { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" },
     submit: (send) => async (request) => {
       if (offline) throw new Error("offline before broadcast");
       return send(request);

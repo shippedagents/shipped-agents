@@ -15,7 +15,7 @@ import { openStore } from "../src/store.ts";
 import { createWorker } from "../src/worker.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
-const meter = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" };
+const meter = { SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" };
 const brief = "Check the documentation and cite each source.";
 const task = { product: "run", mode: "task", minutes: 8, brief };
 const fixed = { product: "run", docsUrl: "https://docs.example.com/", brief };

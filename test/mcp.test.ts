@@ -15,7 +15,7 @@ import { deskHiring, quoteView, remoteHiring, type Hiring } from "../src/hiring.
 import { createMcpServer, mountMcp, MCP_VERSION, NO_KEYS, type McpOptions, type Verify } from "../src/mcp.ts";
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
-import { fakeDesk, recording, SPECIALIST_WALLET } from "./fake-desk.ts";
+import { fakeDesk, recording, SPECIALIST_WALLET, registryNode } from "./fake-desk.ts";
 import { hireWorld } from "./hire-world.ts";
 
 type Result = { content: { type: string; text: string }[]; isError?: boolean };
@@ -469,7 +469,7 @@ test("MCP plans and quotes one-off tasks with an included API limit and no docs 
 });
 
 test("commission_run checks task pricing and refuses a changed budget, skills or mode on resume", async () => {
-  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent" } });
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" } });
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
   const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit: "1" });
   const mcp = await connected({ client: shipped, signing: { address: signer.address, limit: 1_000_000n } });
@@ -500,12 +500,14 @@ test("commission_run checks task pricing and refuses a changed budget, skills or
   assert.equal(desk.payments.length, 1);
 });
 
-test("MCP shows a specialist's exact ceiling and honors the approved terms on resume", async () => {
-  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent" } });
+test("MCP shows a specialist's exact ceiling and honors the approved terms on resume", async (t) => {
+  const desk = fakeDesk({ env: { SA_PRICE_RUN_MINUTE: "0.10", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" } });
   const agents = ["12", "13"].map(agentId => ({ agentId, free: true, takes: ["run"] }));
   desk.tamper.intercept = request => new URL(request.url).pathname === "/v1/agents" ? Response.json({ agents }) : undefined;
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
-  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit: "1.250001" });
+  const node = await registryNode();
+  t.after(() => node.close());
+  const shipped = createClient({ desk: "https://desk.test", wallet: signer.wallet, fetch: desk.fetch, limit: "1.250001", rpc: node.url });
   const mcp = await connected({ client: shipped, signing: { address: signer.address, limit: 1_250_001n }, hiring: remoteHiring("https://desk.test", desk.fetch) });
   const brief = "Summarize last week's exchange prices with sources.";
   const specialist = { agent: "13", fee: "0.200001", brief: "Compare the closing prices for the last two Fridays." };

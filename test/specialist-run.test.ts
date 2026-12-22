@@ -20,7 +20,7 @@ import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { fakeDesk, recording } from "./fake-desk.ts";
 import { mockSeller, offer, publicDns } from "./tool-world.ts";
 
-const env = { SA_PRICE_RUN_MINUTE: "0.30", SA_RUN_PAYOUT: "agent" };
+const env = { SA_PRICE_RUN_MINUTE: "0.30", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" };
 const specialist = { agent: "13", fee: "1.20", brief: "Verify the Q4 growth outlook on page seven of the published filing." };
 const order = { product: "run", mode: "task", minutes: 12, brief: "Check my watchlist before the bell. Flag the outlook change and verify it.", specialist } as const;
 
@@ -100,7 +100,9 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     if (url.pathname === `/agents/${specialistId}/data.json`) return Response.json({ agentId: specialistId, identity: { wallet: second.account.address } });
     return fetcher(input, init);
   };
-  for (const scenario of ["used", "skipped", "declined", "parent failed"] as const) await t.test(scenario, async () => {
+  // "unverified": the lead buys data as in "used", but the desk's books no longer show that purchase settled as claimed.
+  for (const scenario of ["used", "skipped", "declined", "parent failed", "unverified"] as const) await t.test(scenario, async () => {
+    const buys = scenario === "used" || scenario === "unverified";
     const payer = await d.client(5000000n);
     const client = createClient({ desk: d.config.publicUrl, chainId: 31337, rpc: d.w.url, wallet: payer, fetch: fetchDesk, limit: "5" });
     const request = { ...order, client: payer.address, specialist: { ...specialist, agent: specialistId }, apiBudget: "0.2", skills: [id] };
@@ -127,7 +129,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
           const out = await invokeTool(run, "deliver", findings);
           return ended(out.ok ? "delivered" : "deadline");
         }
-        if (scenario === "used") {
+        if (buys) {
           const data = { url: "https://data.example.com/filings", purpose: "Find the changed filing", skill: id };
           const first = await invokeTool(run, "http_request", data);
           const again = await invokeTool(run, "http_request", data);
@@ -147,9 +149,21 @@ test("one customer authorization funds two distinct agents and a paid data sourc
         return ended(out.ok ? "delivered" : "deadline");
       },
     };
+    // The desk checks the claimed purchases against its books when the run is delivered. Only then do they disagree.
+    const delivered: typeof d.desk.hooks.delivered = async (...args) => {
+      if (scenario !== "unverified") return d.desk.hooks.delivered(...args);
+      const ledger = d.books(lead.row.agent_id);
+      const real = ledger.payments;
+      ledger.payments = (filter) => real(filter).map((entry) => ({ ...entry, tx: `0x${"ab".repeat(32)}` }));
+      try {
+        return await d.desk.hooks.delivered(...args);
+      } finally {
+        ledger.payments = real;
+      }
+    };
     const worker = createWorker({
       config: d.config, store: d.store, chains: d.chains, books: d.books, policy: d.policy, enclave: d.enclave,
-      pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: d.desk.hooks, clock: () => at,
+      pool: { get: (id) => agents.get(String(id)) ?? null, all: () => [...agents.values()] }, hooks: { ...d.desk.hooks, delivered }, clock: () => at,
       skills: (task, terms) => d.seatSkills.load(task, terms), products: () => [], seatGate: () => assert.fail("not a seat"),
       net: () => guard({ resolve: publicDns, transport: shop.handler }), driver,
     });
@@ -159,7 +173,7 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     const row = d.store.tasks.get(task.id)!;
     assert.equal(row.state, scenario === "parent failed" ? "failed" : "delivered", row.error ?? JSON.stringify(checks));
     assert.deepEqual(checks, [
-      ...(scenario === "used" ? [200, 402] : []),
+      ...(buys ? [200, 402] : []),
       ...(scenario === "skipped" ? [] : [["deliver"], false, undefined, false, scenario !== "declined", true]),
     ]);
     assert.equal(attempts, scenario === "skipped" ? 0 : 1);
@@ -173,6 +187,12 @@ test("one customer authorization funds two distinct agents and a paid data sourc
     assert.equal(d.till.forTask(task.id).length, 1);
     if (scenario === "parent failed") {
       assert.deepEqual(delta, [0n, 0n, 0n, 0n, 0n, 0n]);
+      return;
+    }
+    if (scenario === "unverified") {
+      // A reimbursement the books cannot confirm stops the whole charge: the payer gets everything back.
+      assert.deepEqual(delta, [-200000n, 0n, 200000n, 0n, 0n, 0n]);
+      assert.equal(d.till.forTask(task.id)[0]!.refunded, "5000000");
       return;
     }
     const used = scenario === "used";
