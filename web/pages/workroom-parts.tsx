@@ -5,6 +5,7 @@ import type { WorkroomPart } from "../../src/envelope.ts";
 import type { CheckResult, EvidenceFile } from "../../src/lines.ts";
 import type { Check } from "../../src/quote.ts";
 import type { RunnerPart } from "../../src/runner/part.ts";
+import type { Egress } from "../../src/runner/wire.ts";
 import type { RunnerForm, RunnerOffer } from "../runner.ts";
 import type { Shown } from "../types.ts";
 import type { CheckForm, InputFile } from "../workroom.ts";
@@ -544,7 +545,7 @@ export function WorkroomStepOne({ step, terms }: { step: WorkroomStep; terms: Pi
 }
 
 /** Why the test machine refused a connection, in the client's words: every reason the runner reports. */
-const REFUSED: Record<string, string> = {
+const REFUSED: Record<Egress["refused"][number]["reason"], string> = {
   not_listed: "not on this hire's list",
   private_address: "a private address",
   own_address: "an address of the test machine or its network",
@@ -556,6 +557,7 @@ const REFUSED: Record<string, string> = {
   bad_request: "a request the machine does not take",
   name_mismatch: "the connection named another host",
   proof: "the site's proof file was missing or did not name your wallet",
+  no_ipv4: "the host has no IPv4 address, and the test machine reaches sites over IPv4 only",
 };
 const KIND: Record<EvidenceFile["kind"], string> = { screenshot: "Screenshot", video: "Video", log: "Log", manifest: "List of files" };
 const times = (n: number) => (n === 1 ? "once" : `${n.toLocaleString("en-GB")} times`);
@@ -605,7 +607,7 @@ function Network({ egress }: { egress: NonNullable<RunnerPart["egress"]> }) {
                   {r.host}
                   {r.port && r.port !== 443 ? `:${r.port}` : ""}
                 </span>
-                , {REFUSED[r.reason] ?? r.reason}, {times(r.count)}
+                , {REFUSED[r.reason as keyof typeof REFUSED] ?? r.reason}, {times(r.count)}
               </li>
             ))}
           </ul>

@@ -68,6 +68,7 @@ const REFUSED: Record<string, string> = {
   runner_needed: "Workrooms on this desk run on the test machine",
   runner_client_limit: "This wallet has reached today's limit of test machine hires",
   runner_desk_limit: "The test machine has taken all its hires for today",
+  runner_metered: "A run on the test machine is fixed-price for now",
   no_evidence: "No evidence to download",
 };
 

@@ -378,6 +378,11 @@ function roomProblems(build: Build, config: Pick<DeskConfig, "workroom"> & Parti
   if (oneOff(build) && build.run.specialist) errors.workroom = "Turn off the workroom or remove the specialist under Terms.";
   else if (config.runner && !config.runner.live) errors.workroom = "Shipped's test machine, where this desk runs every workroom, is offline right now. Ask again in a few minutes, or turn the workroom off.";
   else if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
+  // The meter would count the wait for the test machine and the time its evidence takes, so runs there are fixed-price.
+  if (config.runner && build.product === "run" && build.run.minutes !== undefined) {
+    if (oneOff(build)) errors.workroom ??= "A one-off task is billed by the minute, which the test machine does not take yet. Turn the workroom off.";
+    else errors.minutes = "A run on the test machine is fixed-price for now. Choose Fixed price.";
+  }
   const files = inputsProblem(build.inputs);
   if (files) errors.inputs = files;
   const checks = build.product === "job" ? checksProblem(build.job.checks) : null;

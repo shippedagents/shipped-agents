@@ -70,7 +70,7 @@ test("hire run asks for the sites, hosts, browser and secrets it is given, reads
     assert.equal(await t.run(hireRun("--site", "app.example.com", "--host", "api.app.example.com", "--browser", "--secret", "DEPLOYER_KEY", "--secret", `STAGING_PASSWORD=@${file}`)), EXIT.ok, t.text());
     const { hire } = JSON.parse(t.out.find((line) => line.startsWith("{"))!) as { hire: { quote: { quoteId: string; private: { runner: unknown } } } };
     const quoteId = hire.quote.quoteId;
-    assert.deepEqual(hire.quote.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY", "STAGING_PASSWORD"] });
+    assert.deepEqual(hire.quote.private.runner, { sites: ["app.example.com"], hosts: ["api.app.example.com"], browser: true, secrets: ["DEPLOYER_KEY", "STAGING_PASSWORD"], wait: 600 });
     assert.deepEqual(h.files!.secrets!.reveal(quoteId), { DEPLOYER_KEY: KEY, STAGING_PASSWORD: PASSWORD }, "the file's text without its final line break");
     const order = t.requests;
     assert.ok(order.indexOf(`PUT /v1/quotes/${quoteId}/secrets/STAGING_PASSWORD`) < order.indexOf(`POST /v1/quotes/${quoteId}/pay`), order.join("\n"));
@@ -118,6 +118,10 @@ test("the test machine's flags are refused before anything is quoted, and a valu
     const seat = terminal(me.key);
     assert.equal(await seat.run(["hire", "seat", "--brief", BRIEF, "--test-machine", "--yes", "--max", "50"]), EXIT.usage);
     assert.match(seat.text(), /A seat has no test machine/);
+    const metered = terminal(me.key);
+    assert.equal(await metered.run(hireRun("--test-machine", "--minutes", "30")), EXIT.usage);
+    assert.match(metered.text(), /--minutes does not go with the test machine yet: a run there is fixed-price/);
+    assert.deepEqual(metered.requests.filter((r) => r === "POST /v1/quotes"), [], "nothing was quoted");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -128,7 +132,7 @@ test("--workroom alone, on a desk whose workrooms run on its test machine, asks 
   const t = terminal(me.key);
   assert.equal(await t.run(hireRun()), EXIT.ok, t.text());
   const { hire } = JSON.parse(t.out.find((line) => line.startsWith("{"))!) as { hire: { quote: { private: { runner: unknown } } } };
-  assert.deepEqual(hire.quote.private.runner, { sites: [], hosts: [], browser: false, secrets: [] });
+  assert.deepEqual(hire.quote.private.runner, { sites: [], hosts: [], browser: false, secrets: [], wait: 600 });
   assert.match(t.text(), /^  - Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so\. Its network reaches the public code hosts only\.$/m);
 });
 
@@ -137,7 +141,7 @@ test("--test-machine alone asks for the machine with the public code hosts only"
   const t = terminal(me.key);
   assert.equal(await t.run(hireRun("--test-machine")), EXIT.ok, t.text());
   const { hire } = JSON.parse(t.out.find((line) => line.startsWith("{"))!) as { hire: { quote: { private: { runner: unknown } } } };
-  assert.deepEqual(hire.quote.private.runner, { sites: [], hosts: [], browser: false, secrets: [] });
+  assert.deepEqual(hire.quote.private.runner, { sites: [], hosts: [], browser: false, secrets: [], wait: 600 });
 });
 
 test("a runner hire picked up again asks for its test secrets again, and sends only those the desk does not hold", async () => {

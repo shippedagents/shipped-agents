@@ -31,8 +31,12 @@ refuses the quote with `runner_unavailable`.
 
 Limits: 200 commands, 300 browser steps and two hours, within the hire's own time. `/v1/config` gives the desk's own.
 
-The test machine runs one hire at a time. When it is busy, your work waits for it, up to 10 minutes by default. The
-quote counts that wait in the time the work needs, and the report says how long the work waited.
+The test machine runs one hire at a time. When it is busy, your work waits for it, up to the wait your quote names (10
+minutes by default). The quote counts that wait in the time the work needs, and the report says how long the work
+waited.
+
+A run on the test machine is fixed-price for now. A quote that also asks for `minutes`, including a one-off task, is
+refused with `runner_metered`, since the meter would count the wait for the machine and the time its evidence takes.
 
 ## Ask for a quote
 
@@ -191,7 +195,8 @@ The test machine's network is a proxy that holds every hire to these rules:
 - It checks that each connection's TLS name, or its Host header for plain HTTP, is the host the connection was opened
   for, so a listed name cannot carry a connection to another host.
 - It refuses any address on the test machine's own network, and the public address the machine reaches the internet
-  from.
+  from. A host is refused when any address it lists is one of these.
+- It connects over IPv4 only. A host with no IPv4 address is refused, so no server learns the machine's IPv6 network.
 - It limits how many connections a hire opens and how many bytes it sends and receives.
 
 ## What you get
@@ -244,9 +249,11 @@ the proxy above. The virtual machine and its disks are deleted when the work end
 | A site is not shown as yours | `site_unproven`, naming the site. |
 | A credential is missing | `secrets_missing` when you accept or pay. |
 | The test machine offers less right now | `runner_browser_off`, `runner_network_off` or `runner_secrets_off`: ask without that part. |
+| A run on the test machine asks for `minutes` | `runner_metered`. Ask at the fixed price, without `minutes`. |
 | Too many hires on the test machine | `runner_client_limit` for one wallet in a day, `runner_desk_limit` for the desk. Ask again later. |
 | The test machine is busy with another hire when your work starts | The work waits for it, up to 10 minutes by default, and that wait comes out of the work's time. The report says how long it waited. |
-| A site's proof file is gone, or the site is down, when the work starts | The work does not start. A job is delivered with the reason, for your reviewer to rule on; a run ends as failed. |
+| A site's proof file is gone, or no longer names your wallet, when the work starts | The work does not start. A job is delivered with the reason, for your reviewer to rule on; a run ends as failed and its payment goes back. |
+| The test machine cannot resolve or reach a site when the work starts | Shipped's failure, not yours: a run's payment goes back; a job is given up and your payment credited back. |
 | The test machine did not come back in time for the work | The workroom could not be started. A run's payment goes back; a job is given up and your payment credited back. |
 | The test machine went offline during the work | The workroom failed during the work. The commands and steps that ran are in the record. Then the same refund. |
 | The work ran out of time before its evidence was collected | The report attaches no evidence and says why: "The workroom stopped before its evidence could be collected." The commands and steps that ran are in the record. |

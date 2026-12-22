@@ -542,6 +542,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
   const machine = machineOf(io, values);
+  if (values.minutes !== undefined && machine.runner) throw new Usage("--minutes does not go with the test machine yet: a run there is fixed-price, since the meter would count the wait for the machine and the time its evidence takes. Leave out --minutes.");
   if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
   if (product === "seat" && machine.runner) throw new Usage("A seat has no test machine: --test-machine, --site, --host, --browser and --secret go with hire job or hire run.");
   const capFlags = { model: values["model-cap"], spend: values["spend-cap"], allSeats: values["all-seats-cap"] };
@@ -1456,6 +1457,7 @@ the full payment.
   --specialist-brief <text>
                         The exact instructions for the specialist, 20 to 1,500 characters.
   --minutes <limit>     Where runMeter is offered, prepay this many minutes and get unused minutes back on delivery.
+                        Not with a workroom on the test machine, where a run is fixed-price for now.
   --docs <url>          Your product's public docs. The agent starts there and nowhere else.
   --brief <text>        What to deliver or what to try, 20 to 1,500 characters.
   --max <ceiling>       The most you allow it to cost, in USDG. Needed with --yes or without a terminal; in a
@@ -1473,7 +1475,7 @@ the full payment.
   --test-machine        Run the workroom on Shipped's test machine, outside the attested enclave, with network to
                         the public code hosts, such as github.com and registry.npmjs.org. Only where /v1/config shows
                         runner, where every workroom runs there without it. --site, --host, --browser and --secret
-                        ask for it too.
+                        ask for it too. A run on it is fixed-price for now: leave out --minutes and --mode task.
   --site <host>         A site of yours the agent opens as pages and tests, such as app.example.com. It must serve
                         https://<host>/.well-known/shipped-agents.txt with your wallet's address on a line of its own,
                         when you ask for the quote and when the work starts. Repeat for more, up to 5.
