@@ -464,10 +464,13 @@ test("no workroom is taken until a beat answer names the IPv4 address the desk s
   const first = openOf();
   h.desk.offer(first);
   await h.desk.waitFor(() => h.desk.beats.length >= 3);
-  // An IPv6 address alone is not enough: the router's IPv4 is what a workroom could reach.
-  h.desk.seeFrom("2a01:4f8:aa:bb::1");
-  const count = h.desk.beats.length;
-  await h.desk.waitFor(() => h.desk.beats.length >= count + 2);
+  // An IPv6 address alone is not enough: the router's IPv4 is what a workroom could reach. Nor is an IPv4 address off
+  // the public internet, which is a proxy's or the LAN's.
+  for (const seen of ["2a01:4f8:aa:bb::1", "10.1.2.3", "100.64.0.9", "127.0.0.1", "::ffff:192.168.1.1"]) {
+    h.desk.seeFrom(seen);
+    const count = h.desk.beats.length;
+    await h.desk.waitFor(() => h.desk.beats.length >= count + 2);
+  }
   assert.equal(h.vms.setups.length, 0, "no VM while no IPv4 address is seen");
   assert.ok(h.desk.beats.every((b) => !b.accepting && b.why === SEEN_MISSING));
   assert.ok(h.log.lines.some((l) => l.event === "open_left" && l.instance === first.instance && l.why === SEEN_MISSING));
@@ -539,11 +542,11 @@ test("a boot check starts one VM with no network and no work, reads its guest's 
     start: async (job) => {
       mkdirSync(job.dir, { recursive: true });
       writeFileSync(join(job.dir, "console.log"), "a kernel that never got far\n");
-      return { pid: 2, started: "now", control: new Promise(() => {}), exited: new Promise(() => {}), console: join(job.dir, "console.log"), destroy: async () => void (stopped = true) };
+      return { pid: 2, started: "now", control: new Promise(() => {}), exited: new Promise(() => {}), console: join(job.dir, "console.log"), said: () => "a line from the launcher", destroy: async () => void (stopped = true) };
     },
   };
   const kept = join(dir, "boot-console.log");
-  await assert.rejects(bootCheck(never, join(dir, "never"), { keep: kept, times: { bootMs: 100, setupMs: 100 } }), /^Error: The VM did not connect within 0\.1 s\.$/);
+  await assert.rejects(bootCheck(never, join(dir, "never"), { keep: kept, times: { bootMs: 100, setupMs: 100 } }), /^Error: The VM did not connect within 0\.1 s\. vfkit said: a line from the launcher$/);
   assert.equal(stopped, true);
   assert.equal(readFileSync(kept, "utf8"), "a kernel that never got far\n", "its console log is kept to read");
 });

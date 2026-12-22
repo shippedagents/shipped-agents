@@ -9,12 +9,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { build } from "esbuild";
 import { bundleRunner } from "../ops/runner-bundle.ts";
-import { BUNDLE_NAME, homeOf, jobDir, type Home } from "../runner/home.ts";
+import { bootOf, BUNDLE_NAME, homeOf, jobDir, type Home } from "../runner/home.ts";
+import { addImage } from "../runner/images.ts";
 import { loadKeys, makeKeys } from "../runner/keys.ts";
 import { vfkitArgs } from "../runner/launcher.ts";
 import { programArguments } from "../runner/plist.ts";
 import { DENIED, realPaths, sandboxProfile, type SandboxPaths } from "../runner/sandbox.ts";
 import { scriptedDesk } from "./runner-desk.ts";
+import { imageDir } from "./runner-image-dir.ts";
 
 /**
  * The runner's sandbox (runner/sandbox.ts): the profile's text, then on macOS the profile itself under sandbox-exec,
@@ -39,7 +41,11 @@ after(() => {
  */
 function sandboxed() {
   const scratch = realpathSync(mkdtempSync("/tmp/sar-sb-"));
-  cleanups.push(() => rmSync(scratch, { recursive: true, force: true }));
+  cleanups.push(() => {
+    // An installed image is read-only, as the runner keeps it.
+    spawnSync("/bin/chmod", ["-R", "u+w", scratch]);
+    rmSync(scratch, { recursive: true, force: true });
+  });
   const user = join(scratch, "u");
   const home = homeOf({}, user);
   for (const dir of [home.jobs, home.images, home.tmp, home.logs, home.app]) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -210,4 +216,21 @@ test("the bundled runner serves a scripted desk under the profile, launchd's way
   assert.equal(state.runner, null, "the state file was written on the way out");
   const events = readFileSync(join(home.logs, "runner.log"), "utf8").trim().split("\n").map((line) => (JSON.parse(line) as { event: string }).event);
   assert.deepEqual([events[0], events.at(-1)], ["runner_started", "runner_stopped"]);
+});
+
+test("the bundled runner's boot check runs under the profile: its folder and record in the jobs folder, through to vfkit, which stops at an empty kernel", { ...BOUNDED, skip: (SKIP || !existsSync(VFKIT)) && "macOS with vfkit" }, async () => {
+  const { scratch, user, home } = sandboxed();
+  const bundle = await bundleRunner(join(home.app, BUNDLE_NAME));
+  // The installed image checks out; its empty kernel is where vfkit stops, before any VM exists.
+  const { id } = imageDir(join(scratch, "ci"), { kernel: Buffer.alloc(0) });
+  await addImage(join(scratch, "ci"), home.images);
+  writeFileSync(home.config, `${JSON.stringify({ image: id, cpus: 1, memoryMiB: 1024 })}\n`);
+  const run = inSandbox(home, user, [process.execPath, bundle, "boot"]);
+  const said = run.stdout + run.stderr;
+  assert.equal(run.status, 1, said);
+  assert.match(run.stdout, new RegExp(`^Booting image ${id} as `));
+  assert.doesNotMatch(said, /operation not permitted|EPERM|EACCES/i, "nothing the boot check writes is closed to it");
+  assert.match(run.stderr, /^vfkit exited as soon as it started: \S|The VM stopped before it connected\. vfkit said: \S/m, "the failure is vfkit's own");
+  const { dir, record } = bootOf(home);
+  assert.deepEqual([existsSync(dir), existsSync(record)], [false, false], "the check leaves nothing in the jobs folder");
 });

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { pause } from "./clock.ts";
@@ -75,6 +75,8 @@ export async function clearLeftovers({ state, jobs, processStart, log, termMs }:
     log("warn", "leftover_vm_stopped", { instance: vm.instance, pid: vm.pid });
     stopped++;
   }
+  // A boot check cut short leaves its VM recorded beside its folder: stopped before the folder goes.
+  await stopRecorded(join(jobs, "boot-check.json"), processStart, log);
   let folders = 0;
   let names: string[] = [];
   try {
@@ -88,4 +90,24 @@ export async function clearLeftovers({ state, jobs, processStart, log, termMs }:
   }
   if (folders) log("warn", "leftover_folders_deleted", { folders });
   return { stopped, folders };
+}
+
+/**
+ * Stops the VM a boot check recorded in `record`, if it still runs, and drops the record. Throws when it does not stop.
+ */
+export async function stopRecorded(record: string, processStart: ProcessStart, log?: Log): Promise<void> {
+  if (!existsSync(record)) return;
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(record, "utf8"));
+  } catch {
+    // A record cut off mid-write names no VM.
+    value = null;
+  }
+  const parsed = z.strictObject({ pid: z.number().int().positive(), started: z.string().min(1) }).safeParse(value);
+  if (parsed.success && (await alive(parsed.data, processStart))) {
+    if (!(await stopProcess(parsed.data, processStart))) throw new Error(`The VM of an earlier boot check (vfkit, pid ${parsed.data.pid}) did not stop. Stop it by hand, then start again.`);
+    log?.("warn", "boot_vm_stopped", { pid: parsed.data.pid });
+  }
+  rmSync(record, { force: true });
 }

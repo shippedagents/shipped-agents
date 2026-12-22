@@ -1,17 +1,16 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { zstdCompressSync } from "node:zlib";
 import { parseRunnerKeys } from "../src/runner/wire.ts";
 import { main, parseMaps } from "../runner/cli.ts";
 import { configSchema, deskRefusal, diskRefusal, loadConfig, machineRefusal, RUNNER_USER } from "../runner/config.ts";
 import { homeOf, jobDir, socketsOf } from "../runner/home.ts";
-import { addImage, imageCheck, imageIdOf, removeImage, verifyImage } from "../runner/images.ts";
+import { addImage, imageCheck, removeImage, verifyImage } from "../runner/images.ts";
+import { imageDir } from "./runner-image-dir.ts";
 import { loadKeys } from "../runner/keys.ts";
 import { CMDLINE, vfkitArgs, vfkitLauncher } from "../runner/launcher.ts";
 import { logger, memoryLog } from "../runner/log.ts";
@@ -34,7 +33,6 @@ const scratch = () => {
   dirs.push(dir);
   return dir;
 };
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const MAC = { cores: 12, memory: 24 * 2 ** 30 };
 
 test("the settings take an https desk origin, one slot, and no VM bigger than half the cores or a quarter of the memory", () => {
@@ -107,22 +105,6 @@ test("keys are made once, readable by this user only, and the desk secret is pri
   chmodSync(keys, 0o700);
   assert.equal(loadKeys(keys).pinned, pinned);
 });
-
-/** A VM image as CI ships it: its four files and SHA256SUMS, the root file system compressed when asked. */
-function imageDir(dir: string, { zstd = false, rootfs = randomBytes(1 << 20) } = {}) {
-  mkdirSync(dir, { recursive: true });
-  const files: Record<string, Buffer> = { "rootfs.img": rootfs, vmlinux: randomBytes(4096), "initrd.img": randomBytes(2048), "image.json": Buffer.from('{"debian":"bookworm"}') };
-  for (const [name, bytes] of Object.entries(files)) if (!(zstd && name === "rootfs.img")) writeFileSync(join(dir, name), bytes);
-  const sums = Object.entries(files).map(([name, bytes]) => `${sha(bytes)}  ${name}\n`);
-  if (zstd) {
-    const packed = zstdCompressSync(files["rootfs.img"]!);
-    writeFileSync(join(dir, "rootfs.img.zst"), packed);
-    sums.push(`${sha(packed)}  rootfs.img.zst\n`);
-  }
-  const text = Buffer.from(sums.join(""));
-  writeFileSync(join(dir, "SHA256SUMS"), text);
-  return { id: imageIdOf(text), files };
-}
 
 test("an image is installed read-only under the SHA-256 of its SHA256SUMS, and one that does not match is refused", async () => {
   const dir = scratch();

@@ -9,7 +9,7 @@ import { pause, wallClock } from "./clock.ts";
 import { loadConfig, loopbackDesk, RUNNER_USER, saveConfig, serveRefusal } from "./config.ts";
 import { deskClient } from "./desk.ts";
 import { systemPolicy } from "./egress.ts";
-import { BUNDLE_NAME, homeOf, LABEL, type Home } from "./home.ts";
+import { bootOf, BUNDLE_NAME, homeOf, LABEL, type Home } from "./home.ts";
 import { addImage, imageCheck, verifyImage } from "./images.ts";
 import { loadKeys, makeKeys, KEY_FILES } from "./keys.ts";
 import { vfkitLauncher } from "./launcher.ts";
@@ -20,7 +20,7 @@ import { DAEMON_PLIST, describe, installPlan, plistArguments, plistPath, plistTe
 import { bootCheck } from "./room.ts";
 import { realPath, realPaths, sandboxProfile } from "./sandbox.ts";
 import { runnerService } from "./service.ts";
-import { alive, clearLeftovers, readState, stopProcess, writeState } from "./state.ts";
+import { alive, clearLeftovers, readState, stopRecorded, writeState } from "./state.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `shipped-runner runs Shipped Agents workrooms in VMs on this Mac.
@@ -187,8 +187,9 @@ async function doctor(home: Home, withDesk: boolean, env: NodeJS.ProcessEnv, io:
 }
 
 /**
- * Boots the installed image once, as the user and in the sandbox this runs as. The VM's pid is kept in boot.json while
- * it runs, so a check that was cut short has its VM stopped by the next one; its console log is kept in the logs.
+ * Boots the installed image once, as the user and in the sandbox this runs as. Its folder and the record of its VM are
+ * in the jobs folder, the one the sandbox lets the runner write; a check cut short has its VM stopped by the next one,
+ * or by `serve` when it starts. Its console log is kept in the logs.
  */
 async function boot(home: Home, env: NodeJS.ProcessEnv, io: Io, user: string): Promise<number> {
   const config = loadConfig(home.config, thisMac, { testDesk: env.SHIPPED_RUNNER_TEST_DESK === "1" });
@@ -199,13 +200,9 @@ async function boot(home: Home, env: NodeJS.ProcessEnv, io: Io, user: string): P
   const launcher = vfkitLauncher({ vfkit: config.vfkit, image, cpus: config.cpus, memoryMiB: config.memoryMiB, workDiskMiB: config.workDiskMiB, rootDiskMiB: config.rootDiskMiB, processStart });
   const refused = await launcher.refusal();
   if (refused) throw new Error(refused);
-  const record = join(home.root, "boot.json");
-  const dir = join(home.root, "boot");
-  if (existsSync(record)) {
-    const left = JSON.parse(readFileSync(record, "utf8")) as { pid: number; started: string };
-    if (!(await stopProcess(left, processStart))) throw new Error(`The VM of an earlier check (vfkit, pid ${left.pid}) did not stop.`);
-    rmSync(record, { force: true });
-  }
+  const { dir, record } = bootOf(home);
+  mkdirSync(home.jobs, { recursive: true, mode: 0o700 });
+  await stopRecorded(record, processStart);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(home.logs, { recursive: true, mode: 0o700 });
   const kept = join(home.logs, "boot-console.log");
