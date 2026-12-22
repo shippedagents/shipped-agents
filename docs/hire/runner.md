@@ -247,6 +247,7 @@ the proxy above. The virtual machine and its disks are deleted when the work end
 | A workroom quote without `runner` on a desk with the test machine | `runner_needed`. Add `runner`; the CLI, the library and the web app add it for you. |
 | A host is not one of your sites or under one | `host_outside_sites`, naming the host. The CLI and the library refuse it before they ask. |
 | A site is not shown as yours | `site_unproven`, naming the site. |
+| A site has no IPv4 address | `site_unproven`, saying so: the test machine reaches sites over IPv4 only. Give the site an A record, then ask again. Nothing was signed. |
 | A credential is missing | `secrets_missing` when you accept or pay. |
 | The test machine offers less right now | `runner_browser_off`, `runner_network_off` or `runner_secrets_off`: ask without that part. |
 | A run on the test machine asks for `minutes` | `runner_metered`. Ask at the fixed price, without `minutes`. |
