@@ -12,7 +12,7 @@ import { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { CODE_HOSTS, egressSchema, PROOF_PATH } from "../src/runner/wire.ts";
 import { EGRESS_LIMITS, egressProxy, parseHead, type Policy } from "../runner/egress.ts";
-import { INTERFACES_MS, NO_OWN, ownAddresses } from "../runner/own.ts";
+import { INTERFACES_MS, NO_OWN, ownAddresses, V6_PREFIX } from "../runner/own.ts";
 import { proveSite } from "../runner/room.ts";
 import { helloName } from "../runner/sni.ts";
 
@@ -434,19 +434,21 @@ const home = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
   en1: [{ address: "81.2.69.161", netmask: "255.255.255.252", family: "IPv4", mac: "aa:bb:cc:00:00:02", internal: false, cidr: "81.2.69.161/30" }],
 });
 
-test("the Mac's own networks are each interface's IPv4 subnet and IPv6 prefix, never narrower than a /64", () => {
+test("the Mac's own networks are each interface's IPv4 subnet and IPv6 prefix, never narrower than a /56", () => {
+  assert.equal(V6_PREFIX, 56);
   const own = ownAddresses({ interfaces: home });
-  for (const address of ["192.168.1.99", "2a02:db0:1:2::1", "2a02:db0:1:2:ffff:ffff:ffff:ffff", "2a02:db0:9:9:1234::9", "81.2.69.163", "::ffff:81.2.69.160"]) assert.equal(own.has(address), true, address);
-  for (const address of ["192.168.2.1", "2a02:db0:1:3::1", "2a02:db0:1:1:ffff:ffff:ffff:ffff", "2a02:db0:9:a::7", "81.2.69.164", "93.184.216.34", "not an address"]) assert.equal(own.has(address), false, address);
-  // Loopback's ::1, widened to ::/64, would hold every IPv4-mapped address, and so every IPv4 address there is.
+  // The LAN's /64 and the /128 the Mac was handed each stand for their /56: the router may number other networks from it.
+  for (const address of ["192.168.1.99", "2a02:db0:1:2::1", "2a02:db0:1:2:ffff:ffff:ffff:ffff", "2a02:db0:1:3::1", "2a02:db0:1:0::1", "2a02:db0:1:ff:ffff:ffff:ffff:ffff", "2a02:db0:9:9:1234::9", "2a02:db0:9:a::7", "81.2.69.163", "::ffff:81.2.69.160"]) assert.equal(own.has(address), true, address);
+  for (const address of ["192.168.2.1", "2a02:db0:1:100::1", "2a02:db0:0:ffff:ffff:ffff:ffff:ffff", "2a02:db0:9:100::7", "81.2.69.164", "93.184.216.34", "not an address"]) assert.equal(own.has(address), false, address);
+  // Loopback's ::1, widened to ::/56, would hold every IPv4-mapped address, and so every IPv4 address there is.
   for (const address of ["8.8.8.8", "140.82.121.4", "::ffff:8.8.8.8", "2001:4860:4860::8888"]) assert.equal(own.has(address), false, `${address} is not the Mac's`);
 });
 
-test("the address the desk sees is the Mac's own: IPv4 exactly, IPv6 by its /64, and the latest of each family", () => {
+test("the address the desk sees is the Mac's own: IPv4 exactly, IPv6 by its /56, and the latest of each family", () => {
   const own = ownAddresses({ interfaces: () => ({}) });
   own.seen("86.12.34.56");
   own.seen("2a01:4f8:aa:bb::1");
-  assert.deepEqual(["86.12.34.56", "86.12.34.57", "2a01:4f8:aa:bb:1234::9", "2a01:4f8:aa:bc::1", "2a01:4f8:aa:ba:ffff:ffff:ffff:ffff"].map((a) => own.has(a)), [true, false, true, false, false]);
+  assert.deepEqual(["86.12.34.56", "86.12.34.57", "2a01:4f8:aa:bb:1234::9", "2a01:4f8:aa:bc::1", "2a01:4f8:aa:ba:ffff:ffff:ffff:ffff", "2a01:4f8:aa:1bb::1", "2a01:4f8:ab:bb::1"].map((a) => own.has(a)), [true, false, true, true, true, false, false]);
   own.seen("::ffff:86.12.34.99");
   own.seen(null);
   assert.deepEqual(["86.12.34.99", "86.12.34.56", "2a01:4f8:aa:bb::2"].map((a) => own.has(a)), [true, false, true], "a new IPv4 replaces the old one, and the IPv6 stays");
@@ -472,7 +474,11 @@ test("a name with one of the Mac's own addresses is refused as its own, even bes
     "app.example.com": ["93.184.216.34", "86.12.34.56"],
     "api.app.example.com": ["2a02:db0:1:2::99"],
     "github.com": ["81.2.69.162"],
-    "gitlab.com": ["2a02:db0:1:3::1"],
+    // The next /64 over is in the Mac's /56.
+    "bitbucket.org": ["93.184.216.40", "2a02:db0:1:3::1"],
+    // Listed first or not, the IPv6 address is never dialled.
+    "gitlab.com": ["2a02:db0:1:100::1", "93.184.216.41"],
+    "codeberg.org": ["2a02:db0:1:100::2"],
   };
   const dialled: string[] = [];
   const { proxy, path } = await proxyOn({
@@ -480,27 +486,32 @@ test("a name with one of the Mac's own addresses is refused as its own, even bes
     policy: { ...nowhere, own, resolve: async (host) => (answers[host] ?? []).map((address) => ({ address, family: address.includes(":") ? 6 : 4 })) },
     dial: (address) => (dialled.push(address), connect({ host: "127.0.0.1", port: far.port, allowHalfOpen: true })),
   });
-  for (const host of ["app.example.com", "api.app.example.com", "github.com"]) assert.match(await ask(path, `CONNECT ${host}:443 HTTP/1.1\r\n\r\n`), /^HTTP\/1\.1 403 Forbidden[\s\S]*resolves to this machine, its network or the address it is seen from/, host);
+  for (const host of ["app.example.com", "api.app.example.com", "github.com", "bitbucket.org"]) assert.match(await ask(path, `CONNECT ${host}:443 HTTP/1.1\r\n\r\n`), /^HTTP\/1\.1 403 Forbidden[\s\S]*resolves to this machine, its network or the address it is seen from/, host);
+  assert.match(await ask(path, "CONNECT codeberg.org:443 HTTP/1.1\r\n\r\n"), /^HTTP\/1\.1 403 Forbidden[\s\S]*codeberg\.org has no IPv4 address, and workrooms reach the internet over IPv4 only/);
   assert.deepEqual(dialled, []);
   (await opened(path, "gitlab.com:443")).destroy();
-  assert.deepEqual(dialled, ["2a02:db0:1:3::1"], "the next /64 over is not the Mac's");
+  assert.deepEqual(dialled, ["93.184.216.41"]);
   assert.deepEqual(proxy.summary().refused.map((r) => [r.host, r.reason]), [
     ["app.example.com", "own_address"],
     ["api.app.example.com", "own_address"],
     ["github.com", "own_address"],
+    ["bitbucket.org", "own_address"],
+    ["codeberg.org", "no_ipv4"],
   ]);
 });
 
 test("a site's proof is fetched from the addresses checked once, and a site at one of the Mac's own addresses is refused before any connection", BOUNDED, async () => {
   let lookups = 0;
   const own = ownAddresses({ interfaces: home });
-  // A global address on the Mac's own LAN /64: public, so only the own-address rule refuses it.
+  // A global address on the Mac's own LAN: public, so only the own-address rule refuses it.
   const refused = await proveSite("app.example.com", CLIENT, { ...nowhere, own, resolve: async () => (lookups++, [{ address: "2a02:db0:1:2::5", family: 6 }]) });
   assert.deepEqual(refused, { reason: "own_address", detail: "The proof file at https://app.example.com/.well-known/shipped-agents.txt could not be fetched: app.example.com resolves to this machine, its network or the address it is seen from." });
   assert.equal(lookups, 1);
+  const v6only = await proveSite("app.example.com", CLIENT, { ...nowhere, own, resolve: async () => [{ address: "2a03:2880:f10c:83:face:b00c:0:25de", family: 6 }] });
+  assert.deepEqual(v6only, { reason: "no_ipv4", detail: "The proof file at https://app.example.com/.well-known/shipped-agents.txt could not be fetched: app.example.com has no IPv4 address, and workrooms reach the internet over IPv4 only." });
   // Nothing listens on 443 here: the fetch fails, after one lookup, against the address checked.
   const unreachable = await proveSite("app.example.com", CLIENT, { ...nowhere, ...loopback, resolve: async () => (lookups++, [{ address: "127.0.0.1", family: 4 }]) });
-  assert.equal(unreachable?.reason, "proof");
+  assert.deepEqual([unreachable?.reason, unreachable?.ours], ["connect_failed", true], "a fetch that does not complete is the runner's failure");
   assert.match(unreachable!.detail, /could not be fetched: Could not reach app\.example\.com/);
   assert.equal(lookups, 2, "the guard used the pinned answer and resolved nothing itself");
 });

@@ -5,7 +5,8 @@ import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
  * Addresses a workroom may never reach though they are public: this Mac's own, every network it sits on, and the
  * address the desk sees its beats come from. src/net.ts refuses only what is not on the public internet, so without
  * this a job could open the router's admin page at the network's public IPv4, or any device on the LAN at its global
- * IPv6, which shares the Mac's /64.
+ * IPv6, which shares the Mac's prefix. Workrooms dial IPv4 alone (egress.ts), so the router's internet-side IPv6, which
+ * the runner cannot learn, is never reached; the IPv6 ranges here refuse a host that lists one of the Mac's addresses.
  */
 export interface OwnAddresses {
   /** Whether `address` is this Mac's, on one of its networks, or one it is seen from. */
@@ -16,22 +17,31 @@ export interface OwnAddresses {
 
 /** How long one reading of the interfaces is trusted: an address the Mac takes on counts within this. */
 export const INTERFACES_MS = 2_000;
-/** An IPv6 network as the runner refuses it: hosts share a /64, whatever longer prefix an interface reports. */
-const V6_PREFIX = 64;
+/**
+ * An IPv6 network as the runner refuses it: a home router is delegated a /56 and may number other networks from it, so
+ * the whole /56, whatever longer prefix an interface reports.
+ */
+export const V6_PREFIX = 56;
 
 type Interfaces = () => NodeJS.Dict<NetworkInterfaceInfo[]>;
 
 /** An IPv4 address written as IPv6 (`::ffff:a.b.c.d`), unwrapped; any other address as it is. */
 const unwrap = (address: string) => /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1] ?? address;
 
+/** `address` as plain IPv4, unwrapped from IPv6 if need be, or null when it is not IPv4. */
+export const ipv4Of = (address: string | null | undefined): string | null => {
+  const plain = address ? unwrap(address) : "";
+  return isIP(plain) === 4 ? plain : null;
+};
+
 /**
- * Global unicast IPv6 (2000::/3), the only kind widened to its /64. Any other, widened, could swallow more than a
- * network: ::1 as ::/64 holds every IPv4-mapped address (::ffff:0:0/96), and Node's BlockList checks an IPv4 address
+ * Global unicast IPv6 (2000::/3), the only kind widened to its /56. Any other, widened, could swallow more than a
+ * network: ::1 as ::/56 holds every IPv4-mapped address (::ffff:0:0/96), and Node's BlockList checks an IPv4 address
  * against those too, so every address on the internet would count as the Mac's own.
  */
 const globalV6 = (address: string) => /^[23][0-9a-f]{0,3}:/i.test(address);
 
-/** The subnet an address stands for: an IPv4 address alone, or a global IPv6 address's /64, any other alone. */
+/** The subnet an address stands for: an IPv4 address alone, or a global IPv6 address's /56, any other alone. */
 function addExact(list: BlockList, address: string) {
   const plain = unwrap(address.split("%")[0]!);
   const family = isIP(plain);
@@ -40,7 +50,7 @@ function addExact(list: BlockList, address: string) {
 }
 
 /**
- * Every interface's network: its IPv4 subnet, and its global IPv6 prefix, never narrower than a /64. Loopback and
+ * Every interface's network: its IPv4 subnet, and its global IPv6 prefix, never narrower than a /56. Loopback and
  * other internal interfaces are left out: src/net.ts refuses their addresses already, and ::1 widened would match
  * everything (globalV6). Link-local and unique-local IPv6 stay as the interface reports them; src/net.ts refuses
  * those ranges whole.

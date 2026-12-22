@@ -1,8 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { bundleRunner } from "../ops/runner-bundle.ts";
 
@@ -15,25 +15,30 @@ const BOUNDED = { timeout: 60_000 };
 const SCRIPTS = join(import.meta.dirname, "..", "deploy", "runner", "macos");
 const INSTALL = join(SCRIPTS, "install-user.sh");
 const UNINSTALL = join(SCRIPTS, "uninstall-user.sh");
+const COPY_BACK = join(SCRIPTS, "copy-back.sh");
 const VFKIT = "/opt/homebrew/bin/vfkit";
 const MAC = process.platform === "darwin";
 const has = (tool: string) => spawnSync("/usr/bin/which", [tool]).status === 0;
 const installed = MAC && spawnSync("/usr/bin/id", ["_shippedrunner"]).status === 0;
 const dirs: string[] = [];
 after(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) {
+    // Images are kept read-only, as the runner installs them.
+    spawnSync("/bin/chmod", ["-R", "u+w", dir]);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test("both scripts parse under macOS's bash 3.2 and stop at once on an error", () => {
-  for (const script of [INSTALL, UNINSTALL]) {
+test("the scripts parse under macOS's bash 3.2 and stop at once on an error", () => {
+  for (const script of [INSTALL, UNINSTALL, COPY_BACK]) {
     assert.equal(spawnSync("/bin/bash", ["-n", script]).status, 0, script);
     assert.match(execFileSync("/usr/bin/head", ["-n", "1", script], { encoding: "utf8" }), /^#!\/bin\/bash\n/);
     assert.ok(spawnSync("/usr/bin/grep", ["-qx", "set -euo pipefail", script]).status === 0, `${script} sets -euo pipefail`);
   }
 });
 
-test("shellcheck finds nothing in either script", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
-  const run = spawnSync("shellcheck", [INSTALL, UNINSTALL], { encoding: "utf8" });
+test("shellcheck finds nothing in the scripts", { skip: !has("shellcheck") && "shellcheck is not installed" }, () => {
+  const run = spawnSync("shellcheck", [INSTALL, UNINSTALL, COPY_BACK], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stdout);
 });
 
@@ -65,8 +70,9 @@ test("the install script's dry run makes a hidden user with no admin, no passwor
     "+ dscl . -create /Users/_shippedrunner IsHidden 1",
     "+ dscl . -create /Users/_shippedrunner Password \\*",
     "+ chmod 700 /private/var/_shippedrunner",
+    // Made the runner's while still in the operator's home: once moved, nothing in it is changed recursively.
+    `+ chown -R _shippedrunner:_shippedrunner ${from}`,
     `+ mv ${from} /private/var/_shippedrunner/.shipped-runner`,
-    "+ chown -R _shippedrunner:_shippedrunner /private/var/_shippedrunner/.shipped-runner",
     `+ install -m 755 -o root -g wheel ${realpathSync(VFKIT)} ${prefix}/vfkit`,
     `+ install -m 755 -o root -g wheel ${realpathSync(process.execPath)} ${prefix}/node`,
     `+ install -m 644 -o root -g wheel ${bundle} ${prefix}/shipped-runner.mjs`,
@@ -84,6 +90,7 @@ test("the install script's dry run makes a hidden user with no admin, no passwor
   assert.deepEqual([...at].sort((a, b) => a - b), at, "in this order");
   assert.ok(commands.some((line) => /^\+ dscl \. -create \/Users\/_shippedrunner UniqueID 4\d\d$/.test(line)), "an id under 500");
   assert.equal(commands.some((line) => /admin|GroupMembership|sharing|-passwd/.test(line)), false, "no admin, no shares, no password set");
+  assert.equal(commands.filter((line) => line.startsWith("+ chown -R")).length, 1, "the one recursive chown is of the operator's folder");
   assert.match(run.stdout, /\n(\+ launchctl bootout gui\/\d+\/com\.shippedagents\.runner|  no agent is loaded)\n/);
   assert.match(run.stdout, /A dry run: nothing changed\.\n$/);
   assert.ok(existsSync(join(from, "config.json")), "the folder stayed where it was");
@@ -94,4 +101,76 @@ test("the undo script's dry run on a Mac without the runner's user says there is
   const run = spawnSync("/bin/bash", [UNINSTALL, "--dry-run", "--node", process.execPath], { encoding: "utf8", env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, "The runner's own user is not installed: nothing to undo.\n");
+});
+
+/** A runner's folder as a runner leaves it: its keys, settings and an image, and what it keeps for itself. */
+function runnerFolder(root: string): { src: string; image: string } {
+  const src = join(root, "runner");
+  const image = "ab".repeat(32);
+  mkdirSync(join(src, "keys"), { recursive: true });
+  for (const key of ["sign.pem", "seal.pem", "desk.secret"]) writeFileSync(join(src, "keys", key), `${key}\n`, { mode: 0o600 });
+  writeFileSync(join(src, "config.json"), '{"desk":"https://desk.shippedagents.com"}\n', { mode: 0o600 });
+  mkdirSync(join(src, "images", image), { recursive: true });
+  for (const file of ["rootfs.img", "vmlinux", "initrd.img", "image.json", "SHA256SUMS"]) writeFileSync(join(src, "images", image, file), `${file}\n`, { mode: 0o444 });
+  chmodSync(join(src, "images", image), 0o555);
+  mkdirSync(join(src, "images", ".adding-1234"));
+  writeFileSync(join(src, "state.json"), '{"runner":null,"vms":[{"instance":"x","pid":1,"started":"now"}]}\n');
+  for (const dir of ["jobs/x", "tmp", "app"]) mkdirSync(join(src, dir), { recursive: true });
+  writeFileSync(join(src, "jobs", "x", "root.img"), "");
+  return { src, image };
+}
+
+const copyBack = (src: string, dst: string) => spawnSync("/bin/bash", [COPY_BACK, src, dst, userInfo().username, execFileSync("/usr/bin/id", ["-gn"], { encoding: "utf8" }).trim()], { encoding: "utf8" });
+
+test("the undo copies back only the keys, the settings and the images, each a new file of the operator's, and leaves state, jobs and tmp behind", { skip: !MAC && "macOS" }, () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sar-back-")));
+  dirs.push(root);
+  const { src, image } = runnerFolder(root);
+  const dst = join(root, "back");
+  const run = copyBack(src, dst);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stdout, `  copied 9 files into ${dst}\n`);
+  assert.deepEqual(readdirSync(dst).sort(), ["config.json", "images", "keys"]);
+  assert.deepEqual(readdirSync(join(dst, "keys")).sort(), ["desk.secret", "seal.pem", "sign.pem"]);
+  assert.deepEqual(readdirSync(join(dst, "images")), [image], "a half-added image stays behind");
+  const mode = (path: string) => (statSync(path).mode & 0o777).toString(8);
+  assert.deepEqual([dst, join(dst, "keys"), join(dst, "keys", "sign.pem"), join(dst, "config.json"), join(dst, "images", image), join(dst, "images", image, "rootfs.img")].map(mode), ["700", "700", "600", "600", "555", "444"]);
+  for (const file of ["keys/sign.pem", `images/${image}/rootfs.img`]) {
+    const [from, to] = [statSync(join(src, file)), statSync(join(dst, file))];
+    assert.notEqual(to.ino, from.ino, `${file} is a new file`);
+    assert.deepEqual([to.nlink, to.uid], [1, process.getuid!()]);
+  }
+});
+
+test("the undo refuses a runner's folder with a symlink, a hard link or an odd name where it copies from, and copies nothing", { skip: !MAC && "macOS" }, () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "sar-back-")));
+  dirs.push(root);
+  const outside = join(root, "sudoers");
+  writeFileSync(outside, "a file the runner could not read\n", { mode: 0o440 });
+  const cases: [string, (src: string, image: string) => void, RegExp][] = [
+    ["a hard link to a file outside", (src) => (unlinkSync(join(src, "keys", "sign.pem")), linkSync(outside, join(src, "keys", "sign.pem"))), /keys\/sign\.pem has another hard link; nothing was copied\.$/],
+    ["a hard-linked image file", (src, image) => linkSync(join(src, "images", image, "vmlinux"), join(root, `vmlinux-${Math.random()}`)), /vmlinux has another hard link; nothing was copied\.$/],
+    ["a symlinked settings file", (src) => (unlinkSync(join(src, "config.json")), symlinkSync(outside, join(src, "config.json"))), /config\.json is not a plain file; nothing was copied\.$/],
+    ["a symlinked keys folder", (src) => (rmSync(join(src, "keys"), { recursive: true }), symlinkSync(root, join(src, "keys"))), /keys is not a plain folder; nothing was copied\.$/],
+    ["a symlink in an image", (src, image) => (chmodSync(join(src, "images", image), 0o755), unlinkSync(join(src, "images", image, "rootfs.img")), symlinkSync(outside, join(src, "images", image, "rootfs.img"))), /rootfs\.img is not a plain file; nothing was copied\.$/],
+    ["an odd name in an image", (src, image) => (chmodSync(join(src, "images", image), 0o755), writeFileSync(join(src, "images", image, "two words"), "")), /two words is not a name an image holds; nothing was copied\.$/],
+  ];
+  for (const [what, spoil, refusal] of cases) {
+    const scratch = mkdtempSync(join(root, "case-"));
+    const { src, image } = runnerFolder(scratch);
+    spoil(src, image);
+    const dst = join(scratch, "back");
+    const run = copyBack(src, dst);
+    assert.equal(run.status, 1, what);
+    assert.match(run.stderr.trim(), refusal, what);
+    assert.equal(existsSync(dst), false, `${what}: nothing was made`);
+  }
+  // The folder itself a symlink to a real runner's folder.
+  const real = runnerFolder(mkdtempSync(join(root, "case-"))).src;
+  const linked = join(root, "linked");
+  symlinkSync(real, linked);
+  assert.equal(lstatSync(linked).isSymbolicLink(), true);
+  const run = copyBack(linked, join(root, "back-linked"));
+  assert.match(run.stderr.trim(), /linked is not a plain folder; nothing was copied\.$/);
+  assert.equal(existsSync(join(root, "back-linked")), false);
 });

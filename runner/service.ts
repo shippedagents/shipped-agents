@@ -9,6 +9,7 @@ import type { Home } from "./home.ts";
 import type { VmLauncher } from "./launcher.ts";
 import type { Log } from "./log.ts";
 import { gib, type Awake, type Machine } from "./machine.ts";
+import { ipv4Of } from "./own.ts";
 import { startRoom, type Room, type RoomTimes } from "./room.ts";
 import { writeState, type VmRecord } from "./state.ts";
 
@@ -20,6 +21,8 @@ const ENDED_KEPT = 1_000;
 const LEFT_PAUSE_MS = 5_000;
 /** After one that offered only workrooms already running, which the desk offers until they report opened. */
 const HELD_PAUSE_MS = 1_000;
+/** Why the runner takes no work while the desk does not say the public IPv4 address it sees the runner from. */
+export const SEEN_MISSING = "The desk's last beat answer named no IPv4 address this Mac is seen from, so workrooms could reach the router.";
 /** How long `stop --now` waits for live workrooms to report their end before the runner exits anyway. */
 const STOP_WAIT_MS = 20_000;
 /** A VM's console log is emptied past this size, so a guest that prints without end cannot fill the disk. */
@@ -71,9 +74,14 @@ export function runnerService(deps: ServiceDeps) {
   const exited = new Promise<number>((resolve) => (exit = resolve));
   let tick: NodeJS.Timeout | undefined;
   let beaten!: () => void;
-  /** Settles once the desk answers a beat, and with it says the address this Mac is seen from. */
+  /** Settles once the desk answers a beat. */
   const firstBeat = new Promise<void>((resolve) => (beaten = resolve));
-  let seenWarned = false;
+  /**
+   * The public IPv4 address the desk's last beat answer saw the runner from, which own.ts refuses to workrooms. Without
+   * one the runner cannot keep a workroom off the router's internet side, so it takes no work.
+   */
+  let seenIPv4: string | null = null;
+  let answered = false;
   let watching = false;
   /** Workrooms already stopped for the disk, so each is logged once. */
   const diskStopped = new Set<string>();
@@ -110,33 +118,38 @@ export function runnerService(deps: ServiceDeps) {
     } catch (error) {
       return `The Mac's disk or memory could not be read: ${(error as Error).message.slice(0, 100)}`;
     }
+    if (!seenIPv4) return SEEN_MISSING;
     return null;
   }
 
-  async function beat() {
+  /** Sends a beat; true when its answer lets the runner take work it held back for want of a seen address. */
+  async function beat(): Promise<boolean> {
     const why = await holdBack();
     const answer = await desk.beat({ version: deps.version, image: config.image ?? NO_IMAGE, slots: config.slots, free: Math.max(0, config.slots - rooms.size), accepting: why === null, why: why?.slice(0, 200) ?? null, rooms: [...rooms.keys()].slice(0, 8) }, signal);
     deskImage = answer.image;
     deps.policy.own.seen(answer.seen);
-    if (!answer.seen && !seenWarned) {
-      seenWarned = true;
-      log("warn", "seen_missing", {});
-    }
+    const was = seenIPv4;
+    seenIPv4 = ipv4Of(answer.seen);
+    if (!seenIPv4 && (was || !answered)) log(was ? "error" : "warn", "seen_missing", { seen: answer.seen ?? null });
+    answered = true;
     beaten();
     for (const instance of answer.stale) rooms.get(instance)?.stop("destroyed", "The desk no longer knows this workroom.");
     if (Math.abs(answer.now * 1_000 - Date.now()) > 30_000) log("warn", "clock_skew", { desk: answer.now, here: Math.floor(Date.now() / 1_000) });
+    return why === SEEN_MISSING && seenIPv4 !== null;
   }
 
   async function beatLoop() {
     while (!signal.aborted) {
+      let again = false;
       try {
-        await beat();
+        // Once a seen address lets the runner take work, the desk hears so at once, not a beat later.
+        again = await beat();
       } catch (error) {
         if (signal.aborted) return;
         const e = error as DeskError;
         log(e.kind === "mac" ? "error" : "warn", "beat_failed", { kind: e.kind ?? "error", status: e.status ?? null });
       }
-      await pause(deps.beatMs ?? BEAT_SECONDS * 1_000, signal);
+      if (!again) await pause(deps.beatMs ?? BEAT_SECONDS * 1_000, signal);
     }
   }
 
@@ -175,7 +188,7 @@ export function runnerService(deps: ServiceDeps) {
   }
 
   async function workLoop() {
-    // No work before the desk has answered a beat: until then the runner does not know the address it is seen from.
+    // No work before the desk has answered a beat, and none while the last answer named no IPv4 address (holdBack).
     await Promise.race([firstBeat, new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))]);
     for (let attempt = 0; !signal.aborted; ) {
       let work;

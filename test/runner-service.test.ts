@@ -2,12 +2,12 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadRunnerKeys, newRunnerKeys, NO_EGRESS, parseRunnerKeys, PROOF_PATH, sealSecrets, type Open } from "../src/runner/wire.ts";
+import { loadRunnerKeys, newRunnerKeys, NO_EGRESS, parseRunnerKeys, PROOF_PATH, RUNNER_PROTOCOL, sealSecrets, type Open } from "../src/runner/wire.ts";
 import { connect } from "../src/workroom/protocol.ts";
 import { wallClock } from "../runner/clock.ts";
 import { configSchema, type Config } from "../runner/config.ts";
@@ -17,8 +17,9 @@ import { homeOf, jobDir } from "../runner/home.ts";
 import { NO_OWN } from "../runner/own.ts";
 import { memoryLog } from "../runner/log.ts";
 import { processStart, type Machine } from "../runner/machine.ts";
-import type { RoomTimes } from "../runner/room.ts";
-import { runnerService } from "../runner/service.ts";
+import type { VmLauncher } from "../runner/launcher.ts";
+import { bootCheck, type RoomTimes } from "../runner/room.ts";
+import { runnerService, SEEN_MISSING } from "../runner/service.ts";
 import { readState } from "../runner/state.ts";
 import { scriptedDesk } from "./runner-desk.ts";
 import { scriptedLauncher, type Behaviour } from "./runner-vm.ts";
@@ -79,14 +80,14 @@ function fakeClock(start: number) {
   };
 }
 
-async function harness({ behaviour = "supervisor", config = {}, times = {}, policy, clock, wallet = null, setupFails = null, consoleMaxBytes }: { behaviour?: Behaviour; config?: Partial<Config>; times?: Partial<RoomTimes>; policy?: Policy; clock?: ReturnType<typeof fakeClock>; wallet?: string | null; setupFails?: string | null; consoleMaxBytes?: number } = {}) {
+async function harness({ behaviour = "supervisor", config = {}, times = {}, policy, clock, wallet = null, setupFails = null, consoleMaxBytes, from }: { behaviour?: Behaviour; config?: Partial<Config>; times?: Partial<RoomTimes>; policy?: Policy; clock?: ReturnType<typeof fakeClock>; wallet?: string | null; setupFails?: string | null; consoleMaxBytes?: number; from?: string | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sar-"));
   const home = homeOf({ SHIPPED_RUNNER_HOME: dir, SHIPPED_RUNNER_LOGS: join(dir, "logs") });
   const { signPem, sealPem } = newRunnerKeys();
   const keys = loadRunnerKeys(signPem, sealPem);
   const secret = randomBytes(32);
   const image = "ab".repeat(32);
-  const desk = await scriptedDesk({ pinned: keys.pinned, secret, image });
+  const desk = await scriptedDesk({ pinned: keys.pinned, secret, image, ...(from === undefined ? {} : { from }) });
   const vms = scriptedLauncher({ behaviour, wallet, setupFails });
   const log = memoryLog();
   const machine = fakeMachine();
@@ -134,8 +135,12 @@ const collect = (stream: NodeJS.ReadableStream) => {
 
 test("the runner beats with its image, slots and rooms, and destroys a workroom the desk calls stale", BOUNDED, async () => {
   const h = await harness();
-  const first = await h.desk.waitBeat(() => true);
-  assert.deepEqual(first, { version: "0.1.0", image: h.image, slots: 1, free: 1, accepting: true, why: null, rooms: [] });
+  await h.desk.waitFor(() => h.desk.beats.length >= 2);
+  // The first beat goes before the desk has said where it sees the runner from; the next follows its answer at once.
+  assert.deepEqual(h.desk.beats.slice(0, 2), [
+    { version: "0.1.0", image: h.image, slots: 1, free: 1, accepting: false, why: SEEN_MISSING, rooms: [] },
+    { version: "0.1.0", image: h.image, slots: 1, free: 1, accepting: true, why: null, rooms: [] },
+  ]);
   const open = openOf();
   h.desk.offer(open);
   await h.desk.waitOpened(open.instance);
@@ -304,7 +309,7 @@ test("an open waits while the runner is full or holds work back, and is taken on
   assert.deepEqual([held.accepting, held.why, held.free], [false, "vfkit is not installed at /opt/homebrew/bin/vfkit.", 1]);
   h.vms.refuse(null);
   assert.equal((await h.desk.waitBeat(() => true)).why, "The kernel reports memory pressure (level 4).");
-  // By the owner's decision only critical pressure holds work back: warning pressure and heavy swap do not.
+  // By default only critical pressure holds work back: warning pressure and heavy swap do not.
   h.machine.level = 2;
   h.machine.swap = 9 * 2 ** 30;
   h.machine.free = 12 * 2 ** 30;
@@ -347,7 +352,7 @@ test("a guest whose setup fails is reported failed, with its reason, and never r
   await h.close();
 });
 
-test("every site's proof is checked at open: one that does not name the client is refused before any VM starts, even after a proven one; a proven one opens", BOUNDED, async () => {
+test("every site's proof is checked at open: one that does not name the client is refused before any VM starts, even after a proven one; one the runner cannot resolve fails as its own; a proven one opens", BOUNDED, async () => {
   const dir = mkdtempSync(join(tmpdir(), "sar-tls-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", join(dir, "k.pem"), "-out", join(dir, "c.pem"), "-days", "1", "-subj", "/CN=app.example.com", "-addext", "subjectAltName=DNS:app.example.com,DNS:other.example.com"], { stdio: "ignore" });
   const cert = readFileSync(join(dir, "c.pem"), "utf8");
@@ -375,6 +380,14 @@ test("every site's proof is checked at open: one that does not name the client i
   const after = await h.desk.waitClosed(second.instance);
   assert.deepEqual([after.why, after.detail], ["refused", "The proof file at https://other.example.com/.well-known/shipped-agents.txt does not name the client's wallet."]);
   assert.equal(h.vms.setups.length, 0, "the second site's proof is checked too");
+
+  // A name the test machine cannot resolve is the runner's failure, not the client's: the desk proved the site at quote.
+  const unresolved = openOf({ network: { sites: ["gone.example.com"], hosts: [] } });
+  h.desk.offer(unresolved);
+  const lost = await h.desk.waitClosed(unresolved.instance);
+  assert.deepEqual([lost.why, lost.detail], ["failed", "The proof file at https://gone.example.com/.well-known/shipped-agents.txt could not be fetched: gone.example.com could not be resolved from the test machine."]);
+  assert.deepEqual(lost.egress.refused, [{ host: "gone.example.com", port: 443, reason: "dns_failed", count: 1 }]);
+  assert.equal(h.vms.setups.length, 0);
 
   const proven = openOf({ network: { sites: ["app.example.com"], hosts: ["api.app.example.com"] } });
   h.desk.offer(proven);
@@ -446,6 +459,37 @@ test("the address the desk sees the runner from becomes its own, and no work is 
   await h.close();
 });
 
+test("no workroom is taken until a beat answer names the IPv4 address the desk sees the runner from, nor once one stops naming it", BOUNDED, async () => {
+  const h = await harness({ from: null });
+  const first = openOf();
+  h.desk.offer(first);
+  await h.desk.waitFor(() => h.desk.beats.length >= 3);
+  // An IPv6 address alone is not enough: the router's IPv4 is what a workroom could reach.
+  h.desk.seeFrom("2a01:4f8:aa:bb::1");
+  const count = h.desk.beats.length;
+  await h.desk.waitFor(() => h.desk.beats.length >= count + 2);
+  assert.equal(h.vms.setups.length, 0, "no VM while no IPv4 address is seen");
+  assert.ok(h.desk.beats.every((b) => !b.accepting && b.why === SEEN_MISSING));
+  assert.ok(h.log.lines.some((l) => l.event === "open_left" && l.instance === first.instance && l.why === SEEN_MISSING));
+  assert.equal(h.log.lines.filter((l) => l.event === "seen_missing").length, 1, "said once, not every beat");
+
+  h.desk.seeFrom("86.12.34.56");
+  await h.desk.waitOpened(first.instance);
+  const room = connect(h.desk.stream(first.instance), first.instance);
+  await room.hello({ commands: 200 }, 1);
+  await room.close();
+  await h.desk.waitClosed(first.instance);
+
+  h.desk.seeFrom(null);
+  await h.desk.waitBeat((b) => b.why === SEEN_MISSING && !b.accepting);
+  const second = openOf();
+  h.desk.offer(second);
+  await h.desk.waitFor(() => h.log.lines.find((l) => l.event === "open_left" && l.instance === second.instance && l.why === SEEN_MISSING));
+  assert.equal(h.desk.opened.has(second.instance), false);
+  assert.ok(h.log.lines.some((l) => l.event === "seen_missing" && l.level === "error"), "losing it is an error");
+  await h.close();
+});
+
 test("an open the runner cannot read is set aside and reported failed, and the good open beside it runs", BOUNDED, async () => {
   const h = await harness();
   const bad = { ...openOf(), protocol: 3 };
@@ -474,4 +518,32 @@ test("a host name the desk should have refused fails the workroom as the desk's 
   assert.deepEqual([closed.why, closed.detail], ["failed", "desk.shippedagents.com belongs to Shipped or to the cloud the desk runs on, which no hire may reach."]);
   assert.equal(h.vms.setups.length, 0);
   await h.close();
+});
+
+test("a boot check starts one VM with no network and no work, reads its guest's hello and stops it; one that never connects fails, and is stopped too", BOUNDED, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sar-boot-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const vms = scriptedLauncher();
+  cleanups.push(() => vms.close());
+  let pid = 0;
+  const booted = await bootCheck(vms.launcher, join(dir, "boot"), { started: (vm) => void (pid = vm.pid) });
+  assert.equal(booted.protocol, RUNNER_PROTOCOL);
+  assert.ok(pid > 1);
+  assert.equal(vms.setups.length, 0, "no setup was sent: no work, no network, no secrets");
+  assert.equal(existsSync(join(dir, "boot")), false, "its folder is deleted");
+  assert.equal(await processStart(pid), null, "its process is gone");
+
+  let stopped = false;
+  const never: VmLauncher = {
+    refusal: async () => null,
+    start: async (job) => {
+      mkdirSync(job.dir, { recursive: true });
+      writeFileSync(join(job.dir, "console.log"), "a kernel that never got far\n");
+      return { pid: 2, started: "now", control: new Promise(() => {}), exited: new Promise(() => {}), console: join(job.dir, "console.log"), destroy: async () => void (stopped = true) };
+    },
+  };
+  const kept = join(dir, "boot-console.log");
+  await assert.rejects(bootCheck(never, join(dir, "never"), { keep: kept, times: { bootMs: 100, setupMs: 100 } }), /^Error: The VM did not connect within 0\.1 s\.$/);
+  assert.equal(stopped, true);
+  assert.equal(readFileSync(kept, "utf8"), "a kernel that never got far\n", "its console log is kept to read");
 });
