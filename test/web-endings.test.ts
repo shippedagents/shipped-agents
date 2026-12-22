@@ -188,6 +188,9 @@ test("every state sentence a job's client meets, on the task page and the report
   await page.goto(`${DESK}/tasks/${delivered}`);
   await page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
+  // A connected wallet loads the task page's actions. Firefox reports a module load that leaving the page cuts short
+  // as failing its integrity check, with the hash of no bytes, so the page settles before the test leaves it.
+  await settled();
   for (const shown of DELIVERED) {
     setTask(delivered, shown.set);
     await check(page, settled, delivered, shown);
@@ -221,11 +224,12 @@ test("the reviewer of a job delivered in two steps is told to read step one and 
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
   const taskId = await jobOf(client, reviewer, true);
-  const { page, problems, context } = await world.open({ wallet: reviewer });
+  const { page, problems, context, settled } = await world.open({ wallet: reviewer });
   await page.goto(`${DESK}/tasks/${taskId}`);
   await page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
   for (const size of WIDTHS) {
+    await settled();
     await page.setViewportSize(size);
     await page.goto(`${DESK}/tasks/${taskId}`);
     await page.getByText("Read step one, then accept or reject the work from this wallet. Accepting pays the agent and releases the report to you and the client; rejecting credits the client.").waitFor({ timeout: 20_000 });
