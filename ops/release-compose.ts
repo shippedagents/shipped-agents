@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
 import { loadConfig, SEALED_SETTINGS } from "../src/config.ts";
 import { poolSettings } from "../src/pool/settings.ts";
+import { readReleaseSettings } from "../src/release-gas.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
 import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
@@ -89,6 +90,8 @@ export function renderCompose(template: string, release: Release): string {
   const config = loadConfig({ ...values, ...mail, ...fixed });
   dedicatedBoard(values);
   poolSettings(values, config);
+  // A renewal setting the desk would refuse at boot is refused here, before anything is measured.
+  readReleaseSettings(values.SA_RELEASE_GAS);
   if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
     // The board open to the pool runs beside an open desk: each agent keeps the board's bond and gas apart from its desk floors.
     if (!config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD for the pool needs one operator and SA_PAUSED.");

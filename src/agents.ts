@@ -1,21 +1,22 @@
 import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type PublicClient, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
-import type { Chains } from "./chain.ts";
+import { confirm, replace, sendSettings, SendError, type Chains } from "./chain.ts";
 import { balancesOf, each } from "./balances.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
 import { specOf } from "./chains.ts";
 import { spending } from "./gas.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
-import { evidenceHashOf } from "./evidence.ts";
+import { EVIDENCE_FORMAT, evidenceHashOf } from "./evidence.ts";
 import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
 import { refundsOpen } from "./refunds.ts";
-import type { ReleaseGas } from "./release-gas.ts";
+import { REVERTS, type ReleaseGas, type SendRow } from "./release-gas.ts";
+import { confirmRuntime, readersOf, readRuntime, readSend } from "./release-proof.ts";
+import type { Reconciled } from "./release-reconcile.ts";
 import type { ReleaseStart } from "./release-start.ts";
-import { recoverRuntime } from "./release-proof.ts";
 import { OPEN_STATES } from "./revisions.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
@@ -48,6 +49,10 @@ export const seatGas = (stage: "new" | "registered", fee: bigint) => (stage === 
 export const seatGasLow = (fee: bigint) => seatGas("registered", fee) / 2n;
 /** Agents registered or attested at a time: each waits on its own transactions, and the desk's sends keep their order. */
 const AT_ONCE = 8;
+/** Times the node may refuse one agent's renewal proof at broadcast in a pass, each rebid on the base fee of the moment. */
+export const REFUSED_TRIES = 3;
+/** Seconds an unmined renewal proof no reader shows is left before it is sent again at its nonce for a tenth more. */
+const UNSEEN = 90;
 
 /**
  * Gas units to open a job whose title and milestone (its brief with the tag) take `bytes` bytes on Shipped's registry,
@@ -115,8 +120,13 @@ interface PoolDeps {
   enclave: Enclave;
   store: Store;
   desk: PrivateKeyAccount;
-  release?: Pick<ReleaseGas, "lookup">;
-  renewal?: Pick<ReleaseStart, "enabled">;
+  /** A measured fleet renewal (src/release-gas.ts): its proofs go one at a time, each settled on two chain readers. */
+  release?: Pick<ReleaseGas, "measurement" | "lookup" | "openNonces" | "versionsAt" | "versionsFor" | "settle" | "refused" | "free" | "drop" | "documents" | "landed" | "renewed" | "reverts">;
+  renewal?: Pick<ReleaseStart, "enabled"> & Partial<Pick<ReleaseStart, "resumed">>;
+  /** Settles the renewal's open nonces before a pass, as `ops renewal reconcile` does. */
+  reconcile?: () => Promise<Reconciled>;
+  /** The chain readers a renewal proof is settled on: two hosts at least. */
+  readers?: () => PublicClient[];
   transport?: Transport;
   log?: Logger;
   dedicated?: { agentId: string; wallet: Address; reserve?: bigint };
@@ -129,7 +139,7 @@ interface PoolDeps {
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, release: budget, renewal, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
+export function agentPool({ config, chains, keys, enclave, store, desk, release: budget, renewal, reconcile, readers: readersFor, transport, log = silent, dedicated: board, pinned }: PoolDeps) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
@@ -169,23 +179,158 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
     const binding = await reader.bindingOf(agentId);
     const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
     if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
-    const pending = release && budget?.lookup(agentId.toString());
-    const served = pending ? pending.evidence : await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
+    if (release && budget) return renew(budget, agentId, wallet, binding);
+    const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     const hash = evidenceHashOf(served);
     // A lost receipt leaves it uncertain which document the registry holds.
     recorded.delete(agentId.toString());
     const uri = evidenceUri(config, agentId);
-    const receipt = pending
-      ? await recoverRuntime(store.db, chains.urls, pending, { agentId, binding, desk: desk.address, registry, measurement: enclave.composeHash, uri })
-      : await spending({ purpose: "evidence", agentId: agentId.toString(), release, evidence: served, evidenceHash: hash },
-          () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, uri, hash));
-    store.tx(() => {
-      store.agents.setEvidence(agentId.toString(), served);
-      store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
-    });
-    recorded.set(agentId.toString(), served);
-    failing.delete(agentId.toString());
+    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString(), release, evidence: served, evidenceHash: hash },
+      () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, uri, hash));
+    keepRuntime(agentId.toString(), served, receipt.transactionHash, Number(receipt.blockNumber));
     return hash;
+  }
+
+  function keepRuntime(agentId: string, served: string, tx: Hash, block: number) {
+    const hash = evidenceHashOf(served);
+    store.tx(() => {
+      store.agents.setEvidence(agentId, served);
+      store.agents.recordRuntime({ agent_id: agentId, evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx, block });
+    });
+    recorded.set(agentId, served);
+    failing.delete(agentId);
+    return hash;
+  }
+
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /**
+   * One agent's proof in a measured renewal. A version that may still land is settled first, on two readers: a landed one
+   * is recorded, a revert is booked and the renewal moves on, one held unmined is repriced at its nonce, and one no reader
+   * shows is sent again there for a tenth more. A proof the registry already holds for this measurement is never sent
+   * again. A proof the node refuses at broadcast frees its nonce at once and is rebid, a few times at most.
+   */
+  async function renew(guard: NonNullable<PoolDeps["release"]>, agentId: bigint, wallet: Address, binding: Hash): Promise<Hash> {
+    const id = agentId.toString();
+    const uri = evidenceUri(config, agentId);
+    const live = guard.measurement;
+    const terms = { agentId, binding, desk: desk.address, registry, measurement: live, uri };
+    const readers = readersFor?.() ?? readersOf(chains.urls);
+    const { stuckAfter } = sendSettings(config.env);
+    const now = () => Math.floor(Date.now() / 1000);
+    recorded.delete(id);
+    if (guard.reverts(id) >= REVERTS) throw new Error(`Agent ${id}'s proof reverted ${plural(REVERTS, "time")}: it is left for an operator. Nothing was sent.`);
+    const landed = async (row: SendRow) => {
+      if (!(await confirmRuntime(readers, row.evidence, terms))) throw new Error(`Agent ${id}'s proof landed in ${row.hash}, and the registry does not show it yet.`);
+      return keepRuntime(id, row.evidence, row.hash, row.block!);
+    };
+    let refusals = 0;
+    for (let step = 0; step < 16; step++) {
+      const open = guard.lookup(id);
+      let resend: string | undefined;
+      if (open) {
+        const standing = await readSend(readers, desk.address, open.nonce, guard.versionsAt(open.nonce).map((v) => v.hash), { registry });
+        if (standing.state === "landed") {
+          const row = guard.settle(open.nonce, standing.landed);
+          if (row.agent_id === id && row.measurement === live && row.state === "mined") return landed(row);
+          if (row.agent_id === id && row.measurement === live) throw new SendError("reverted", row.hash, `Agent ${id}'s proof reverted in ${row.hash}. The renewal moves on; the agent is tried again later, ${plural(REVERTS, "revert")} at most.`);
+          // An earlier measurement's proof, or another agent's version at that nonce, landed: this one never will.
+          continue;
+        }
+        if (standing.state === "passed") {
+          guard.drop(open.nonce);
+          throw new Error(`Nonce ${open.nonce} was used by a transaction the renewal did not sign. Check it before the renewal goes on.`);
+        }
+        const age = now() - open.at;
+        const ours = open.measurement === live;
+        if (standing.state === "landing") {
+          if (step < 10) {
+            await wait(1_000);
+            continue;
+          }
+          throw new Error(`Agent ${id}'s proof at nonce ${open.nonce} is mined, and the readers have not both reached its block. It is read again on the next pass.`);
+        }
+        if (standing.state === "held") {
+          if (!ours || age * 1000 < stuckAfter) {
+            if (step < 10) {
+              await wait(1_000);
+              continue;
+            }
+            throw new Error(`Agent ${id}'s proof at nonce ${open.nonce} is held unmined. It is read again on the next pass.`);
+          }
+          // Held past the wait: the same proof at the same nonce for more, priced by the renewal's guard.
+          const next = await spending({ purpose: "evidence", agentId: id, release: true, evidence: open.evidence, evidenceHash: evidenceHashOf(open.evidence) },
+            async () => {
+              const hash = await replace(chains.reads, desk, open.hashes.at(-1)!);
+              await confirm(chains.reads, hash).catch((error: unknown) => {
+                if (!(error instanceof SendError)) throw error;
+              });
+              return hash;
+            });
+          log.warn("renewal: proof repriced at its nonce", { agent: id, nonce: open.nonce, tx: next });
+          continue;
+        }
+        // No reader shows any version and the nonce is unused.
+        // An earlier measurement's proof cannot be sent again: reconcile frees it once no receipt wait could still
+        // broadcast it, and until then the agent keeps to that nonce.
+        if (!ours) throw new Error(`An earlier proof of agent ${id} at nonce ${open.nonce} never reached a reader. Run ops renewal reconcile to free it.`);
+        if (age < UNSEEN) {
+          if (step < 10) {
+            await wait(1_000);
+            continue;
+          }
+          throw new Error(`Agent ${id}'s proof at nonce ${open.nonce} is not shown by any reader yet. It is sent again at that nonce after ${UNSEEN} seconds.`);
+        }
+        resend = open.evidence;
+      } else {
+        // Never pay twice: a registry that holds this measurement's proof already is read on two readers first.
+        const held = await readRuntime(readers, registry, agentId);
+        if (held && held.measurement === live.toLowerCase()) {
+          const row = guard.landed(id);
+          if (row && held.mode === "tdx" && held.binding === binding.toLowerCase() && held.evidenceHash === evidenceHashOf(row.evidence).toLowerCase()) return landed(row);
+          // A version of ours carries the proof the registry holds: whichever state it was left in, its receipt says it landed.
+          const mine = guard.versionsFor(id).filter((v) => v.measurement === live && evidenceHashOf(v.evidence).toLowerCase() === held.evidenceHash);
+          for (const nonce of new Set(mine.map((v) => v.nonce))) {
+            const standing = await readSend(readers, desk.address, nonce, guard.versionsAt(nonce).map((v) => v.hash), { registry });
+            if (standing.state !== "landed") continue;
+            const settled = guard.settle(nonce, standing.landed);
+            if (settled.agent_id === id && settled.measurement === live && settled.state === "mined") return landed(settled);
+          }
+          if (mine.length) throw new Error(`The registry holds agent ${id}'s proof for this measurement, and two readers do not show which version landed yet. Nothing was sent.`);
+          if (held.mode !== "tdx" || held.binding !== binding.toLowerCase()) throw new Error(`The registry holds a proof of agent ${id} for this measurement bound to another wallet. Nothing was sent.`);
+          // None of this desk's versions carries it, as after a restore from a backup taken mid-renewal. The registry
+          // already carries this measurement, so nothing is sent: the agent is recorded from it, with a record that names
+          // the registry's hash and is expired at once. It takes no work until the routine refresh after the handback
+          // gives it a document the desk can serve.
+          const record = JSON.stringify({ format: EVIDENCE_FORMAT, type: "tdx", chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId: id,
+            agentWallet: wallet, binding, composeHash: enclave.composeHash, createdAt: 0, recordedFrom: "registry", evidenceHash: held.evidenceHash });
+          store.agents.setEvidence(id, record);
+          failing.delete(id);
+          log.warn("renewal: the registry already holds this measurement's proof, and no version of the desk carries it; recorded from the registry, nothing sent", { agent: id, evidenceHash: held.evidenceHash });
+          return held.evidenceHash;
+        }
+      }
+      const reuse = resend ?? guard.documents(id).findLast((doc) => {
+        const parsed = JSON.parse(doc) as { agentWallet?: string; binding?: string };
+        return parsed.agentWallet?.toLowerCase() === wallet.toLowerCase() && parsed.binding === binding;
+      });
+      const served = reuse ?? await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
+      const hash = evidenceHashOf(served);
+      try {
+        await spending({ purpose: "evidence", agentId: id, release: true, evidence: served, evidenceHash: hash },
+          () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, uri, hash));
+      } catch (error) {
+        if (error instanceof SendError && error.code === "rejected" && error.hash && guard.refused(error.hash)) {
+          log.warn("renewal: the node refused a proof; its nonce goes back to the renewal", { agent: id, tx: error.hash, error });
+          if (++refusals < REFUSED_TRIES) continue;
+          throw error;
+        }
+        // A mined revert is booked from two readers on the next turn, then the renewal moves on.
+        if (error instanceof SendError && error.code === "reverted") continue;
+        throw error;
+      }
+    }
+    throw new Error(`Agent ${id}'s proof did not settle in this pass. It is read again on the next.`);
   }
 
   /** Whether the registry holds the hash of the evidence the desk serves: a failed `setRuntime` leaves it without. */
@@ -379,12 +524,28 @@ export function agentPool({ config, chains, keys, enclave, store, desk, release:
      */
     async keep(): Promise<void> {
       if (renewal && !renewal.enabled()) return;
-      await each(store.agents.list().filter((row) => row.status !== "retired"), AT_ONCE, async (row) => {
+      // A renewal sends one proof at a time, so a nonce the node refuses or drops holds up no other agent's proof.
+      const renewing = budget !== undefined && renewal !== undefined && !renewal.resumed?.();
+      if (renewing && reconcile) {
+        try {
+          const settled = await reconcile();
+          if (settled.freed.length || settled.dropped.length) log.warn("renewal: proof nonces reconciled", { freed: settled.freed, dropped: settled.dropped });
+        } catch (error) {
+          log.warn("renewal: open proof nonces not read yet", { error });
+        }
+      }
+      const listed = store.agents.list().filter((row) => row.status !== "retired");
+      // The agent whose proof is open goes first; while one is open, no other proof is made or sent.
+      const rows = renewing ? [...listed.filter((row) => budget.lookup(row.agent_id)), ...listed.filter((row) => !budget.lookup(row.agent_id))] : listed;
+      await each(rows, renewing ? 1 : AT_ONCE, async (row) => {
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
           else {
             const state = evidenceState(row.evidence, enclave.composeHash);
+            if (renewing && state === "changed" && budget.openNonces().length && !budget.lookup(row.agent_id)) return;
+            // A routine refresh waits for the handback: the renewal holds the desk's nonce until then.
+            if (renewing && state === "expired") return;
             // A reorg can lose the new binding even after its evidence was saved locally.
             if (state !== "current" || !(await onChain(row.agent_id, row.evidence))) await attest(BigInt(row.agent_id), row.wallet as Address, state !== "expired");
           }

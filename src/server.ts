@@ -17,7 +17,7 @@ import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
-import { connect, DEEDS, meterSends, quickReads, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
+import { connect, DEEDS, meterSends, quickReads, sendSettings, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
@@ -41,6 +41,7 @@ import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
 import { pilotGas } from "./pilot-gas.ts";
 import { releaseGas } from "./release-gas.ts";
+import { reconcileRenewal } from "./release-reconcile.ts";
 import { releaseStart } from "./release-start.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
@@ -248,7 +249,11 @@ export async function boot(config: Config, options: BootOptions) {
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
   const release = releaseGas(store, chains.reads, deskAccount.address, config, enclave);
-  const renewal = release && releaseStart(release, store, enclave.composeHash);
+  // A renewal proof is settled on readers on two hosts, and freed only after any receipt wait that could resend it.
+  const releaseReaders = () => options.readers?.(chains) ?? readersOf(chains.urls);
+  const quiet = Math.ceil(sendSettings(env).timeout / 1000) + 120;
+  const reconcile = release ? () => reconcileRenewal(release, releaseReaders(), { desk: deskAccount.address, registry: release.settings.registry, quiet }) : undefined;
+  const renewal = release && releaseStart(release, store, enclave.composeHash, { pool: config.poolAgents, reconcile });
   const pilot = config.runPilot ? pilotGas(store, chains.reads, deskAccount.address) : undefined;
   // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
   // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
@@ -261,7 +266,7 @@ export async function boot(config: Config, options: BootOptions) {
   });
   const dedicated = dedicatedBoard(config.env ?? process.env);
   const pinned = openPinnedHoldings({ config, store, chains, log });
-  const pool = agentPool({ config, chains, keys, enclave, store, release, renewal, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
+  const pool = agentPool({ config, chains, keys, enclave, store, release, renewal, reconcile, readers: releaseReaders, desk: deskAccount, transport: options.transport, log, dedicated, pinned });
   // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
   const pooling = poolSettings(env, config);
   const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];

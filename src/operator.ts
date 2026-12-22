@@ -84,7 +84,7 @@ export interface OpsDeps {
   otc?: ReturnType<typeof openOtc>;
   stock?: ReturnType<typeof openStock>;
   buyer?: ReturnType<typeof openBuyer>;
-  renewal?: Pick<ReleaseStart, "start" | "finish">;
+  renewal?: Pick<ReleaseStart, "start" | "finish"> & Partial<Pick<ReleaseStart, "reconcile" | "status">>;
   /** Pool agents taking board jobs by themselves (src/board/auto.ts), when SA_BOARD_AUTO is set. */
   boardAuto?: BoardAuto;
   config: Config;
@@ -579,7 +579,21 @@ export function opsRoutes({ board, otc, stock, buyer, renewal, boardAuto, config
     const { sha256 } = bodyOf(z.strictObject({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }), await body(c));
     if (!paused().state()) throw new DeskError(409, "release_gas", "Pause the desk before renewing proofs.");
     renewal.start(sha256);
-    return c.json({ renewing: true });
+    return c.json({ renewing: true, renewal: renewal.status?.() ?? null });
+  });
+  // Allowed while paused and before a renewal starts: it reads two chain readers and frees only nonces never used.
+  app.get("/renewal", (c) => {
+    if (!renewal?.status) throw new DeskError(404, "unavailable", "No fleet renewal is configured.");
+    c.header("Cache-Control", "no-store");
+    return c.json(renewal.status());
+  });
+  app.post("/renewal/reconcile", async (c) => {
+    if (!renewal?.reconcile) throw new DeskError(404, "unavailable", "No fleet renewal is configured.");
+    bodyOf(z.strictObject({}), await body(c));
+    c.header("Cache-Control", "no-store");
+    const report = await renewal.reconcile();
+    log.warn("ops: renewal reconciled", { freed: report.freed.length, settled: report.settled.length, dropped: report.dropped.length, held: report.held.length });
+    return c.json(report);
   });
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
@@ -648,7 +662,11 @@ it through another.
 
 Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
-  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup.
+  renew-proofs <sha256>        Start a capped fleet renewal on a paused desk after verifying this sealed backup. After a
+                               restart it carries on from where it stopped: a proof already on chain is never sent again.
+  renewal status               The renewal's nonces, what it has committed and spent against its cap, and what is open.
+  renewal reconcile            Settle the renewal's open proof nonces on two chain readers: record what landed and free
+                               a nonce no reader shows used. Sends nothing; works while paused.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again. Refused while no model key can be used.
@@ -835,6 +853,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     },
     status: () => ["GET", "/v1/ops/status"],
     "renew-proofs": () => (args.length === 1 && /^[0-9a-f]{64}$/.test(args[0]!) ? ["POST", "/v1/ops/renew-proofs", { sha256: args[0] }] : null),
+    renewal: () => (args.length === 1 && args[0] === "status" ? ["GET", "/v1/ops/renewal"] : args.length === 1 && args[0] === "reconcile" ? ["POST", "/v1/ops/renewal/reconcile", {}] : null),
     pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
     resume: () => ["POST", "/v1/ops/resume", {}],
     "model-key": () => (args.length === 0 ? ["GET", "/v1/ops/model-key"] : args.length === 1 && /^[1-9]$/.test(args[0]!) ? ["POST", "/v1/ops/model-key", { key: Number(args[0]) }] : null),
@@ -911,7 +930,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
   const checking = command === "verify-backup";
-  const pinOrigin = command === "board" || command === "otc" || command === "stock" || command === "buyer" || command === "renew-proofs" || checking;
+  const pinOrigin = command === "board" || command === "otc" || command === "stock" || command === "buyer" || command === "renew-proofs" || command === "renewal" || checking;
   const archive = command === "restore" || checking ? args[0]! : null;
   const reach = (url: string, init?: RequestInit) =>
     fetcher(url, pinOrigin ? { ...init, redirect: "error" } : init).catch((error: unknown) => {

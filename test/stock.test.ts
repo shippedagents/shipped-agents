@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { decodeFunctionData, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash } from "viem";
+import { decodeFunctionData, getAddress, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash } from "viem";
 import { DeskError } from "../src/errors.ts";
 import { StockApplicationRefused } from "../src/board/stock-gateway.ts";
 import { CHAIN_ID, SendError, type Chains } from "../src/chain.ts";
@@ -35,6 +35,7 @@ function fixture(t: TestContext, enrolled: number | null = 1_799_913_600) {
   const flags = {
     resumed: true, stopBeforeSign: false, paused: true, rotating: false, busy: false, blocked: [] as Address[], gas: 1n, funds: 10n ** 18n,
     receiptLost: false, refuseApp: false, pending: false, refuse: false, loseApp: false, loseTx: false, withdraw: false, change: false, role: false,
+    fleet: [] as Address[],
   };
   const fleet = {
     origin: reader.origin, site: "tokyofuturo.xyz", title: "Tokyo Futuro", poster: reader.poster,
@@ -50,7 +51,7 @@ function fixture(t: TestContext, enrolled: number | null = 1_799_913_600) {
       paused: true, dev: false, blocked: [], blockedWallets: flags.blocked },
     enclave: { mode: "tdx", composeHash: digest("release"), sealer: { seal: (v: Buffer) => v, open: (v: Buffer) => v } },
     store: { db, tasks: { forAgent: () => flags.busy ? [{ state: "paid", job_id: 1, outcome: null }] : [] } },
-    pool: { get: () => agent, all: () => [agent], ready: () => true, rotating: () => flags.rotating },
+    pool: { get: () => agent, all: () => [agent, ...flags.fleet.map(address => ({ account: { address } }))], ready: () => true, rotating: () => flags.rotating },
     pause: { state: () => flags.paused ? {} : null },
     resumed: () => flags.resumed,
   } as unknown as Parameters<typeof openStock>[0];
@@ -367,5 +368,37 @@ test("a failed post-send read carries the recorded transaction hash and never ad
     && error.message.includes("was sent") && !error.message.includes("Nothing"));
   flags.receiptLost = false;
   await assert.rejects(run(deliver), /undelivered/);
+  assert.deepEqual(writes, ["deliver"]);
+});
+
+test("the Reader never applies to, delivers or claims a job posted from one of the fleet's own wallets, in any address case", async t => {
+  const colleague = getAddress("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed");
+  const upper = ("0x" + colleague.slice(2).toUpperCase()) as Address;
+  const lower = colleague.toLowerCase() as Address;
+  assert.notEqual(colleague, upper);
+
+  const fresh = fixture(t);
+  fresh.row.poster = upper;
+  fresh.flags.fleet.push(colleague);
+  const { apply } = await fresh.requests();
+  await fresh.run(confirm);
+  await fresh.run(join);
+  await assert.rejects(fresh.run(apply), /fleet job/);
+  await assert.rejects(fresh.run({ ...apply, send: undefined }), /fleet job/);
+  assert.ok(!fresh.calls.includes("apply"));
+
+  // The poster's wallet joins the fleet after the Reader applied: neither the delivery nor the claim goes out.
+  const { assigned, run, row, flags, calls, writes } = fixture(t);
+  row.poster = colleague;
+  const { deliver, claim } = await assigned();
+  flags.fleet.push(lower);
+  await assert.rejects(run(deliver), /fleet job/);
+  assert.ok(!calls.includes("upload"));
+  flags.fleet.pop();
+  await run(deliver);
+  row.at += row.reviewWindow + 1;
+  flags.fleet.push(lower);
+  await assert.rejects(run(claim), /fleet job/);
+  await assert.rejects(run({ ...claim, send: undefined }), /fleet job/);
   assert.deepEqual(writes, ["deliver"]);
 });
