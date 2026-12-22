@@ -26,10 +26,11 @@ import { freeForkPort } from "./anvil.ts";
  * A measured fleet renewal on an anvil fork of Robinhood Chain, with the real identity registry, a fresh Engagement
  * Registry and fresh keys only (anvil's default accounts carry delegations on this chain). The fork starts where the
  * desk stopped: two agents renewed under the measurement that stopped, a third agent's proof reserved at the next nonce,
- * refused by the node and never seen again, and the rest still on the measurement before. The recovery release then
- * frees that nonce on two readers, takes a base fee spike in the middle of the renewal (the node refuses a proof, which
- * is rebid on the new fee), stops after a proof landed and before it was recorded, and on its next boot carries on from
- * there without sending any landed proof again. Off unless SA_FORK_TEST=1.
+ * refused by the node and never seen again, and the rest still on the measurement before. The recovery release runs at
+ * the production per-transaction cap. It frees that nonce on two readers, takes a base fee spike past the cap in the
+ * middle of the renewal (the node refuses the proof in flight, and the renewal holds rather than bid past the cap until
+ * the fee falls), stops after a proof landed and before it was recorded, and on its next boot carries on from there
+ * without sending any landed proof again. Off unless SA_FORK_TEST=1.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const skip = !enabled && "set SA_FORK_TEST=1 to run the renewal on a fork of Robinhood Chain";
@@ -39,13 +40,15 @@ const r21 = sha256Hex("measurement of the renewal that stopped") as Hash;
 const live = sha256Hex("measurement of the recovery release") as Hash;
 const publicUrl = "https://desk.example";
 const POOL = 2;
+/** The per-transaction cap the recovery release runs with. */
+const TX_WEI = 6_000_000_000_000n;
 const AGENTS = 8;
 
 let anvil: ChildProcess | undefined;
 let ticker: NodeJS.Timeout | undefined;
 const dirs: string[] = [];
 
-test("the renewal recovers from a refused nonce and a fee spike, and resumes after a restart without sending a proof twice", { skip, timeout: 900_000 }, async () => {
+test("the renewal recovers from a refused nonce, holds through a fee spike past its cap, and resumes after a restart without sending a proof twice", { skip, timeout: 900_000 }, async () => {
   const port = await freeForkPort(1);
   // Fresh keys only, and the chain's own fee level; blocks keep coming so two readers can agree on a block behind the head.
   anvil = await startFork(anvilBin().path, forkEndpoints(), port, { patience: forkPatience(), args: ["--no-storage-caching", "--accounts", "0", "--hardfork", "cancun", "--base-fee", String(BASE), "--no-priority-fee"] });
@@ -119,6 +122,7 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
   // The desk's sends: the base fee spikes as one proof reaches the node, and a later one lands while the desk stops.
   let sends = 0;
   let spiked = 0n;
+  let inFlight = 0n;
   let spikeAt = 2;
   let stopAt = 5;
   const halted = new Promise<never>(() => {});
@@ -128,12 +132,14 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
       if (args.method !== "eth_sendRawTransaction") return inner.request(args as never, opts as never);
       sends += 1;
       if (sends === spikeAt) {
-        // The base fee jumps past this proof's maximum as it reaches the node, and stays up for a few blocks.
+        // As this proof reaches the node the base fee jumps past what the per-transaction cap lets any proof bid, and
+        // stays up for a few seconds.
         const signed = parseTransaction((args as unknown as { params: [`0x${string}`] }).params[0]);
-        spiked = signed.maxFeePerGas! + 1n;
+        inFlight = signed.maxFeePerGas!;
+        spiked = TX_WEI / signed.gas! + 1n;
         base = spiked;
         await node.request({ method: "anvil_setNextBlockBaseFeePerGas", params: [`0x${spiked.toString(16)}`] } as never);
-        setTimeout(() => (base = BASE), 4_000);
+        setTimeout(() => (base = BASE), 6_000);
       }
       const result = await inner.request(args as never, opts as never);
       if (sends === stopAt) return halted;
@@ -145,7 +151,7 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
   const config = {
     publicUrl, engagementRegistry: registry, dev: false, paused: true, chainId: CHAIN_ID, runPilot: null, poolAgents: POOL, idleSeats: 0, maxSeats: AGENTS - POOL, caps: [], prices: {},
     env: { SA_RELEASE_GAS: JSON.stringify({ firstNonce: stopped, wallet: desk.address, registry, previous: [r20, r21], agents: AGENTS, wallets: AGENTS + 2,
-      capWei: "2529900000000000", txWei: "10000000000000" }) },
+      capWei: "2529900000000000", txWei: String(TX_WEI) }) },
   };
   const enclave = { mode: "tdx" as const, composeHash: live, evidence: async ({ agentId, agentWallet }: { agentId: bigint; agentWallet: Address }) => doc(agentId, agentWallet, live) };
   const sha = "c".repeat(64);
@@ -167,16 +173,30 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
     assert.deepEqual([report.latest, report.pending, report.freed.map((f) => [f.nonce, f.agentId])], [stopped, [stopped, stopped], [[stopped, String(third.id)]]]);
     first.renewal.start(sha);
     // The pass stops as the fifth proof reaches the node: it lands, and the desk never hears back.
-    void first.pool.keep();
+    // Passes go on until the fifth proof reaches the node: it lands, and the desk never hears back.
     const deadline = Date.now() + 240_000;
-    while (sends < stopAt && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+    const stopped$ = async () => {
+      while (sends < stopAt && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+    };
+    let heldDuringSpike: string[] | null = null;
+    let signedDuringSpike = -1;
+    while (sends < stopAt && Date.now() < deadline) {
+      const ended = await Promise.race([first.pool.keep().then(() => true), stopped$().then(() => false)]);
+      if (ended && heldDuringSpike === null) {
+        heldDuringSpike = first.pool.failing().map((f) => f.agentId);
+        const caught = first.guard.versionsAt(stopped + 1).find((v) => v.state === "refused");
+        signedDuringSpike = caught ? first.guard.versionsFor(caught.agent_id).length : -1;
+      }
+      if (ended) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
     assert.equal(sends, stopAt);
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     const refused = first.guard.versionsAt(stopped + 1).filter((v) => v.state === "refused" || v.state === "dropped");
     assert.equal(refused.length, 1, "the proof sent into the spike was refused at its nonce");
-    const rebid = first.guard.versionsAt(stopped + 1).find((v) => v.state === "mined")!;
-    assert.ok(rebid.wei / BigInt(rebid.gas) > (spiked * 5n) / 4n, "and rebid over the spiked base fee, at the same nonce, where it landed");
-    assert.equal(refused[0]!.wei / BigInt(refused[0]!.gas), spiked - 1n);
+    assert.equal(refused[0]!.wei / BigInt(refused[0]!.gas), inFlight);
+    const spikedAgent = refused[0]!.agent_id;
+    assert.ok(heldDuringSpike?.includes(spikedAgent), "while the base fee sat past the cap the renewal held that proof");
+    assert.equal(signedDuringSpike, 1, "and signed nothing more for it while the fee sat past the cap");
     const landedBeforeStop = store.agents.list().filter((r) => JSON.parse(r.evidence!).composeHash === live).length;
     assert.equal(landedBeforeStop, 3, "three proofs recorded before the stop; the fourth landed unrecorded");
 
@@ -202,6 +222,11 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
     // Every agent's proof went out once: the refused one took no nonce, and the unrecorded one was not sent again.
     const mined = await reads.getTransactionCount({ address: desk.address, blockTag: "latest" });
     assert.equal(mined, stopped + AGENTS);
+    const versions = second.guard.versionsFor(spikedAgent);
+    assert.equal(versions.length, 2, "the agent caught in the spike was sent again once, after the fee fell");
+    const rebid = versions.find((v) => v.state === "mined")!;
+    assert.ok(rebid.wei / BigInt(rebid.gas) < spiked);
+    for (let n = stopped; n < stopped + AGENTS; n++) for (const v of second.guard.versionsAt(n)) assert.ok(v.wei <= TX_WEI, "no version past the per-transaction cap");
     const status = second.renewal.status();
     assert.equal(status.renewed, AGENTS);
     assert.deepEqual(status.open, []);
@@ -211,7 +236,7 @@ test("the renewal recovers from a refused nonce and a fee spike, and resumes aft
     pause.pause("release");
     assert.ok(second.renewal.finish(pause.resume));
     assert.equal(second.guard.handedBack(live), true);
-    console.log(`renewal fork: ${AGENTS} proofs from nonce ${stopped}, spent ${status.spentWei} wei of a ${status.capWei} cap, one refusal in a spike to ${spiked} wei rebid at ${rebid.wei / BigInt(rebid.gas)}`);
+    console.log(`renewal fork: ${AGENTS} proofs from nonce ${stopped}, spent ${status.spentWei} wei of a ${status.capWei} cap, held through a spike to ${spiked} wei past the ${TX_WEI} wei cap, landed at ${rebid.wei / BigInt(rebid.gas)} once it fell`);
   } finally {
     meterSends(null);
     store.close();
