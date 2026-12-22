@@ -5969,6 +5969,27 @@
                                 }
                               ]
                             },
+                            "review": {
+                              "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                              "type": "object",
+                              "properties": {
+                                "workerBond": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "reviewerFee": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                }
+                              },
+                              "required": [
+                                "workerBond",
+                                "reviewerFee"
+                              ],
+                              "additionalProperties": false
+                            },
                             "outcome": {
                               "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                               "anyOf": [
@@ -8135,6 +8156,27 @@
                             }
                           ]
                         },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
+                        },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                           "anyOf": [
@@ -8762,6 +8804,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -9575,6 +9638,27 @@
                             }
                           ]
                         },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
+                        },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                           "anyOf": [
@@ -10117,6 +10201,27 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "review": {
+                          "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                          "type": "object",
+                          "properties": {
+                            "workerBond": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "reviewerFee": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            }
+                          },
+                          "required": [
+                            "workerBond",
+                            "reviewerFee"
+                          ],
+                          "additionalProperties": false
                         },
                         "outcome": {
                           "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -12762,6 +12867,27 @@
                                       }
                                     ]
                                   },
+                                  "review": {
+                                    "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                                    "type": "object",
+                                    "properties": {
+                                      "workerBond": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "reviewerFee": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      }
+                                    },
+                                    "required": [
+                                      "workerBond",
+                                      "reviewerFee"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "outcome": {
                                     "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                                     "anyOf": [
@@ -13437,6 +13563,27 @@
                               }
                             ]
                           },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
+                          },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                             "anyOf": [
@@ -13982,6 +14129,27 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
                           },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -14651,6 +14819,27 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "review": {
+                      "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                      "type": "object",
+                      "properties": {
+                        "workerBond": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "reviewerFee": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        }
+                      },
+                      "required": [
+                        "workerBond",
+                        "reviewerFee"
+                      ],
+                      "additionalProperties": false
                     },
                     "outcome": {
                       "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
@@ -32544,6 +32733,27 @@
                               }
                             ]
                           },
+                          "review": {
+                            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+                            "type": "object",
+                            "properties": {
+                              "workerBond": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "reviewerFee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "workerBond",
+                              "reviewerFee"
+                            ],
+                            "additionalProperties": false
+                          },
                           "outcome": {
                             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",
                             "anyOf": [
@@ -41780,6 +41990,27 @@
                 "type": "null"
               }
             ]
+          },
+          "review": {
+            "description": "For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none.",
+            "type": "object",
+            "properties": {
+              "workerBond": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+              },
+              "reviewerFee": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+              }
+            },
+            "required": [
+              "workerBond",
+              "reviewerFee"
+            ],
+            "additionalProperties": false
           },
           "outcome": {
             "description": "For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed.",

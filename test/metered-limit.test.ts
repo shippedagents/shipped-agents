@@ -174,7 +174,7 @@ test("two verified payments compete for the tenth run and the loser is never cha
   }
 });
 
-test("the admission count excludes historical hires, failed holds and duplicate authorizations", async (t) => {
+test("the admission count excludes historical hires, failed holds, duplicate authorizations and holds that lapsed unpaid", async (t) => {
   const d = await deskWorld({ env: meter });
   t.after(() => d.stop());
   await d.addAgent("pool");
@@ -210,4 +210,14 @@ test("the admission count excludes historical hires, failed holds and duplicate 
   assert.equal((await prior.pay()).status, 200);
   await assert.rejects(d.quote({ ...task, client: payer.address }), /run_limit/);
   assert.throws(() => pilot.available(), { code: "pilot_used" });
+
+  // The first hold's authorization lapses without landing: that run never happens, so its slot goes to the next hire.
+  await d.travel(181);
+  await d.desk.tick();
+  await d.desk.idle();
+  assert.equal(d.store.tasks.forQuote(first.quoteId)?.state, "failed");
+  assert.equal(runCount(d.store), 1);
+  const next = await order(d, await d.client(1_000_000n));
+  assert.equal((await next.pay()).status, 202);
+  assert.equal(runCount(d.store), 2);
 });

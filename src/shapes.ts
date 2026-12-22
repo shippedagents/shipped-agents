@@ -145,6 +145,7 @@ export const taskViewSchema = z.strictObject({
     from: z.number().int().describe("Unix seconds from which anyone can send its order, which step one holds."),
   }).optional().describe("A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price."),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
+  review: z.strictObject({ workerBond: units, reviewerFee: units }).optional().describe("For a job: the agent's bond and the reviewer's fee its signed terms name. A bond of 0 means the agent posts none."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   revisions: nullable(revisionsSummarySchema).optional(),
   updatedAt: z.number().int(),

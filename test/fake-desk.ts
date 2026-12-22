@@ -87,6 +87,7 @@ export function fakeDesk({ chainId = 4663, till = TILL, env = {}, invited = fals
       envelope: null,
       payment: null,
       fund: null,
+      ...(quote.terms.product === "job" && quote.terms.review ? { review: { workerBond: quote.terms.review.workerBond, reviewerFee: quote.terms.review.reviewerFee } } : {}),
       updatedAt: clock(),
     };
     tasks.set(id, view);

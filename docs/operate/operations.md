@@ -253,6 +253,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `funding` | `ops funding` lists a need of the desk's wallet or the card wallet, one alert per need | `funding:<chain>:<token>:<address>` |
 | `funding` | `ops funding` lists agents' wallets short of one token on one chain: one alert for all the seat agents and one for all the pool agents. `wallets` counts them and the detail gives their total | `funding:<chain>:<token>:<seats or pool>` |
 | `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
+| `funding_unread` | The funding pass could not read the wallets' balances, as when a desk with more than 128 wallets gets no complete balance snapshot. The `funding` alerts stay as last read, so a wallet that ran short since is missing from them. The alert pass reads again each time it runs and clears this once a read works | `funding:unread` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
 | `rotation_stopped` | An agent's wallet rotation began 15 minutes ago or more and has not finished, so the agent takes no new work; run `ops rotate` for it again ([Rotate an agent's wallet](#rotate-an-agents-wallet)). Cleared when the rotation finishes | `rotation:<agentId>` |

@@ -392,7 +392,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 9 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 10 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 2 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews; the x402 pay routes, when the payment could not be checked |
 | `commission_unavailable` | The desk could not verify the public commission. Nothing was charged. Try again in a minute. | `POST /v1/quotes/{quoteId}/accept` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |

@@ -25,6 +25,8 @@ function setup({ webhook = "https://alerts.example/hook" as string | null, backu
     failing: [] as { agentId: string; since: number; error: string }[],
     rotations: [] as { agentId: string; startedAt: number }[],
     needs: [] as Need[],
+    /** Why the wallets' balances cannot be read right now, if they cannot. */
+    unread: null as string | null,
     indexer: { ok: true, detail: "20 blocks behind the head." },
     receiver: "up" as "up" | "down",
     backup: null as number | null,
@@ -35,7 +37,10 @@ function setup({ webhook = "https://alerts.example/hook" as string | null, backu
     till: { stuck: () => state.stuck },
     mail: { pauses: () => state.pauses },
     pool: { failing: () => state.failing, rotations: () => state.rotations },
-    funding: async () => state.needs,
+    funding: async () => {
+      if (state.unread) throw new Error(state.unread);
+      return state.needs;
+    },
     indexer: async () => state.indexer,
     backups: { every: backupEvery, dir: "/data/backups", newest: () => state.backup },
     log: logger({ write: (line) => void lines.push(JSON.parse(line)) }),
@@ -253,6 +258,28 @@ test("a wallet that just came to need money raises the funding alert at once, an
   state.needs = [];
   await alerts.pass();
   assert.deepEqual(alerts.list().alerts, [], "an open need is read again every pass, so it clears once the money arrives");
+});
+
+test("balances that cannot be read raise an alert at once, keep the needs from before, and clear on the next read that works", async () => {
+  const { alerts, state } = setup({ webhook: null });
+  const seat: Need = { address: "0x00000000000000000000000000000000000000a7", amount: "1", token: "USDG", chain: "Robinhood Chain", why: "seat agent 7: bond", chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", decimals: 6, floor: "1000000", units: "1000000" };
+  state.needs = [seat];
+  await alerts.pass();
+  state.unread = "Incomplete balance response.";
+  state.clock += 60;
+  await alerts.pass();
+  assert.deepEqual(kinds(alerts.list().alerts), ["funding", "funding_unread"]);
+  const unread = alerts.list().alerts.find((a) => a.kind === "funding_unread")!;
+  assert.equal(unread.detail, "The desk could not read its wallets' balances (Incomplete balance response). The funding needs listed are from before, so a wallet that ran short since is not among them.");
+  assert.equal(unread.since, state.clock);
+  state.clock += 60;
+  await alerts.pass();
+  assert.equal(alerts.list().alerts.find((a) => a.kind === "funding_unread")!.since, unread.since, "the same outage, raised once");
+  state.unread = null;
+  state.needs = [];
+  state.clock += 60;
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts, [], "read again on the next pass, not ten minutes later");
 });
 
 const ETH = { token: "ETH", chain: "Robinhood Chain", chainId: 4663, asset: null, decimals: 18 } as const;
