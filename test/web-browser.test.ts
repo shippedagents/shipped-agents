@@ -2082,6 +2082,28 @@ it("an invite link of the old form, with the code in the query, is not honoured:
   await context.close();
 });
 
+it("a test's reload waits until the page has nothing on the way, so leaving cuts no load short", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/`);
+  await heading(page, "Hire an agent");
+  const held = Promise.withResolvers<void>();
+  let answered = false;
+  await page.route(`${DESK}/__test/held`, async (route) => {
+    await held.promise;
+    answered = true;
+    await route.fulfill({ body: "done" });
+  });
+  const asked = page.waitForRequest(`${DESK}/__test/held`);
+  page.evaluate(() => fetch("/__test/held").then((r) => r.text())).catch(() => {});
+  await asked;
+  setTimeout(() => held.resolve(), 700);
+  await page.reload();
+  assert.equal(answered, true, "the reload waited for the request on the way");
+  await heading(page, "Hire an agent");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/`);
