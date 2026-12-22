@@ -125,7 +125,7 @@ async function dispatch(ctx: Context, command: Command, holding: string, agentId
   if (url && !webhook.test(url)) throw new ToolError("bad_webhook", "Store the HTTPS webhook from the Grok Bot routine in BOT_URL.");
   const keyName = url ? "BOT_KEY" : "BUILD_KEY";
   const key = secret(keyName);
-  // A launch signed before the desk switched launches off or paused waits for neither: it is not sent.
+  // A launch signed before launches were switched off or the desk paused is dropped, not kept for later.
   const held = ctx.held();
   if (held) throw new ToolError("held", held);
   const revision = grokLaunch(ctx.vault, task.agent_id, command);
