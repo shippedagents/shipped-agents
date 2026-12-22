@@ -104,7 +104,12 @@ export interface PaymentRow {
   /** A two-worker decision is fixed before the first signature. Both amounts are null until then. */
   lead_due: string | null;
   specialist_due: string | null;
-  /** A two-worker payment's return of unused funds, which goes before either payout. */
+  /**
+   * The order of a two-worker split, fixed with it: `refund_first` returns the payer's unused funds before either
+   * payout. Null on a split decided before that order existed, which pays the lead, then the specialist, then refunds.
+   */
+  split_order: "refund_first" | null;
+  /** A refund-first split's return of unused funds, which goes before either payout. */
   refund_tx: string | null;
   /** What has moved so far, earned and back to the payer. */
   released: string;
@@ -144,7 +149,9 @@ export interface PaymentView {
   agentWallet?: string;
   agentTx?: string | null;
   specialist?: { agentId: string; wallet: string; fee: string; paid: string; tx: string | null };
-  /** With a specialist: the return of the payer's unused funds, sent before either payout so neither can hold it up. */
+  /** Once a two-worker split is decided: whether the payer's unused funds go back before the payouts or after them. */
+  splitOrder?: "refund_first" | "payouts_first";
+  /** In a refund-first split: the return of the payer's unused funds, sent before either payout so neither can hold it up. */
   refundTx?: string | null;
 }
 
@@ -156,7 +163,8 @@ export const stateOf = (p: Pick<PaymentRow, "state" | "want">): PaymentView["sta
 export const paymentView = (p: PaymentRow): PaymentView => ({
   id: p.id, amount: p.amount, payer: p.payer, state: stateOf(p), released: p.released, refunded: p.refunded, settledTx: p.settle_tx, movedTx: p.moved_tx,
   ...(p.agent_wallet ? { agentWallet: p.agent_wallet, agentTx: p.agent_tx } : {}),
-  ...(p.specialist_wallet ? { specialist: { agentId: p.specialist_id!, wallet: p.specialist_wallet, fee: p.specialist_fee!, paid: p.specialist_paid, tx: p.specialist_tx }, refundTx: p.refund_tx } : {}),
+  ...(p.specialist_wallet ? { specialist: { agentId: p.specialist_id!, wallet: p.specialist_wallet, fee: p.specialist_fee!, paid: p.specialist_paid, tx: p.specialist_tx } } : {}),
+  ...(p.specialist_wallet && p.lead_due ? (p.split_order === "refund_first" ? { splitOrder: "refund_first", refundTx: p.refund_tx } as const : { splitOrder: "payouts_first" } as const) : {}),
 });
 
 /** The id of one seat's part of a bundle's payment: the authorization's id and the seat's place in the bundle. */
@@ -189,7 +197,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   for (const [name, type] of [
     ["agent_wallet", "text"], ["agent_tx", "text"], ["want_amount", "text"], ["released", "text not null default '0'"], ["refunded", "text not null default '0'"], ["bundle", "text"],
     ["specialist_id", "text"], ["specialist_wallet", "text"], ["specialist_fee", "text"], ["specialist_tx", "text"], ["specialist_paid", "text not null default '0'"],
-    ["lead_due", "text"], ["specialist_due", "text"], ["refund_tx", "text"],
+    ["lead_due", "text"], ["specialist_due", "text"], ["split_order", "text"], ["refund_tx", "text"],
   ] as const) {
     if (!have.has(name)) db.exec(`alter table till_payments add column ${name} ${type}`);
   }
@@ -204,6 +212,9 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       when new.specialist_id is not old.specialist_id or new.specialist_wallet is not old.specialist_wallet or new.specialist_fee is not old.specialist_fee
         or (old.lead_due is not null and (new.lead_due is not old.lead_due or new.specialist_due is not old.specialist_due))
       begin select raise(abort, 'The run specialist and agreed payouts are fixed.'); end;
+    create trigger if not exists till_pin_split_order before update of split_order on till_payments
+      when old.lead_due is not null and new.split_order is not old.split_order
+      begin select raise(abort, 'The order of a decided split is fixed.'); end;
     drop trigger if exists till_check_worker;
     create trigger till_check_worker before insert on till_moves
       when new.kind = 'release' and exists (
@@ -213,6 +224,13 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
             else specialist_wallet is not new.to_address or specialist_tx is not null or specialist_fee is not new.value or specialist_due is not new.value end)
       )
       begin select raise(abort, 'The run payout does not match the recorded decision.'); end;
+    create trigger if not exists till_check_change before insert on till_moves
+      when new.kind = 'refund' and exists (
+        select 1 from till_payments where id = new.payment_id and lead_due is not null
+          and (payer is null or lower(new.to_address) is not lower(payer)
+            or cast(new.value as integer) is not (cast(amount as integer) - cast(lead_due as integer) - cast(specialist_due as integer) - cast(refunded as integer)))
+      )
+      begin select raise(abort, 'A split refund must return the rest of the payment to its payer.'); end;
     create trigger if not exists till_pin_refund before update of refund_tx on till_payments
       when old.refund_tx is not null and old.refund_tx is not new.refund_tx
       begin select raise(abort, 'A split payment cannot change its payer or receipts.'); end;
@@ -323,13 +341,16 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
   /** What a two-worker payment returns to its payer: all it holds beyond the two agreed payouts. */
   const changeOf = (payment: PaymentRow) => BigInt(payment.amount) - BigInt(payment.lead_due!) - BigInt(payment.specialist_due!);
 
-  // Commit the next leg with the receipt of the preceding one. A restarted desk needs only the till to finish. The
-  // payer's unused funds go first, so a worker payout that cannot land never holds them back.
+  // Commit the next leg with the receipt of the preceding one. A restarted desk needs only the till to finish. A
+  // refund-first split returns the payer's unused funds first, so a worker payout that cannot land never holds them
+  // back. A split decided before that order finishes as it began: lead, specialist, then the rest to the payer.
   function splitStep(payment: PaymentRow): Pick<PaymentRow, "want" | "want_amount"> {
     const change = changeOf(payment);
-    if (BigInt(payment.refunded) < change) return { want: "refund", want_amount: (change - BigInt(payment.refunded)).toString() };
+    const first = payment.split_order === "refund_first";
+    if (first && BigInt(payment.refunded) < change) return { want: "refund", want_amount: (change - BigInt(payment.refunded)).toString() };
     if (!payment.agent_tx) return { want: "release", want_amount: payment.lead_due };
     if (payment.specialist_due === payment.specialist_fee && !payment.specialist_tx) return { want: "release", want_amount: payment.specialist_fee };
+    if (!first && remaining(payment) > 0n) return { want: "refund", want_amount: remaining(payment).toString() };
     return { want: null, want_amount: null };
   }
 
@@ -344,7 +365,7 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
       const refunded = BigInt(payment.refunded) + (move.kind === "refund" ? BigInt(move.value) : 0n);
       const left = BigInt(payment.amount) - released - refunded;
       const state: PaymentState = left > 0n ? "held" : refunded === 0n ? "released" : released === 0n ? "refunded" : "split";
-      const change = !!payment.lead_due && move.kind === "refund" && !payment.refund_tx;
+      const change = payment.split_order === "refund_first" && move.kind === "refund" && !payment.refund_tx;
       const receipt = specialist ? { specialist_tx: hash, specialist_paid: move.value } : direct ? { agent_tx: hash } : change ? { refund_tx: hash ?? move.tx } : {};
       const totals = { released: released.toString(), refunded: refunded.toString() };
       const next = payment.lead_due ? splitStep({ ...payment, ...totals, ...receipt }) : { want: null, want_amount: null };
@@ -601,11 +622,11 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
           throw new Error("The two-worker release does not match its wallet or prepaid limits.");
         }
         // The first decision wins even if a separate process has just started a release or refund.
-        const due = { lead_due: lead.toString(), specialist_due: specialist ? payment.specialist_fee : "0" };
+        const due = { lead_due: lead.toString(), specialist_due: specialist ? payment.specialist_fee : "0", split_order: "refund_first" as const };
         const first = splitStep({ ...payment, ...due });
-        run(`update till_payments set lead_due = ?, specialist_due = ?, want = ?, want_amount = ?, reason = ?, updated_at = ?
+        run(`update till_payments set lead_due = ?, specialist_due = ?, split_order = ?, want = ?, want_amount = ?, reason = ?, updated_at = ?
           where id = ? and state = 'held' and want is null and lead_due is null`,
-          due.lead_due, due.specialist_due, first.want, first.want_amount, reason, now(), payment.id);
+          due.lead_due, due.specialist_due, due.split_order, first.want, first.want_amount, reason, now(), payment.id);
         return get(payment.id)!;
       }
       const left = remaining(payment);

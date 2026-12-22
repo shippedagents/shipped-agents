@@ -5742,8 +5742,16 @@
                                         "null"
                                       ]
                                     },
+                                    "splitOrder": {
+                                      "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                      "type": "string",
+                                      "enum": [
+                                        "refund_first",
+                                        "payouts_first"
+                                      ]
+                                    },
                                     "refundTx": {
-                                      "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                      "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                       "type": [
                                         "string",
                                         "null"
@@ -7929,8 +7937,16 @@
                                     "null"
                                   ]
                                 },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
                                 "refundTx": {
-                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -8578,8 +8594,16 @@
                                     "null"
                                   ]
                                 },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
                                 "refundTx": {
-                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -9411,8 +9435,16 @@
                                     "null"
                                   ]
                                 },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
                                 "refundTx": {
-                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -9975,8 +10007,16 @@
                                     "null"
                                   ]
                                 },
+                                "splitOrder": {
+                                  "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                  "type": "string",
+                                  "enum": [
+                                    "refund_first",
+                                    "payouts_first"
+                                  ]
+                                },
                                 "refundTx": {
-                                  "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                  "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                   "type": [
                                     "string",
                                     "null"
@@ -12640,8 +12680,16 @@
                                               "null"
                                             ]
                                           },
+                                          "splitOrder": {
+                                            "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                            "type": "string",
+                                            "enum": [
+                                              "refund_first",
+                                              "payouts_first"
+                                            ]
+                                          },
                                           "refundTx": {
-                                            "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                            "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                             "type": [
                                               "string",
                                               "null"
@@ -13336,8 +13384,16 @@
                                       "null"
                                     ]
                                   },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
                                   "refundTx": {
-                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                     "type": [
                                       "string",
                                       "null"
@@ -13903,8 +13959,16 @@
                                       "null"
                                     ]
                                   },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
                                   "refundTx": {
-                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                     "type": [
                                       "string",
                                       "null"
@@ -14593,8 +14657,16 @@
                                 "null"
                               ]
                             },
+                            "splitOrder": {
+                              "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                              "type": "string",
+                              "enum": [
+                                "refund_first",
+                                "payouts_first"
+                              ]
+                            },
                             "refundTx": {
-                              "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                              "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                               "type": [
                                 "string",
                                 "null"
@@ -32522,8 +32594,16 @@
                                       "null"
                                     ]
                                   },
+                                  "splitOrder": {
+                                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                                    "type": "string",
+                                    "enum": [
+                                      "refund_first",
+                                      "payouts_first"
+                                    ]
+                                  },
                                   "refundTx": {
-                                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                                     "type": [
                                       "string",
                                       "null"
@@ -33550,8 +33630,16 @@
                             "null"
                           ]
                         },
+                        "splitOrder": {
+                          "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                          "type": "string",
+                          "enum": [
+                            "refund_first",
+                            "payouts_first"
+                          ]
+                        },
                         "refundTx": {
-                          "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                          "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                           "type": [
                             "string",
                             "null"
@@ -42040,8 +42128,16 @@
                       "null"
                     ]
                   },
+                  "splitOrder": {
+                    "description": "With a specialist, once the split is decided: refund_first returns the payer's unused funds before either payout; payouts_first, on a split decided before that order, returns them last as movedTx.",
+                    "type": "string",
+                    "enum": [
+                      "refund_first",
+                      "payouts_first"
+                    ]
+                  },
                   "refundTx": {
-                    "description": "With a specialist: the return of the payer's unused funds, which goes before either payout, once confirmed.",
+                    "description": "In a refund_first split: the return of the payer's unused funds, which goes before either payout, once confirmed.",
                     "type": [
                       "string",
                       "null"

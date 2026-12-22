@@ -67,9 +67,10 @@ export async function checkSplitReceipt(reads: PublicClient | null, task: TaskVi
   const paidWorker = worker.tx != null;
   const paidBack = p.refunded !== "0";
   const allPaid = paidLead && (fee === "0" || paidWorker);
-  // A desk that returns the payer's unused funds before the payouts names that transfer; an earlier one returns them
-  // last, as its latest transfer.
-  const first = p.refundTx !== undefined;
+  // The desk records each split's order. A refund-first split returns the payer's unused funds before the payouts and
+  // names that transfer; a split decided before that order, or by an earlier desk, returns them last, as its latest.
+  const first = p.splitOrder === "refund_first";
+  if (first ? p.refundTx === undefined : p.refundTx != null) return fail("The payment's refund transaction does not match the order of its split.");
   const refundTx = first ? p.refundTx : p.movedTx;
   if ((paidLead && !hash(p.agentTx)) || (paidWorker && (!hash(worker.tx) || !paidLead || fee === "0")) ||
       worker.paid !== (paidWorker ? fee : "0") || p.released !== (paidWorker ? bill.charge : paidLead ? lead : "0") ||

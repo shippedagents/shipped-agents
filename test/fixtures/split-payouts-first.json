@@ -1,0 +1,218 @@
+{
+ "recorded": "The till's tables and a fake chain's transfers, as main's src/settlement.ts at f0b827a5 left three two-worker splits: decided with nothing sent, the lead's payout sent and unconfirmed, and the lead paid with the specialist's payout signed and unsent.",
+ "base": 1790000000,
+ "schema": [
+  "CREATE TABLE till_payments (\n      id text primary key, task_id text not null, quote_id text not null, payer text, amount text not null,\n      authorization text not null, block integer not null, settle_tx text, state text not null, want text,\n      moved_tx text, reason text, created_at integer not null, updated_at integer not null\n    , agent_wallet text, agent_tx text, want_amount text, released text not null default '0', refunded text not null default '0', bundle text, specialist_id text, specialist_wallet text, specialist_fee text, specialist_tx text, specialist_paid text not null default '0', lead_due text, specialist_due text)",
+  "CREATE INDEX till_payments_task on till_payments(task_id)",
+  "CREATE INDEX till_payments_state on till_payments(state)",
+  "CREATE TABLE till_moves (\n      nonce text primary key, payment_id text not null, kind text not null, to_address text not null, value text not null,\n      valid_before integer not null, signature text not null, block integer not null, tx text, state text not null,\n      error text, created_at integer not null\n    )",
+  "CREATE INDEX till_moves_payment on till_moves(payment_id, state)",
+  "CREATE INDEX till_payments_bundle on till_payments(bundle)",
+  "CREATE TRIGGER till_pin_worker before update of agent_wallet on till_payments\n      when new.agent_wallet is not old.agent_wallet\n      begin select raise(abort, 'The run payout wallet is fixed.'); end",
+  "CREATE UNIQUE INDEX till_active_specialist on till_payments(specialist_id) where state in ('pending','held') and specialist_id is not null",
+  "CREATE TRIGGER till_pin_specialist before update of specialist_id, specialist_wallet, specialist_fee, lead_due, specialist_due on till_payments\n      when new.specialist_id is not old.specialist_id or new.specialist_wallet is not old.specialist_wallet or new.specialist_fee is not old.specialist_fee\n        or (old.lead_due is not null and (new.lead_due is not old.lead_due or new.specialist_due is not old.specialist_due))\n      begin select raise(abort, 'The run specialist and agreed payouts are fixed.'); end",
+  "CREATE TRIGGER till_check_worker before insert on till_moves\n      when new.kind = 'release' and exists (\n        select 1 from till_payments where id = new.payment_id and agent_wallet is not null\n          and (want is not 'release' or want_amount is not new.value or\n            case when agent_tx is null then agent_wallet is not new.to_address or (specialist_id is not null and lead_due is not new.value)\n            else specialist_wallet is not new.to_address or specialist_tx is not null or specialist_fee is not new.value or specialist_due is not new.value end)\n      )\n      begin select raise(abort, 'The run payout does not match the recorded decision.'); end",
+  "CREATE TRIGGER till_pin_receipts before update of payer, agent_tx, specialist_tx, specialist_paid on till_payments\n      when old.specialist_id is not null and (\n        (old.payer is not null and old.payer is not new.payer)\n        or (old.agent_tx is not null and old.agent_tx is not new.agent_tx)\n        or (old.specialist_tx is not null and old.specialist_tx is not new.specialist_tx)\n        or (new.specialist_paid is not case when new.specialist_tx is null then '0' else old.specialist_fee end)\n      )\n      begin select raise(abort, 'A split payment cannot change its payer or receipts.'); end"
+ ],
+ "states": {
+  "decided": {
+   "chain": {
+    "latest": 20,
+    "safe": 9
+   },
+   "sent": [
+    {
+     "height": 10,
+     "from": "0x0000000000000000000000000000000000000002",
+     "to": "0x0000000000000000000000000000000000000001",
+     "value": "100",
+     "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+    }
+   ],
+   "payments": [
+    {
+     "id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "task_id": "task",
+     "quote_id": "quote",
+     "payer": "0x0000000000000000000000000000000000000002",
+     "amount": "100",
+     "authorization": "{\"signature\":\"0x01\",\"authorization\":{\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000001\",\"value\":\"100\",\"validAfter\":\"0\",\"validBefore\":\"1790000060\",\"nonce\":\"0x0000000000000000000000000000000000000000000000000000000000000001\"}}",
+     "block": 8,
+     "settle_tx": "0x0000000000000000000000000000000000000000000000000000000000000009",
+     "state": "held",
+     "want": "release",
+     "moved_tx": null,
+     "reason": "delivered",
+     "created_at": 1797950546,
+     "updated_at": 1797950546,
+     "agent_wallet": "0x0000000000000000000000000000000000000003",
+     "agent_tx": null,
+     "want_amount": "50",
+     "released": "0",
+     "refunded": "0",
+     "bundle": null,
+     "specialist_id": "4",
+     "specialist_wallet": "0x0000000000000000000000000000000000000004",
+     "specialist_fee": "25",
+     "specialist_tx": null,
+     "specialist_paid": "0",
+     "lead_due": "50",
+     "specialist_due": "25"
+    }
+   ],
+   "moves": []
+  },
+  "leadSent": {
+   "chain": {
+    "latest": 21,
+    "safe": 10
+   },
+   "sent": [
+    {
+     "height": 10,
+     "from": "0x0000000000000000000000000000000000000002",
+     "to": "0x0000000000000000000000000000000000000001",
+     "value": "100",
+     "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+     "height": 21,
+     "from": "0x0000000000000000000000000000000000000001",
+     "to": "0x0000000000000000000000000000000000000003",
+     "value": "50",
+     "nonce": "0xe0120d641ce27fcae6e3dfb6334f30829fbc4b7448b6e1d8a4ba09ced6c98579"
+    }
+   ],
+   "payments": [
+    {
+     "id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "task_id": "task",
+     "quote_id": "quote",
+     "payer": "0x0000000000000000000000000000000000000002",
+     "amount": "100",
+     "authorization": "{\"signature\":\"0x01\",\"authorization\":{\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000001\",\"value\":\"100\",\"validAfter\":\"0\",\"validBefore\":\"1790000060\",\"nonce\":\"0x0000000000000000000000000000000000000000000000000000000000000001\"}}",
+     "block": 8,
+     "settle_tx": "0x000000000000000000000000000000000000000000000000000000000000000a",
+     "state": "held",
+     "want": "release",
+     "moved_tx": null,
+     "reason": "delivered",
+     "created_at": 1797950546,
+     "updated_at": 1797950546,
+     "agent_wallet": "0x0000000000000000000000000000000000000003",
+     "agent_tx": null,
+     "want_amount": "50",
+     "released": "0",
+     "refunded": "0",
+     "bundle": null,
+     "specialist_id": "4",
+     "specialist_wallet": "0x0000000000000000000000000000000000000004",
+     "specialist_fee": "25",
+     "specialist_tx": null,
+     "specialist_paid": "0",
+     "lead_due": "50",
+     "specialist_due": "25"
+    }
+   ],
+   "moves": [
+    {
+     "nonce": "0xe0120d641ce27fcae6e3dfb6334f30829fbc4b7448b6e1d8a4ba09ced6c98579",
+     "payment_id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "kind": "release",
+     "to_address": "0x0000000000000000000000000000000000000003",
+     "value": "50",
+     "valid_before": 1790003620,
+     "signature": "0x000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000011b",
+     "block": 20,
+     "tx": "0x0000000000000000000000000000000000000000000000000000000000000015",
+     "state": "signed",
+     "error": null,
+     "created_at": 1797950546
+    }
+   ]
+  },
+  "leadPaid": {
+   "chain": {
+    "latest": 22,
+    "safe": 21
+   },
+   "sent": [
+    {
+     "height": 10,
+     "from": "0x0000000000000000000000000000000000000002",
+     "to": "0x0000000000000000000000000000000000000001",
+     "value": "100",
+     "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    {
+     "height": 21,
+     "from": "0x0000000000000000000000000000000000000001",
+     "to": "0x0000000000000000000000000000000000000003",
+     "value": "50",
+     "nonce": "0xe4c308aeb78ab0bd468df9aac887a5621cd5fb9169e650a70ea270a95f58c16c"
+    }
+   ],
+   "payments": [
+    {
+     "id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "task_id": "task",
+     "quote_id": "quote",
+     "payer": "0x0000000000000000000000000000000000000002",
+     "amount": "100",
+     "authorization": "{\"signature\":\"0x01\",\"authorization\":{\"from\":\"0x0000000000000000000000000000000000000002\",\"to\":\"0x0000000000000000000000000000000000000001\",\"value\":\"100\",\"validAfter\":\"0\",\"validBefore\":\"1790000060\",\"nonce\":\"0x0000000000000000000000000000000000000000000000000000000000000001\"}}",
+     "block": 8,
+     "settle_tx": "0x000000000000000000000000000000000000000000000000000000000000000a",
+     "state": "held",
+     "want": "release",
+     "moved_tx": "0x0000000000000000000000000000000000000000000000000000000000000015",
+     "reason": "delivered",
+     "created_at": 1797950546,
+     "updated_at": 1797950546,
+     "agent_wallet": "0x0000000000000000000000000000000000000003",
+     "agent_tx": "0x0000000000000000000000000000000000000000000000000000000000000015",
+     "want_amount": "25",
+     "released": "50",
+     "refunded": "0",
+     "bundle": null,
+     "specialist_id": "4",
+     "specialist_wallet": "0x0000000000000000000000000000000000000004",
+     "specialist_fee": "25",
+     "specialist_tx": null,
+     "specialist_paid": "0",
+     "lead_due": "50",
+     "specialist_due": "25"
+    }
+   ],
+   "moves": [
+    {
+     "nonce": "0xe4c308aeb78ab0bd468df9aac887a5621cd5fb9169e650a70ea270a95f58c16c",
+     "payment_id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "kind": "release",
+     "to_address": "0x0000000000000000000000000000000000000003",
+     "value": "50",
+     "valid_before": 1790003620,
+     "signature": "0x000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000011b",
+     "block": 20,
+     "tx": "0x0000000000000000000000000000000000000000000000000000000000000015",
+     "state": "done",
+     "error": null,
+     "created_at": 1797950546
+    },
+    {
+     "nonce": "0xe7032a57b3b807bcdf385095af8b891f67b957d0985ccf9ff77d7b4852ba2249",
+     "payment_id": "0x05917a55ae95a40c8366473cfcecd63c7e973b839a8fe3adb2e385af9f3098af",
+     "kind": "release",
+     "to_address": "0x0000000000000000000000000000000000000004",
+     "value": "25",
+     "valid_before": 1790003622,
+     "signature": "0x000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000011b",
+     "block": 22,
+     "tx": null,
+     "state": "signed",
+     "error": "offline",
+     "created_at": 1797950546
+    }
+   ]
+  }
+ }
+}
