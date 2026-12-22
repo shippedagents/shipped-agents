@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { decodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, stringToBytes, toHex, zeroAddress, zeroHash, type Address, type Hash } from "viem";
+import { decodeFunctionData, encodeFunctionResult, erc20Abi, keccak256, stringToBytes, toHex, TransactionNotFoundError, zeroAddress, zeroHash, type Address, type Hash } from "viem";
 import { CHAIN_ID, SendError, USDG, type Chains } from "../src/chain.ts";
 import { spendingNow } from "../src/gas.ts";
 import { buyerRequest, openBuyer } from "../src/board/buyer.ts";
 import type { BuyerState } from "../src/board/buyer-chain.ts";
+import type { Transaction } from "../src/board/buyer-journal.ts";
 import { fillAbi, type BuyerWant } from "../src/board/buyer-wire.ts";
 import { zeniJob as reader } from "../src/board/contract.ts";
 import { seaport } from "../src/board/otc-wire.ts";
@@ -15,6 +16,7 @@ import { withBoardLock } from "../src/board/worker.ts";
 const digest = (s: string) => keccak256(stringToBytes(s));
 const seller = "0x0000000000000000000000000000000000000081";
 const want = { action: "want", seller, maxUSDG: "0.270000", gasWei: "30000000000000" } as const;
+type Terms = Omit<typeof want, "gasWei"> & { gasWei: string };
 const orderHash = digest("order");
 const price = 266445n;
 const lot = 10n ** 15n;
@@ -38,6 +40,8 @@ function fixture(t: TestContext) {
     expired: false, ready: true, partial: false, stockOffline: false, resumed: true, reverted: "", paused: true, rotating: false, busy: false, blocked: [] as Address[], gas: 20_000_000n, funds: 162_600_239_118_000n,
     pending: false, lostPost: false, lostReport: false, unknown: "", refused: "", lost: "", stale: false, missed: false,
     own: [] as Address[], sim: true, valid: true, withdraw: false, badNonce: false, wrongPayment: false,
+    // The Reader's node: transactions it holds, and how many more it has mined than the two readers show.
+    held: [] as Hash[], ahead: 0,
   };
   const agent = { id: BigInt(reader.agentId), row: { kind: "pool", status: "idle" }, account: { address: reader.wallet } };
   const ctx = {
@@ -53,7 +57,11 @@ function fixture(t: TestContext) {
     reads: {
       getGasPrice: async () => flags.gas, estimateFeesPerGas: async () => ({ maxFeePerGas: flags.gas }),
       getBalance: async () => flags.funds, estimateGas: async () => 55_000n,
-      getTransactionCount: async () => at.nonce + Number(flags.pending),
+      getTransactionCount: async ({ blockTag }: { blockTag?: string }) => at.nonce + flags.ahead + (blockTag === "pending" ? Number(flags.pending) : 0),
+      getTransaction: async ({ hash }: { hash: Hash }) => {
+        if (!flags.held.includes(hash)) throw new TransactionNotFoundError({ hash });
+        return { hash };
+      },
       call: async ({ to }: { to: Address }) => ({ data: to === seaport && flags.valid ? fillResult : toHex(flags.sim ? 1n : 0n, { size: 32 }) }),
       waitForTransactionReceipt: async ({ hash }: { hash: Hash }) => ({ status: "success", transactionHash: hash, blockNumber: 89n }),
     },
@@ -141,15 +149,15 @@ function fixture(t: TestContext) {
     });
   }
   const run = start();
-  const activate = async (expires = at.at + 3300) => {
-    const req = { ...want, action: "activate", wallet: reader.wallet, scope: "buy-0.001-AMZN", expires } as const;
+  const activate = async (expires = at.at + 3300, terms: Terms = want) => {
+    const req = { ...terms, action: "activate", wallet: reader.wallet, scope: "buy-0.001-AMZN", expires } as const;
     const { review } = await run(req) as { review: Hash };
     return { ...req, review, send: true } as const;
   };
-  async function open() {
+  async function open(terms: Terms = want) {
     confirm();
-    await run(await activate());
-    const { wantId } = await run({ ...want, send: true }) as { wantId: Hash };
+    await run(await activate(undefined, terms));
+    const { wantId } = await run({ ...terms, send: true }) as { wantId: Hash };
     return { action: "fill", wantId, orderHash, send: true } as const;
   }
   return { ctx, start, run, confirm, open, activate, posts, reports, writes, flags, at, choice };
@@ -676,4 +684,157 @@ test("an empty book after a restore cannot trigger a second publication, even in
   assert.equal(recovered.wantId, original.wantId);
   assert.equal(recovered.recovered, true);
   assert.equal(posts.length, 1);
+});
+
+type Status = { pending: Hash | null; droppable: boolean; transactions: Transaction[] };
+const lostApproval = digest("approve");
+const lostFill = digest("fill");
+
+test("an approval no node holds, at a nonce still free, is dropped two minutes after signing and its nonce reused", async t => {
+  const { open, run, start, flags, at, writes } = fixture(t);
+  const fill = await open();
+  flags.unknown = "approve";
+  await assert.rejects(run(fill));
+  flags.unknown = "";
+  const status = async () => await start()({ action: "status" }) as Status;
+  assert.equal(await run.canResume(), false);
+  at.at += 121;
+  assert.equal(await run.canResume(), true);
+  const before = await status();
+  assert.deepEqual([before.pending, before.droppable, before.transactions[0]!.dropped], [lostApproval, true, undefined]);
+
+  const preview = await run({ ...fill, send: undefined }) as { dropped: Hash[]; next: { action: string; sent: boolean } };
+  assert.deepEqual([preview.dropped, preview.next.action, preview.next.sent], [[lostApproval], "approve", false]);
+  assert.deepEqual(await status(), before);
+  assert.deepEqual(writes, ["approve"]);
+
+  const result = await run(fill) as { hash: Hash; dropped: Hash[] };
+  assert.deepEqual([result.hash, result.dropped], [lostFill, [lostApproval]]);
+  assert.deepEqual(writes, ["approve", "approve", "fill"]);
+  const after = await status();
+  assert.deepEqual(after.transactions.map(tx => [tx.action, tx.nonce, tx.at, tx.dropped ?? false]),
+    [["approve", 8, at.at - 121, true], ["approve", 8, at.at, false], ["fill", 9, at.at, false]]);
+  assert.deepEqual([after.pending, after.droppable], [null, false]);
+  assert.equal(await run.canResume(), true);
+});
+
+test("a transaction journalled before signing times were kept counts as older than any wait", async t => {
+  const { ctx, open, run, start, flags } = fixture(t);
+  const fill = await open();
+  flags.unknown = "approve";
+  await assert.rejects(run(fill));
+  flags.unknown = "";
+  const { db } = ctx.store;
+  const journal = JSON.parse(Buffer.from(db.prepare("select sealed from board_buyer").get()!.sealed as Uint8Array).toString());
+  delete journal.transactions[0].at;
+  db.prepare("update board_buyer set sealed = ?").run(Buffer.from(JSON.stringify(journal)));
+  assert.equal(await start().canResume(), true);
+  flags.held.push(lostApproval);
+  assert.equal(await start().canResume(), false);
+});
+
+for (const hold of ["signed two minutes ago", "held by the node", "queued behind its nonce", "nonce taken on the node"] as const) {
+  test("an unresolved approval still holds every send and resume while it may land: " + hold, async t => {
+    const { open, run, start, flags, at, writes } = fixture(t);
+    const fill = await open();
+    flags.unknown = "approve";
+    await assert.rejects(run(fill));
+    flags.unknown = "";
+    at.at += hold === "signed two minutes ago" ? 120 : 121;
+    if (hold === "held by the node") flags.held.push(lostApproval);
+    if (hold === "queued behind its nonce") flags.pending = true;
+    if (hold === "nonce taken on the node") flags.ahead = 1;
+    assert.equal(await run.canResume(), false);
+    for (const req of [fill, { ...fill, send: undefined }, { action: "revoke", send: true },
+      { action: "reconcile", wantId: fill.wantId, hash: lostApproval, send: true }] as const) {
+      await assert.rejects(start()(req), /pending/);
+    }
+    const status = await run({ action: "status" }) as Status;
+    assert.deepEqual([status.pending, status.droppable, status.transactions[0]!.dropped], [lostApproval, false, undefined]);
+    assert.deepEqual(writes, ["approve"]);
+  });
+}
+
+test("a fill that never landed is dropped, is not the purchase, and its approval can still be revoked", async t => {
+  const { open, run, start, flags, at, writes, reports } = fixture(t);
+  const fill = await open();
+  flags.unknown = "fill";
+  await assert.rejects(run(fill));
+  flags.unknown = "";
+  at.at += 121;
+  assert.equal(await run.canResume(), false);
+  const check = { action: "reconcile", wantId: fill.wantId, hash: lostFill } as const;
+  const dropped = { hash: lostFill, action: "fill", result: "dropped", allowanceUSDG: "0.266445", dropped: [lostFill] };
+  assert.deepEqual(await run(check), { ...dropped, recorded: false });
+  assert.equal(((await run({ action: "status" })) as Status).transactions[1]!.dropped, undefined);
+  flags.resumed = false;
+  assert.deepEqual(await start()({ ...check, send: true }), { ...dropped, recorded: true });
+  const status = await run({ action: "status" }) as Status;
+  assert.deepEqual([status.pending, status.transactions[1]!.dropped], [null, true]);
+  await assert.rejects(run({ action: "report", wantId: fill.wantId, hash: lostFill }), /purchase hash/);
+  assert.equal(await run.canResume(), false);
+  await start()({ action: "revoke", send: true });
+  assert.equal(at.allowance, 0n);
+  assert.equal(await run.canResume(), true);
+  const after = await run({ action: "status" }) as Status;
+  assert.deepEqual(after.transactions.map(tx => [tx.action, tx.nonce, tx.dropped ?? false]),
+    [["approve", 8, false], ["fill", 9, true], ["revoke", 9, false]]);
+  assert.deepEqual(reports, []);
+  assert.deepEqual(writes, ["approve", "fill", "revoke"]);
+});
+
+test("the purchase's gas budget holds the journalled spend, the next cost and the revocation reserve, up to the exact limit", async t => {
+  // At a 20,000,000 wei gas price an approval costs 68,750 gas at 25,000,000 and reserves 550,000 more for its revocation.
+  const approval = fixture(t);
+  approval.flags.funds = 10n ** 18n;
+  approval.flags.gas = 19_000_000n;
+  const fill = await approval.open({ ...want, gasWei: String(618_750n * 25_000_000n) });
+  approval.flags.gas = 20_000_001n;
+  await assert.rejects(approval.run(fill), /gas limit/);
+  assert.deepEqual(approval.writes, []);
+  approval.flags.gas = 20_000_000n;
+  await approval.run(fill);
+  assert.deepEqual(approval.writes, ["approve", "fill"]);
+
+  // The approval's 1,718,755,500,000 wei stays counted. A fill at 167,592,560 wei per gas reserves 100,000 gas and
+  // brings the total to exactly 30,000,000,000,000 wei.
+  const purchase = fixture(t);
+  purchase.flags.funds = 10n ** 18n;
+  purchase.flags.gas = 20_000_064n;
+  const order = await purchase.open();
+  purchase.flags.lost = "approve";
+  await assert.rejects(purchase.run(order));
+  purchase.flags.lost = "";
+  purchase.flags.gas = 134_074_049n;
+  await assert.rejects(purchase.start()(order), /gas limit/);
+  assert.deepEqual(purchase.writes, ["approve"]);
+  purchase.flags.gas = 134_074_048n;
+  await purchase.start()(order);
+  assert.deepEqual(purchase.writes, ["approve", "fill"]);
+  const { transactions } = await purchase.run({ action: "status" }) as Status;
+  assert.equal(transactions.reduce((sum, tx) => sum + BigInt(tx.gasWei), 0n) + 100_000n * 167_592_560n, 30_000_000_000_000n);
+});
+
+test("a revocation that never landed is dropped and sent again at its nonce", async t => {
+  const { open, run, start, flags, at, writes } = fixture(t);
+  const fill = await open();
+  flags.lost = "approve";
+  await assert.rejects(run(fill));
+  flags.lost = "";
+  flags.resumed = false;
+  flags.unknown = "revoke";
+  const revoke = { action: "revoke", send: true } as const;
+  await assert.rejects(start()(revoke));
+  flags.unknown = "";
+  await assert.rejects(start()(revoke), /pending/);
+  at.at += 121;
+  assert.equal(await run.canResume(), false);
+  const result = await start()(revoke) as { sent: boolean; dropped: Hash[] };
+  assert.deepEqual([result.sent, result.dropped], [true, [digest("revoke")]]);
+  assert.equal(at.allowance, 0n);
+  assert.equal(await run.canResume(), true);
+  const { transactions } = await run({ action: "status" }) as Status;
+  assert.deepEqual(transactions.map(tx => [tx.action, tx.nonce, tx.dropped ?? false]),
+    [["approve", 8, false], ["revoke", 9, true], ["revoke", 9, false]]);
+  assert.deepEqual(writes, ["approve", "revoke", "revoke"]);
 });

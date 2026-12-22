@@ -9,7 +9,7 @@ import { readActivation, saveActivation } from "./buyer-activation.ts";
 import { readBuyer, readExposure, readSettlement, type BuyerState } from "./buyer-chain.ts";
 import { buyerLabel, readBuyerJournal, type Journal, type Transaction } from "./buyer-journal.ts";
 import { alreadyListed, createWant, publishWant, readOffer, reportFill, verifySimulation } from "./buyer-wire.ts";
-import { boardIdentity } from "./chain.ts";
+import { boardIdentity, boardWallet } from "./chain.ts";
 import { requireBoard, zeniJob as reader } from "./contract.ts";
 import { boardFleet } from "./fleet.ts";
 import { addresses, seaport } from "./otc-wire.ts";
@@ -49,12 +49,19 @@ export type BuyerRequest = z.infer<typeof buyerRequest>;
 
 type Context = Parameters<typeof openStock>[0] & { ownWallets(): Address[] };
 
-function pending(journal: Journal, at: Pick<BuyerState, "nonce">) {
-  return journal.transactions.find(tx => !tx.refused && tx.nonce >= at.nonce)?.hash ?? null;
+/**
+ * As settle.ts's QUIET: how long after signing a transaction the node does not hold, at a nonce nothing waits at,
+ * still counts as on its way.
+ */
+const QUIET = 120;
+
+/** Journalled transactions with no outcome yet: neither refused nor dropped, at a nonce the Reader has not used. */
+function unresolved(journal: Journal, at: Pick<BuyerState, "nonce">) {
+  return journal.transactions.filter(tx => !tx.refused && !tx.dropped && tx.nonce >= at.nonce);
 }
 
 function purchase(journal: Journal) {
-  return journal.transactions.find(tx => !tx.refused && tx.action === "fill");
+  return journal.transactions.find(tx => !tx.refused && !tx.dropped && tx.action === "fill");
 }
 
 export function openBuyer(ctx: Context, chains: Chains, {
@@ -65,6 +72,8 @@ export function openBuyer(ctx: Context, chains: Chains, {
   settled = (seller: Address, order: Hash, tx: Transaction) => readSettlement(chains, now(), seller, order, tx),
   exposure = (tx?: Transaction) => readExposure(chains, now(), tx),
   listed = alreadyListed, publish = publishWant, offer = readOffer, report = reportFill, broadcast = submit,
+  standing = (hash: Hash, nonce: number) =>
+    boardWallet(chains, wallet, () => boardKeeps(ctx.config, ctx.store, ctx.books, agentId)).standing(hash, nonce),
 } = {}) {
   const { config, pool, enclave, store, books, pause } = ctx;
   const { reads } = chains;
@@ -77,9 +86,20 @@ export function openBuyer(ctx: Context, chains: Chains, {
     const sealed = enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), buyerLabel);
     db.prepare("insert into board_buyer values (?, ?) on conflict(agent) do update set sealed = excluded.sealed").run(reader.agentId, sealed);
   }
+  /**
+   * Whether every unresolved transaction can no longer land: the Reader's node does not hold it, nothing waits at its
+   * nonce, and QUIET has passed since it was signed. One journalled before signing times were kept is older than any wait.
+   */
+  async function lapsed(open: Transaction[]) {
+    for (const tx of open) {
+      if (now() - (tx.at ?? 0) <= QUIET || await standing(tx.hash, tx.nonce) !== "free") return false;
+    }
+    return open.length > 0;
+  }
   async function verify(journal: Journal, tx: Transaction) {
     const order = journal.order;
-    requireBoard(order && tx.action === "fill" && !tx.refused && !tx.reverted && !journal.transactions.some(t => t.action === "revoke" && !t.refused), "Check the selected AMZN purchase.");
+    requireBoard(order && tx.action === "fill" && !tx.refused && !tx.reverted && !tx.dropped
+      && !journal.transactions.some(t => t.action === "revoke" && !t.refused && !t.dropped), "Check the selected AMZN purchase.");
     const { block, value } = await settled(journal.seller, order.hash, tx);
     const { received, payment, allowance } = value;
     const price = BigInt(order.price);
@@ -94,7 +114,7 @@ export function openBuyer(ctx: Context, chains: Chains, {
       quantityAMZN: formatUnits(received, 18), allowanceUSDG: formatUnits(allowance, 6) };
   }
 
-  async function run(req: BuyerRequest) {
+  async function run(req: BuyerRequest, dropped: Hash[]) {
     const fleet = boardFleet((config.env ?? process.env).SA_REPORT_BOARD);
     requireBoard(fleet && fleet.origin === reader.origin && fleet.site === "tokyofuturo.xyz" && fleet.title === "Tokyo Futuro"
       && config.operators.length === 1 && config.paused && !config.dev && !pool.dedicated && config.chainId === CHAIN_ID
@@ -110,7 +130,7 @@ export function openBuyer(ctx: Context, chains: Chains, {
     const { account } = agent;
     const previous = load();
     const recovery = (req.action === "revoke" || req.action === "reconcile")
-      && previous?.transactions.some(t => t.action === "approve" && !t.refused) === true;
+      && previous?.transactions.some(t => t.action === "approve" && !t.refused && !t.dropped) === true;
     const ready = () => {
       requireBoard(recovery || ctx.resumed(), "Finish the fleet release and resume hiring before opening the buyer.");
       const current = pool.get(agentId);
@@ -217,24 +237,36 @@ export function openBuyer(ctx: Context, chains: Chains, {
     requireBoard(previous, "Check the recorded AMZN request.");
     const journal = previous;
     const { wantId, want } = journal.state;
-    const tx = purchase(journal);
     const order = journal.order;
     const { block, value: at } = await exposure();
-    const outstanding = pending(journal, at);
+    const open = unresolved(journal, at);
+    const droppable = await lapsed(open);
     if (req.action === "status") {
       return { ...info, block: String(block), seller, wantId, prepared: !!journal.prepared, posted: journal.posted, expiry: want.expiry,
         maxUSDG: formatUnits(BigInt(want.maxPayPerWholeWei), 9), gasWei: journal.gasWei,
-        allowanceUSDG: formatUnits(at.allowance, 6), pending: outstanding,
+        allowanceUSDG: formatUnits(at.allowance, 6), pending: open[0]?.hash ?? null, droppable,
         orderHash: order?.hash ?? null, totalUSDG: order ? formatUnits(BigInt(journal.partial?.paid ?? order.price), 6) : null,
         quantityAMZN: journal.partial ? formatUnits(BigInt(journal.partial.received), 18) : info.quantityAMZN,
         partial: journal.partial?.hash ?? null, verified: journal.verified ?? null, report: journal.report ?? null, transactions: journal.transactions };
     }
     requireBoard(!journal.prepared, "Check the prepared request on the desk before proceeding.");
-    requireBoard(!outstanding, "Check the pending AMZN transaction before continuing.");
+    requireBoard(!open.length || droppable, "Check the pending AMZN transaction before continuing.");
     requireBoard(!("wantId" in req) || req.wantId === wantId, "Check the AMZN request identifier.");
+    if (droppable) {
+      // It never landed and no longer can, so its nonce is free again. A preview only reports it; a send records it.
+      for (const t of open) t.dropped = true;
+      dropped.push(...open.map(t => t.hash));
+      if (sending) {
+        ready();
+        save(journal);
+      }
+    }
+    const tx = purchase(journal);
 
     if (req.action === "reconcile") {
-      const last = journal.transactions.findLast(t => !t.refused);
+      const gone = open.find(t => t.hash === req.hash);
+      if (gone) return { hash: gone.hash, action: gone.action, result: "dropped", recorded: sending, allowanceUSDG: formatUnits(at.allowance, 6) };
+      const last = journal.transactions.findLast(t => !t.refused && !t.dropped);
       requireBoard(last && last.hash === req.hash && last.action !== "approve" && !last.reverted && !journal.verified && last.hash !== journal.partial?.hash,
         "Check the unresolved AMZN transaction hash.");
       const { value } = await exposure(last);
@@ -302,7 +334,7 @@ export function openBuyer(ctx: Context, chains: Chains, {
           broadcast(writes, account, { to, data, gas, gasPrice, type: "legacy" }, (hash, usedNonce) => {
             guard();
             requireBoard(usedNonce === nonce, "Check the Reader's transaction queue.");
-            signed = { action, hash, nonce, gasWei: String(cost) };
+            signed = { action, hash, nonce, at: now(), gasWei: String(cost) };
             journal.transactions.push(signed);
             save(journal);
           }));
@@ -320,12 +352,13 @@ export function openBuyer(ctx: Context, chains: Chains, {
     }
 
     const approve = (amount: bigint) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [seaport, amount] });
-    const approved = journal.transactions.findLast(t => !t.refused && t.action === "approve");
+    const approved = journal.transactions.findLast(t => !t.refused && !t.dropped && t.action === "approve");
     if (req.action === "revoke") {
       if (!at.allowance) return { sent: false, allowanceUSDG: "0" };
       const paid = BigInt(journal.partial?.paid ?? "0");
       requireBoard(!journal.verified && approved && order && at.allowance <= BigInt(order.price) - paid
-        && (!tx || tx.reverted || journal.partial?.hash === tx.hash) && !journal.transactions.some(t => !t.refused && !t.reverted && t.action === "revoke"),
+        && (!tx || tx.reverted || journal.partial?.hash === tx.hash)
+        && !journal.transactions.some(t => !t.refused && !t.reverted && !t.dropped && t.action === "revoke"),
         "Check the original approval and reconcile any previous fill or revocation before retrying.");
       const origin = (await exposure(approved)).value;
       requireBoard(origin.result === "success" && origin.nonce === at.nonce && origin.allowance === at.allowance,
@@ -381,7 +414,9 @@ export function openBuyer(ctx: Context, chains: Chains, {
 
   const buyer = (input: BuyerRequest): Promise<object> => withBoardLock(agentId, async () => {
     try {
-      return await run(buyerRequest.parse(input));
+      const dropped: Hash[] = [];
+      const result = await run(buyerRequest.parse(input), dropped);
+      return dropped.length ? { ...result, dropped } : result;
     } catch (error) {
       if (error instanceof DeskError) throw error;
       throw new DeskError(409, "board_hold", "AMZN operation stopped. Check status and revoke any unused approval before resuming.");
@@ -396,8 +431,12 @@ export function openBuyer(ctx: Context, chains: Chains, {
     const { value } = await exposure();
     if (value.allowance !== 0n) return false;
     if (!journal) return true;
+    const open = unresolved(journal, value);
+    if (open.length && !await lapsed(open)) return false;
+    // Only answers: a transaction that can no longer land counts as dropped here, and the next send records it.
+    for (const t of open) t.dropped = true;
     const tx = purchase(journal);
-    return !pending(journal, value) && (!tx || !!tx.reverted || journal.verified === tx.hash || journal.partial?.hash === tx.hash);
+    return !tx || !!tx.reverted || journal.verified === tx.hash || journal.partial?.hash === tx.hash;
   }
   return Object.assign(buyer, { canResume });
 }
