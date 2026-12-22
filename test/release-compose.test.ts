@@ -20,8 +20,8 @@ const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
   // The recorded attestation predates the blocked payees and wallets, the per-chain RPC endpoints, the alert webhook's
-  // secret, the backup model key, the required prices, operators and invite setting, the ingress without tappd.sock and the PROXY protocol path that carries
-  // each client's address to the desk. The first five arrive as encrypted variables and the rest is measured; comments
+  // secret, the backup model key, the required prices, operators and invite setting, the ingress without tappd.sock, the PROXY protocol path that carries
+  // each client's address to the desk and a /tmp large enough for a restore check. The first five arrive as encrypted variables and the rest is measured; comments
   // aside, the next simulator recording measures all of them and nothing else changes.
   const added =
     /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_(?:ALERT_WEBHOOK_SECRET|ANTHROPIC_API_KEY_BACKUP): \$\{SA_(?:ALERT_WEBHOOK_SECRET|ANTHROPIC_API_KEY_BACKUP)\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_INVITE_ONLY: "[01]"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
@@ -30,7 +30,8 @@ test("the release compose is the one the simulator measured, plus the encrypted 
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
   assert.match(rendered, /^ {6}SA_BLOCKED_WALLETS: \$\{SA_BLOCKED_WALLETS\?[^}]+\}$/m, "and when the blocked wallets are not");
   assert.match(rendered, /^ {6}SA_RPC_URL_8453: \$\{SA_RPC_URL_8453\}$/m, "Base, a chain agents pay on, gets its RPC endpoints encrypted too");
-  assert.equal(rendered.replace(added, "").replace(comments, ""), recorded.replace("      - /var/run/tappd.sock:/var/run/tappd.sock\n", "").replace(comments, ""));
+  const tmp = (compose: string) => compose.replace("      - /tmp:size=64m,mode=1777\n", "      - /tmp:size=2048m,mode=1777\n");
+  assert.equal(rendered.replace(added, "").replace(comments, ""), tmp(recorded.replace("      - /var/run/tappd.sock:/var/run/tappd.sock\n", "")).replace(comments, ""));
   assert.ok(!/\{\{/.test(rendered));
   assert.match(rendered, /SA_REVENUE_WALLET: "0x[0-9a-fA-F]{40}"/);
 });

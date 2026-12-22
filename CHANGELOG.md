@@ -8,6 +8,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `SA_SPECIALIST_FEE_MAX` turns specialist hires on and caps the specialist's fee, published as
+  `runMeter.specialistFeeMax`. The desk refuses a higher fee, and the client refuses to sign one above what the desk
+  publishes. Before it signs a specialist hire, the client also checks that the identity registry names the lead's and
+  the specialist's wallets as the terms do. A quote whose fee is over the maximum by the time it is paid is refused
+  with `meter_changed`.
+- `SA_GROK_LAUNCHES=0` switches Grok QA launches off. A pause stops them too: a seat's `/grok bot` and `/grok build`
+  are refused, and a launch signed before is not sent. Site proofs, status and cancel still work. A seat's view says
+  whether it can run Grok QA (`grokQa`), and the console offers Grok credentials only on a seat that can.
+- The `funding_unread` alert, raised while the funding pass cannot read the wallets' balances, as when a desk with
+  more than 128 wallets gets no complete snapshot. It clears on the next read that works.
+- A job's task view carries the bond and the reviewer's fee its terms set (`review`).
+
 - Private seat holders can [test a site with Grok](docs/hire/seat-skills.md#test-a-site-with-grok).
   Verify the host, sign a guest test for Grok Bot or Build, then check or stop a Build run from the seat.
   Grok may charge separately.
@@ -532,6 +544,19 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A specialist hire returns the payer's unused funds before either worker is paid, so a payout that cannot land holds
+  none of the payer's change. Its payment says so (`splitOrder: "refund_first"`) and names the return (`refundTx`). A
+  split decided before this release finishes in its own order, the payouts and then the return, and says
+  `splitOrder: "payouts_first"`. The client checks each split in the order it names, and still checks desks that name
+  none as paying the return last. The till refuses a split refund of anything but the rest of the payment, after both
+  agreed payouts, to the wallet that paid.
+- Specialist hires need `SA_SPECIALIST_FEE_MAX` as well as `SA_RUN_PAYOUT=agent`. A desk without it takes none.
+- A job with no bond says so: the agent takes the job once the payment lands, and its endings name no bond.
+- Grok status and cancel act on the newest run of a launch, so they keep working after a follow-up run in Grok.
+  The `game` flow asks for the site's main interactive flow with free or simulated options.
+- A restore check also needs free memory for what it writes to tmpfs, plus 64 MiB. The release template mounts
+  `/tmp` at 2048 MiB.
+
 - Version 0.5.0 of the client and CLI signs Grok commands separately so holders see the request and its
   external charges before signing. Earlier clients can still send ordinary messages. The desk refuses
   ordinary signatures for Grok commands. The MCP server directs the holder to the console or CLI for these requests.
@@ -723,11 +748,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Removed
 
+- The Priors credit check: the MCP tools `priors_credit`, `priors_prepare_borrow` and `priors_prepare_repay`, the
+  credit history on agent pages and `GET /agents/:id/priors`.
 - The rule that two hires may not show the same picture. The desk no longer refuses a quote, an accept
   or a payment over a picture, and the build never asks for a second signature because of one. `GET /v1/figures/:seed`
   and the `figure_taken` and `figure_unknown` codes are gone.
 
 ### Fixed
+
+- A metered run whose payment lapses, or is called off before it is paid, gives back its slot.
+- When every bond an agent can post today is promised to jobs already accepted, a quote or an accept tells the client to
+  ask again once one of those jobs has started or closed, and sends no `Retry-After`. It used to say to try again in
+  15 seconds.
 
 - Brief review separates a reserved specialist fee from API purchases. Specialists can read only
   the approved sources, and the lead retains model allowance to deliver the final report.

@@ -15,12 +15,13 @@ import { createWant } from "../src/board/buyer-wire.ts";
 import { zeniJob as reader } from "../src/board/contract.ts";
 import { stockLabel } from "../src/board/stock-journal.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
+import { DeskError } from "../src/errors.ts";
 import { sha256Hex } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
 import { silent } from "../src/log.ts";
 import { modelKeys } from "../src/modelkeys.ts";
 import { opsMain } from "../src/operator.ts";
-import { restore } from "../src/seal.ts";
+import { backupFrames, filesUnder, restore } from "../src/seal.ts";
 import { vault } from "../src/secrets.ts";
 import { openStore } from "../src/store.ts";
 import { decode, encode } from "./simulator/attestation.ts";
@@ -56,7 +57,7 @@ async function fixture(t: TestContext) {
     const headers = await signOperator(operator, { desk, path, digest, method: "POST" });
     return new Request(desk + path, { method: "POST", headers: { ...headers, "x-body-sha256": digest, "content-type": "application/octet-stream" }, body });
   };
-  return { check, request, snapshot, store, dataDir, scratch, accounts, enclave, key };
+  return { check, request, snapshot, store, dataDir, scratch, accounts, enclave, key, auth };
 }
 
 test("backups omit client model keys and Grok credentials but retain ordinary seat secrets", async (t) => {
@@ -71,6 +72,24 @@ test("backups omit client model keys and Grok credentials but retain ordinary se
   assert.deepEqual(files.filter((name) => name.startsWith("model-keys")), []);
   assert.deepEqual(files.filter(name => name.startsWith("secrets/")), ["secrets/14/other/BUILD_KEY.sealed"]);
   assert.equal(secrets.reveal("14", "shipped-grok", "BUILD_KEY"), "example-build-key");
+});
+
+test("a restore drops Grok credentials that an older desk's backup still carried, and keeps every other secret", async (t) => {
+  const { scratch, enclave } = await fixture(t);
+  // An older desk backed up seat secrets whole, Grok's included. Its archive is built here from those files directly.
+  const old = join(scratch, "older-desk");
+  const secrets = vault(old, enclave.sealer);
+  secrets.put("14", "shipped-grok", "BUILD_KEY", "example-build-key");
+  secrets.put("14", "shipped-grok", "BOT_URL", "https://api2.cursor.sh/automations/webhook/site-qa");
+  secrets.put("14", "other", "BUILD_KEY", "unrelated-key");
+  const files = filesUnder(old).map((path) => ({ name: path.slice(old.length + 1), path, size: readFileSync(path).length }));
+  assert.equal(files.filter((f) => f.name.startsWith("secrets/14/shipped-grok/")).length, 2);
+  const frames = [];
+  for await (const frame of backupFrames(files, enclave.sealer)) frames.push(frame);
+  const dir = join(scratch, "restored");
+  await restoreBackup(frames, dir, enclave, silent);
+  assert.deepEqual(filesUnder(join(dir, "secrets")).map((path) => path.slice(dir.length + 1)), ["secrets/14/other/BUILD_KEY.sealed"]);
+  assert.equal(vault(dir, enclave.sealer).reveal("14", "other", "BUILD_KEY"), "unrelated-key");
 });
 
 test("a restored snapshot cannot repeat a Grok launch sent by the original desk", async (t) => {
@@ -158,17 +177,46 @@ function chunked(bytes: Uint8Array) {
 
 test("scratch space follows the archive size and counts sealed bytes already on tmpfs once", () => {
   const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, ffree: 20_000, bavail: 128 * MiB / 4096 };
-  assert.equal(backupScratch(17 * MiB, 0, fs), "/tmp");
-  assert.throws(() => backupScratch(20 * MiB, 0, fs), { code: "unavailable" });
-  assert.throws(() => backupScratch(1, 0, { ...fs, type: 0 }), { code: "unavailable" });
-  assert.throws(() => backupScratch(1, 0, { ...fs, ffree: 100 }), { code: "unavailable" });
+  const plenty = 4096 * MiB;
+  assert.equal(backupScratch(17 * MiB, 0, fs, plenty), "/tmp");
+  assert.throws(() => backupScratch(20 * MiB, 0, fs, plenty), { code: "unavailable" });
+  assert.throws(() => backupScratch(1, 0, { ...fs, type: 0 }, plenty), { code: "unavailable" });
+  assert.throws(() => backupScratch(1, 0, { ...fs, ffree: 100 }, plenty), { code: "unavailable" });
   const size = 512 * MiB;
   const free = { ...fs, bavail: 1_608 * MiB / fs.bsize };
-  assert.equal(backupScratch(size, 0, free), "/tmp");
-  assert.throws(() => backupScratch(size, 0, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
+  assert.equal(backupScratch(size, 0, free, plenty), "/tmp");
+  assert.throws(() => backupScratch(size, 0, { ...free, bavail: free.bavail - 1 }, plenty), { code: "unavailable" });
   free.bavail -= size / fs.bsize;
-  assert.equal(backupScratch(size, size, free), "/tmp");
-  assert.throws(() => backupScratch(size, size, { ...free, bavail: free.bavail - 1 }), { code: "unavailable" });
+  assert.equal(backupScratch(size, size, free, plenty), "/tmp");
+  assert.throws(() => backupScratch(size, size, { ...free, bavail: free.bavail - 1 }, plenty), { code: "unavailable" });
+});
+
+test("tmpfs holds what the check writes in memory, so the memory left has to cover it and 64 MiB more", () => {
+  const fs = { ...statfsSync(tmpdir()), type: 0x01021994, bsize: 4096, ffree: 20_000, bavail: 2_048 * MiB / 4096 };
+  const size = 512 * MiB;
+  // Three copies, file rounding and working space: 1,608 MiB, then 64 MiB to spare.
+  assert.equal(backupScratch(size, 0, fs, 1_672 * MiB), "/tmp");
+  assert.throws(() => backupScratch(size, 0, fs, 1_672 * MiB - 1), (e: DeskError) => e.code === "unavailable" && /free memory/.test(e.message));
+  // What is already written to tmpfs already left the memory reading.
+  assert.equal(backupScratch(size, size, fs, 1_160 * MiB), "/tmp");
+  assert.throws(() => backupScratch(size, size, fs, 1_160 * MiB - 1), { code: "unavailable" });
+});
+
+test("the restore check measures free space again as each chunk arrives and stops at the first that does not fit", async (t) => {
+  const { snapshot, request, auth, enclave, accounts, dataDir, scratch } = await fixture(t);
+  writeFileSync(join(dataDir, "history"), Buffer.alloc(MiB, 7));
+  const bytes = await snapshot();
+  const seen: number[] = [];
+  const check = backupCheck(auth, enclave, accounts, silent, (next, stored = 0) => {
+    seen.push(next - stored);
+    if (next > 4 * 65_535) throw new DeskError(503, "unavailable", "No room for the next chunk.");
+    return scratch;
+  });
+  const { headers } = await request(bytes);
+  headers.delete("content-length");
+  await assert.rejects(check(new Request(desk + path, { method: "POST", headers, body: chunked(bytes), duplex: "half" } as RequestInit)), { code: "unavailable" });
+  assert.deepEqual(seen, [0, 65_535, 65_535, 65_535, 65_535, 65_535], "the declared size, then one measure per chunk up to the one that did not fit");
+  assert.deepEqual(readdirSync(scratch), []);
 });
 
 test("a chunked backup larger than 16 MiB passes local framing and the full attested restore", async (t) => {

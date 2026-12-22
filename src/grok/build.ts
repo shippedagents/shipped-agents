@@ -72,14 +72,15 @@ export async function grokBuild(net: Net, key: string, agentId: string, action: 
     });
     current = created.run;
   } else {
-    const { items: [only] } = await request(`${path}/runs?limit=2`, z.object({ items: z.tuple([run]), nextCursor: z.null().optional() }));
-    const route = `${path}/runs/${only.id}`;
-    if (action.type === "cancel" && buildActive(only.status)) {
-      await request(`${route}/cancel`, z.object({ id: z.literal(only.id) }), "POST");
-      return { agentId, runId: only.id, status: "CANCELLED" };
+    // Runs list newest first. After a follow-up on the same agent, status and cancel act on the follow-up.
+    const latest = (await request(`${path}/runs?limit=1`, z.object({ items: z.array(run).min(1), nextCursor: z.string().nullish() }))).items[0]!;
+    const route = `${path}/runs/${latest.id}`;
+    if (action.type === "cancel" && buildActive(latest.status)) {
+      await request(`${route}/cancel`, z.object({ id: z.literal(latest.id) }), "POST");
+      return { agentId, runId: latest.id, status: "CANCELLED" };
     }
     current = await request(route, run);
-    if (current.id !== only.id) throw new ToolError("build_failed", "Grok Build returned a different run.");
+    if (current.id !== latest.id) throw new ToolError("build_failed", "Grok Build returned a different run.");
   }
   const report: BuildReport = { agentId, runId: current.id, status: current.status };
   if (buildActive(current.status)) return report;

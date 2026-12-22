@@ -293,7 +293,7 @@ export function SecretsTab() {
                 {s.name}
               </option>
             ))}
-            <option value={GROK_SCOPE}>Grok QA</option>
+            {seat.grokQa && <option value={GROK_SCOPE}>Grok QA</option>}
           </select>
         </Field>
         <Field id="secret-name" label="Name" hint={grok ? "Omit the Bearer prefix." : "As listed in shipped.json."} error={nameError}>

@@ -160,3 +160,38 @@ test("unused specialist fees are refunded and fully consumed orders have no refu
   rows.set(secondTx, receipt(secondTx, till, second, 250_000n));
   assert.equal((await check(reads, { state: "released", movedTx: secondTx, released: "1350000", refunded: "0" }, full)).checks[0]?.ok, true);
 });
+
+test("a desk that returns the unused funds first names that transfer, and a payout still owed after it is a settlement in progress", async () => {
+  const { rows, reads } = receipts();
+  // The change lands in the funding's block, just after it, and before either payout.
+  Object.assign(rows.get(refundTx)!, { blockNumber: BigInt(funding), transactionIndex: 1 });
+  const first: Partial<Payment> = { splitOrder: "refund_first", refundTx, movedTx: secondTx };
+  assert.equal((await check(reads, first)).checks[0]?.ok, true);
+  // The specialist's payout is stuck after the change and the lead's payout landed.
+  const stuck: Partial<Payment> = { ...first, state: "releasing", released: "235000", specialist: { ...reserved, paid: "0", tx: null }, movedTx: leadTx };
+  assert.deepEqual((await check(reads, stuck)).checks, []);
+  const refunding: Partial<Payment> = { state: "refunding", splitOrder: "refund_first", refundTx: null, agentTx: null, released: "0", refunded: "0", specialist: { ...reserved, paid: "0", tx: null }, movedTx: null };
+  assert.deepEqual((await check(reads, refunding)).checks, []);
+  for (const change of [
+    { ...first, refundTx: null }, { ...refunding, refunded: bill.refund }, { ...first, refundTx: leadTx },
+    { ...stuck, refundTx: null, refunded: "0" }, { ...first, movedTx: refundTx }, { ...stuck, state: "refunding" },
+    { ...first, splitOrder: undefined }, { ...first, splitOrder: "payouts_first" },
+  ] as Partial<Payment>[]) {
+    assert.equal((await check(reads, change)).checks[0]?.ok, false, JSON.stringify(change));
+  }
+  // A change sent after the payouts it should precede is out of order.
+  Object.assign(rows.get(refundTx)!, { blockNumber: 9n, transactionIndex: 0 });
+  assert.equal((await check(reads, first)).checks[0]?.ok, false);
+});
+
+test("a split recorded before refunds went first is checked in its own order, whatever desk serves it", async () => {
+  const { reads } = receipts();
+  // An earlier desk names no order; this desk names it on an older split and leaves out the refund transaction.
+  for (const older of [{}, { splitOrder: "payouts_first" }, { splitOrder: "payouts_first", refundTx: null }] as Partial<Payment>[]) {
+    assert.equal((await check(reads, older)).checks[0]?.ok, true, JSON.stringify(older));
+  }
+  // A refund-first split must name its refund; an older one cannot claim a separate one.
+  for (const mixed of [{ splitOrder: "refund_first" }, { splitOrder: "payouts_first", refundTx }, { refundTx }] as Partial<Payment>[]) {
+    assert.equal((await check(reads, mixed)).checks[0]?.ok, false, JSON.stringify(mixed));
+  }
+});
