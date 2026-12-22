@@ -1,6 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { shown } from "../hostile.ts";
 import type { Net } from "../net.ts";
+import type { Config } from "../config.ts";
+import type { Pause } from "../pause.ts";
 import { SecretError, type Vault } from "../secrets.ts";
 import type { Store, TaskRow } from "../store.ts";
 import { ToolError, type Delivery } from "../tools.ts";
@@ -18,7 +20,7 @@ function qa(site: string, flow: string) {
     "Use a desktop browser at 1440x900 and a touch phone at 390x844, device scale factor 3. Report the actual browser, OS and whether the device was emulated.",
     "For each size start with empty storage. Close and reopen with that size's saved state for a returning visit. Keep the two sizes separate.",
     flow === "game"
-      ? "Start the game as a guest. Hatch and name a pet, try one clearly simulated practice fill, then check whether the name and practice progress survived reopening. Stop if simulation is unclear."
+      ? "Start the site's main interactive flow as a guest. Take its first steps using only free or clearly simulated options, then check whether any choices and progress survived reopening. Stop if an option might spend, sign or commit anything."
       : "Follow the main guest onboarding path. Check navigation, overflow, tap targets, broken images and what persists on return.",
     "Save a screenshot after every step and a video per session as artifacts. Record console errors and failed requests without credentials, query strings or personal details.",
     "Report observed steps, expected and actual outcomes, blockers, missing coverage and artifact filenames per visit. Never claim a pass for a skipped step.",
@@ -57,6 +59,13 @@ async function trigger(net: Net, url: string, key: string, text: string) {
   return { status: "accepted" } as const;
 }
 
+/** Why no Grok launch may go out now, or null: the desk's setting first, then the operator's pause. */
+export function grokHeld(config: Pick<Config, "grokLaunches">, pause?: Pick<Pause, "state"> | null): string | null {
+  if (!config.grokLaunches) return "This desk has Grok QA launches switched off. Nothing was sent to Grok.";
+  if (pause?.state()) return "The desk is paused, so it sends no Grok launch. Nothing was sent to Grok. Sign the request again once /v1/config shows paused false.";
+  return null;
+}
+
 export function grokLaunch(vault: Vault, agentId: string, command: Command | null): string | undefined {
   if (!command || (command.type !== "build" && command.type !== "bot")) return;
   const names = command.type === "build" ? ["BUILD_KEY"] : ["BOT_URL", "BOT_KEY"];
@@ -71,6 +80,8 @@ interface Context {
   net: Net;
   resolve: (skill: string, name: string) => string | null;
   stopped: () => boolean;
+  /** Why launches are held on this desk right now (`grokHeld`), or null. */
+  held: () => string | null;
   now: () => number;
   transcriptOf: (task: TaskRow) => Transcript;
 }
@@ -114,12 +125,17 @@ async function dispatch(ctx: Context, command: Command, holding: string, agentId
   if (url && !webhook.test(url)) throw new ToolError("bad_webhook", "Store the HTTPS webhook from the Grok Bot routine in BOT_URL.");
   const keyName = url ? "BOT_KEY" : "BUILD_KEY";
   const key = secret(keyName);
+  // A launch signed before the desk switched launches off or paused waits for neither: it is not sent.
+  const held = ctx.held();
+  if (held) throw new ToolError("held", held);
   const revision = grokLaunch(ctx.vault, task.agent_id, command);
   if (!revision || !ctx.store.tasks.claimGrok(task.id, revision)) {
     throw new ToolError("stopped", "Grok credentials changed or a launch was already attempted. Check Grok before signing again.");
   }
   await proveSite(net, command.site, holding);
   if (stopped() || grokLaunch(ctx.vault, task.agent_id, command) !== revision) throw new ToolError("stopped", "The task stopped or the credentials changed before the Grok request.");
+  const late = ctx.held();
+  if (late) throw new ToolError("held", late);
   const text = qa(command.site, command.flow);
   const result = command.type === "bot"
     ? await trigger(net, url!, key, text)

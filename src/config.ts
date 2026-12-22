@@ -77,6 +77,8 @@ export interface Config {
   councilReadsStepOne: boolean;
   /** Start paused: the desk takes no new work until an operator runs ops resume (src/pause.ts). */
   paused: boolean;
+  /** Whether a seat may launch Grok QA, which spends on the client's own Grok account. A pause stops launches too. */
+  grokLaunches: boolean;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
@@ -266,6 +268,12 @@ export const MAX_SEATS = 1_000;
 export const MAX_POOL_AGENTS = 200;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
+function grokLaunches(value: string | undefined) {
+  if (value === undefined || value === "1") return true;
+  if (value === "0") return false;
+  throw new Error("SA_GROK_LAUNCHES is 1, the default, to let seats launch Grok QA, or 0 to switch launches off.");
+}
+
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
 
 function prices(env: NodeJS.ProcessEnv, dev: boolean): Config["prices"] {
@@ -721,6 +729,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     councilReadsStepOne: env.SA_COUNCIL_READS_STEP_ONE === "1",
     paused: env.SA_PAUSED === "1",
+    grokLaunches: grokLaunches(env.SA_GROK_LAUNCHES),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),

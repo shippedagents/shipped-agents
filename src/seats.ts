@@ -8,7 +8,8 @@ import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import { grokCommand, isGrok } from "./grok/command.ts";
-import { grokLaunch } from "./grok/tool.ts";
+import { grokHeld, grokLaunch } from "./grok/tool.ts";
+import type { Pause } from "./pause.ts";
 import type { Vault } from "./secrets.ts";
 import { ownKeyMonth, type Holdings, type Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
@@ -149,11 +150,13 @@ export interface SeatsDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
   /** Limits each check of a client's key with Anthropic (src/limits.ts). */
   limits?: Limiter | null;
+  /** The operator's pause, which takes seat messages but no Grok launch. */
+  pause?: Pick<Pause, "state" | "refuse"> | null;
   log?: Logger;
   now?: () => number;
 }
 
-export function createSeats({ config, store, vault, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+export function createSeats({ config, store, vault, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, pause = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_schedules (
@@ -433,6 +436,10 @@ export function createSeats({ config, store, vault, reads, holdings, usage, note
       const command = grok ? grokCommand(body.text) : null;
       if (grok && !command) throw new DeskError(400, "bad_request", "Give a valid /grok prove, bot, build, status or cancel command.");
       if (grok && !privateHire(monthTerms(period))) throw new DeskError(400, "bad_request", "Grok QA needs a private seat.");
+      if (command?.type === "bot" || command?.type === "build") {
+        pause?.refuse();
+        if (grokHeld(config)) throw new DeskError(400, "bad_request", "This desk has Grok QA launches switched off. Nothing was recorded.");
+      }
       // Only a signature covering external charges can authorize the worker to dispatch Grok.
       const key = `${grok ? "msg:grok:" : "msg:"}${signedKey(holder, message)}`;
       const sent = store.tasks.forQuote(key);

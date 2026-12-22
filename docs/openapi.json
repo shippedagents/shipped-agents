@@ -17763,6 +17763,10 @@
                                   "additionalProperties": false
                                 }
                               },
+                              "grokQa": {
+                                "description": "Whether the seat can run Grok QA: only a private seat can.",
+                                "type": "boolean"
+                              },
                               "next": {
                                 "description": "What to do next, when there is something to do.",
                                 "type": [
@@ -18854,6 +18858,10 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "grokQa": {
+                      "description": "Whether the seat can run Grok QA: only a private seat can.",
+                      "type": "boolean"
                     },
                     "next": {
                       "description": "What to do next, when there is something to do.",
@@ -23411,6 +23419,10 @@
                             "additionalProperties": false
                           }
                         },
+                        "grokQa": {
+                          "description": "Whether the seat can run Grok QA: only a private seat can.",
+                          "type": "boolean"
+                        },
                         "next": {
                           "description": "What to do next, when there is something to do.",
                           "type": [
@@ -27141,6 +27153,10 @@
                             ],
                             "additionalProperties": false
                           }
+                        },
+                        "grokQa": {
+                          "description": "Whether the seat can run Grok QA: only a private seat can.",
+                          "type": "boolean"
                         },
                         "next": {
                           "description": "What to do next, when there is something to do.",
@@ -44571,6 +44587,10 @@
               ],
               "additionalProperties": false
             }
+          },
+          "grokQa": {
+            "description": "Whether the seat can run Grok QA: only a private seat can.",
+            "type": "boolean"
           },
           "next": {
             "description": "What to do next, when there is something to do.",

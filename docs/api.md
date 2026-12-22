@@ -1061,7 +1061,7 @@ Use **seat** or **seatSession** or **session**.
 
 Answers:
 
-- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `modelKey`, `notices`, `next`.
+- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `modelKey`, `notices`, `grokQa`, `next`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
 - `403` That wallet, or the session's, does not hold the seat.

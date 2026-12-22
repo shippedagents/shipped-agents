@@ -104,7 +104,7 @@ async function payingAgent() {
 }
 const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
 /** The desk's worker for this file's agents, each seat message through the desk's one gate. */
-const workerWith = (driver: Driver, net?: () => Net) => createWorker({ vault: d.vault, net, config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: d.policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
+const workerWith = (driver: Driver, net?: () => Net) => createWorker({ vault: d.vault, net, pause: d.pause, config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: d.policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
 const charge = (units: bigint) => units + (units * BigInt(d.config.seats.markupBps) + 9_999n) / 10_000n;
 
 const pay = (amount: string) => ({ tool: "pay_transfer", input: { to: shop, amount, asset: "USDG", purpose: "Market data for the message" } });
@@ -201,6 +201,94 @@ test("the signed Grok Bot request uses sealed seat secrets and returns the recei
   assert.equal(stopped.state, "failed");
   assert.match(String(stopped.error), /credentials changed/);
   assert.equal(posts, 2);
+});
+
+test("a desk paused or with Grok launches off takes no new launch and sends none it queued, but still takes proofs", async () => {
+  const wallet = await d.client(20_000_000n);
+  const agentId = await payingAgent();
+  await seat(wallet, agentId);
+  const { seat: api } = createClient({ desk: DESK, chainId: 31337, wallet, fetch: d.fetcher(), confirm: () => true });
+  const url = "https://api2.cursor.sh/automations/webhook/site-qa";
+  await api.secrets.put(agentId, "shipped-grok", "BOT_URL", url);
+  await api.secrets.put(agentId, "shipped-grok", "BOT_KEY", "test-routine-token");
+  let proof = "";
+  let posts = 0;
+  const net = () => guard({
+    env: {},
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    transport: async (req) => {
+      if (req.url === "https://play.example.com/.well-known/shipped-agents.txt") return new Response(proof);
+      posts++;
+      return new Response("", { status: 200 });
+    },
+  });
+  const worker = workerWith({ run: async () => assert.fail("Grok commands are handled directly") }, net);
+  const asked = await api.message(agentId, "/grok prove play.example.com");
+  await worker.tick();
+  proof = ((await api.result(agentId, asked.taskId)).result as { body: string }).body.match(/^shipped-grok=[a-f0-9]{64}$/m)![0];
+  const launch = "/grok bot game play.example.com";
+  const refused = (code: string, why: RegExp) => (e: unknown) => e instanceof DeskRefusal && e.code === code && why.test(e.message);
+  try {
+    // Signed before the pause, sent after it: the worker drops it with nothing sent.
+    const queuedLaunch = await api.message(agentId, launch);
+    d.pause.pause("Grok spend review");
+    await worker.tick();
+    const held = await api.result(agentId, queuedLaunch.taskId);
+    assert.equal(held.state, "failed");
+    assert.match(String(held.error), /desk is paused, so it sends no Grok launch/);
+    await assert.rejects(api.message(agentId, launch), refused("paused", /not taking new work/));
+    const proven = await api.message(agentId, "/grok prove beta.example.com");
+    assert.ok(proven.taskId, "a proof is no launch and is still taken");
+    d.pause.resume();
+
+    d.config.grokLaunches = false;
+    await assert.rejects(api.message(agentId, launch), refused("bad_request", /launches switched off/));
+    await assert.rejects(api.message(agentId, "/grok build visit play.example.com"), refused("bad_request", /launches switched off/));
+    assert.equal(posts, 0);
+    d.config.grokLaunches = true;
+    // Another flow, so it is not the same signed message as the one dropped above within the same second.
+    const sent = await api.message(agentId, "/grok bot visit play.example.com");
+    for (let i = 0; i < 3 && d.store.tasks.get(sent.taskId)!.state !== "delivered"; i++) await worker.tick();
+    assert.equal(d.store.tasks.get(proven.taskId)!.state, "delivered");
+    assert.equal((await api.result(agentId, sent.taskId)).state, "delivered");
+    assert.equal(posts, 1);
+  } finally {
+    d.pause.resume();
+    d.config.grokLaunches = true;
+  }
+});
+
+test("a Grok key rotated while the site proof is read stops the launch before anything reaches Grok", async () => {
+  const wallet = await d.client(20_000_000n);
+  const agentId = await payingAgent();
+  await seat(wallet, agentId);
+  const { seat: api } = createClient({ desk: DESK, chainId: 31337, wallet, fetch: d.fetcher(), confirm: () => true });
+  await api.secrets.put(agentId, "shipped-grok", "BOT_URL", "https://api2.cursor.sh/automations/webhook/site-qa");
+  await api.secrets.put(agentId, "shipped-grok", "BOT_KEY", "test-routine-token");
+  let proof = "";
+  let rotate = false;
+  let posts = 0;
+  const net = () => guard({
+    env: {},
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    transport: async (req) => {
+      if (!req.url.endsWith("/.well-known/shipped-agents.txt")) return (posts++, new Response("", { status: 200 }));
+      // The launch was claimed with the old key; the client rotates it while the desk reads the site.
+      if (rotate) d.vault.put(agentId, "shipped-grok", "BOT_KEY", "rotated-routine-token");
+      return new Response(proof);
+    },
+  });
+  const worker = workerWith({ run: async () => assert.fail("Grok commands are handled directly") }, net);
+  const asked = await api.message(agentId, "/grok prove play.example.com");
+  await worker.tick();
+  proof = ((await api.result(agentId, asked.taskId)).result as { body: string }).body.match(/^shipped-grok=[a-f0-9]{64}$/m)![0];
+  rotate = true;
+  const launch = await api.message(agentId, "/grok bot game play.example.com");
+  await worker.tick();
+  const stopped = await api.result(agentId, launch.taskId);
+  assert.equal(stopped.state, "failed");
+  assert.match(String(stopped.error), /credentials changed before the Grok request/);
+  assert.equal(posts, 0);
 });
 
 test("one gate holds a seat message's run to the least of its seat's room, its share across the wallet's seats and its session's ceiling, from now, through a retry, two seats at once and an end while it launches, and a session's message steers its own run only", async () => {

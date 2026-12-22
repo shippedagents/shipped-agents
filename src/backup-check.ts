@@ -83,11 +83,19 @@ export async function readBackup(path: string) {
   return sealed;
 }
 
-// The sealed upload, restored files and a journal or reseal copy, with room for file rounding.
-export function backupScratch(bytes: number, stored = 0, fs = statfsSync("/tmp")) {
+/** What the restore check keeps free in memory beside what it writes to /tmp. */
+const MEMORY_SPARE = 64 * MiB;
+
+// The sealed upload, restored files and a journal or reseal copy, with room for file rounding. tmpfs keeps what is
+// written to it in memory, so a /tmp larger than the memory left would fail partway through the check.
+export function backupScratch(bytes: number, stored = 0, fs = statfsSync("/tmp"), memory = process.availableMemory()) {
   const rounding = 2 * limit.files * fs.bsize;
-  if (fs.type !== 0x01021994 || fs.ffree < 2 * limit.files + 8 || fs.bavail * fs.bsize < 3 * bytes + rounding + 8 * MiB - stored) {
+  const writes = 3 * bytes + rounding + 8 * MiB - stored;
+  if (fs.type !== 0x01021994 || fs.ffree < 2 * limit.files + 8 || fs.bavail * fs.bsize < writes) {
     throw new DeskError(503, "unavailable", "The restore check needs free tmpfs space and inodes in /tmp for three copies of the archive, file rounding and 8 MiB of working space.");
+  }
+  if (memory < writes + MEMORY_SPARE) {
+    throw new DeskError(503, "unavailable", "The restore check needs free memory for what it writes to /tmp, which tmpfs holds in memory, and 64 MiB to spare.");
   }
   return "/tmp";
 }

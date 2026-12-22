@@ -182,6 +182,7 @@ export const seatViewSchema = z.strictObject({
     .optional()
     .describe("Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself."),
   notices: z.array(z.strictObject({ at, text })),
+  grokQa: z.boolean().optional().describe("Whether the seat can run Grok QA: only a private seat can."),
   next: nullable(text).describe("What to do next, when there is something to do."),
 });
 
