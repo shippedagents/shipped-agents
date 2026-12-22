@@ -108,6 +108,7 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
   const rooms = launcher ? workrooms(launcher.launcher, { retries: [5, 5], ...roomOptions }) : null;
   const transport = async (request: Request) => (seen.push(request.url), new Response("the page"));
   const worker = createWorker({
+    pause: null,
     config,
     chains: w.chains,
     store: w.store,

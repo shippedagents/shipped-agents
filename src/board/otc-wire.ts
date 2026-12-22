@@ -8,7 +8,6 @@ import { requireBoard, zeniJob as job } from "./contract.ts";
 export const seaport = getAddress("0x0000000000000068f116a894984e2db1123eb395");
 export const seaportDomain = { name: "Seaport", version: "1.6", chainId: CHAIN_ID, verifyingContract: seaport } as const;
 export const domain = { name: "TokyoOTC", version: "1", chainId: CHAIN_ID } as const;
-export const service = "https://206-189-237-229.sslip.io/otc/v0/wants";
 export const addresses = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((s) => getAddress(s)).refine((v) => v !== zeroAddress);
 const whole = job.reward / 10n ** BigInt(job.decimals);
 export const uint = z.union([z.int().nonnegative(), z.string().regex(/^(0|[1-9]\d{0,77})$/)]).transform(BigInt).refine((n) => n < 1n << 256n);
@@ -83,10 +82,10 @@ export async function exchange(request: typeof fetch, url: string, post?: object
 
 /**
  * The operator supplies the independently confirmed buyer and request ID. The ID commits to the encryption key.
- * Verify a signature if the feed includes one, and report whether it did in the preview.
+ * Verify a signature if the feed includes one, and report whether it did in the preview. `book` is SA_OTC_URL.
  */
-export async function readWant(req: Offer, now: number, request: typeof fetch) {
-  const listings = await exchange(request, service);
+export async function readWant(req: Offer, now: number, request: typeof fetch, book: string) {
+  const listings = await exchange(request, book);
   requireBoard(Array.isArray(listings), "Invalid OTC order book.");
   const found = listings.filter((row) => row?.id === req.wantId);
   requireBoard(found.length === 1, "The buyer request is missing or listed twice.");
@@ -107,6 +106,8 @@ export async function readWant(req: Offer, now: number, request: typeof fetch) {
   secp256k1.Point.fromHex(pub).assertValidity();
   const price = parseUnits(req.price, 6);
   requireBoard(price > 0n && price <= data.maxPayPerWholeWei, "The price exceeds the buyer limit.");
+  // A price in the wrong unit is off by a power of ten; half the buyer's own limit is far above any such slip.
+  requireBoard(price * 2n >= data.maxPayPerWholeWei, "The price is under half the buyer's limit. Check its unit: USDG per whole token.");
   return { wantId: req.wantId, buyer: req.buyer, pub, expiry: Number(data.expiry), total: price * whole, buyerSigned: signature !== undefined };
 }
 type Terms = Awaited<ReturnType<typeof readWant>>;
@@ -115,8 +116,8 @@ function leg(token: Address, amount: bigint) {
   return { itemType: 1, token, identifierOrCriteria: 0n, startAmount: amount, endAmount: amount };
 }
 
-// Tokyo's buyer accepts PARTIAL_OPEN only. Anyone who obtains the decrypted order
-// can fill it, but every fill owes its exact share of USDG to the Reader.
+// Tokyo's buyer accepts PARTIAL_OPEN only, so the order names no buyer: anyone who obtains the decrypted order can fill
+// it. Every fill still owes its exact share of USDG to the Reader.
 function components(terms: Terms, counter: bigint) {
   return {
     offerer: job.wallet, zone: zeroAddress, offer: [leg(job.token, job.reward)],
@@ -130,7 +131,7 @@ export const orderHash = (terms: Terms, counter: bigint) =>
   hashStruct({ types: orders, primaryType: "OrderComponents", data: components(terms, counter) });
 
 /** No unsealed order or signature goes back through the operator API. */
-export async function postOffer(terms: Terms, counter: bigint, seller: PrivateKeyAccount, request: typeof fetch) {
+export async function postOffer(terms: Terms, counter: bigint, seller: PrivateKeyAccount, request: typeof fetch, book: string) {
   requireBoard(isAddressEqual(seller.address, job.wallet), "The offer is for another worker.");
   const key = secp256k1.utils.randomPrivateKey();
   const ephPub = Buffer.from(secp256k1.getPublicKey(key, true));
@@ -150,7 +151,7 @@ export async function postOffer(terms: Terms, counter: bigint, seller: PrivateKe
     domain, types: envelopes, primaryType: "Envelope",
     message: { wantId: terms.wantId, seller: job.wallet, ctHash, expiry: BigInt(terms.expiry) },
   });
-  const reply = await exchange(request, service + "/" + terms.wantId + "/offers", {
+  const reply = await exchange(request, book + "/" + terms.wantId + "/offers", {
     seller: job.wallet, expiry: terms.expiry, signature, ephPub: ephPub.toString("hex"),
     iv: iv.toString("hex"), ct: ct.toString("hex"), tag: tag.toString("hex"),
   });

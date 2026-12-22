@@ -627,7 +627,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `parts`, `refund`, `fundedAt`, `outcome`, `revisions`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `parts`, `refund`, `fundedAt`, `review`, `outcome`, `revisions`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -1136,7 +1136,7 @@ Use **seat** or **seatSession** or **session**.
 
 Answers:
 
-- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `modelKey`, `notices`, `next`.
+- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `modelKey`, `notices`, `grokQa`, `next`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
 - `403` That wallet, or the session's, does not hold the seat.

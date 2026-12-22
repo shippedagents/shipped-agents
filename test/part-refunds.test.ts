@@ -102,7 +102,7 @@ function worker(account: PrivateKeyAccount = h.agent, { refuses = () => false, c
     return h.chains.writer(by, ...rest);
   };
   const chains = { ...h.chains, writer, reads: readsOf(transport()) };
-  return createWorker({ config: h.config, chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, ...(clock ? { clock } : {}) });
+  return createWorker({ pause: null, config: h.config, chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver: driver(), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, ...(clock ? { clock } : {}) });
 }
 const clientFor = (wallet: PrivateKeyAccount, extra: Record<string, unknown> = {}) => createClient({ desk: "http://desk.test", chainId: 31337, transport: transport(), wallet, fetch: h.fetcher(), maxWait: 1, ...extra });
 const refundIn = (taskId: string) => (JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable).refund!;

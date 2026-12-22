@@ -22,6 +22,8 @@ import { signing } from "./pinned-world.ts";
 const HIRES = { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_INVITED_SINGLE_JOBS: "1", SA_LIMITS: JSON.stringify({ quoteIp: { burst: 100, perMinute: 100 }, quoteClient: { burst: 100, perMinute: 100 }, openQuotes: 50 }) };
 
 let d: DeskWorld;
+/** Reviews the desk's screen ran; it takes every job, as a desk with no screen does. */
+let reviews = 0;
 let held: string;
 let free: string;
 const payer = privateKeyToAccount(generatePrivateKey());
@@ -29,7 +31,7 @@ const stranger = privateKeyToAccount(generatePrivateKey());
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
 
 before(async () => {
-  d = await deskWorld({ env: HIRES });
+  d = await deskWorld({ env: HIRES, screen: async () => (reviews++, { decision: "take", code: "taken", reason: "Taken.", retryAfter: null }) });
   held = await d.addAgent("pool");
   free = await d.addAgent("pool");
   openInvites(d.store.db).add(payer.address, "the commissioning client");
@@ -126,10 +128,12 @@ test("a pinned skill is named in the signed terms, has to load at the quote, and
     assert.equal(quote.status, 201, JSON.stringify(quote.json));
     assert.equal((quote.json.private.signs as { skillHash?: string }).skillHash, builtIn.toLowerCase());
     const signature = await d.sign(payer, quote.json as never);
-    // The pin moved to another skill after the client signed.
+    // The pin moved to another skill after the client signed: refused before the brief is reviewed, which is paid for.
     pinWith(another);
+    const reviewed = reviews;
     const res = await d.post(`/v1/quotes/${quote.json.quoteId}/accept`, { signature });
     assert.deepEqual([res.status, ((await res.json()) as { error?: string }).error], [409, "signer_changed"]);
+    assert.equal(reviews, reviewed, "no review ran");
     assert.equal(d.store.tasks.forQuote(quote.json.quoteId) ?? null, null, "nothing was recorded");
   } finally {
     d.config.pinnedSigning = [];

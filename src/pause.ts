@@ -4,7 +4,8 @@ import { DeskError } from "./errors.ts";
 /**
  * The operator's pause. While it is on, the desk takes no new work: no quote, no job's accept and no paid run or new
  * seat. Everything already accepted runs to its end as before, and the holder of a seat keeps it: its messages, its
- * top-ups and its renewal are taken. The pause is kept in the store, so a restart keeps it, and `SA_PAUSED=1` sets it at
+ * top-ups and its renewal are taken. The one exception is a Grok QA launch, which spends on the client's own Grok
+ * account: none is taken or sent while paused. The pause is kept in the store, so a restart keeps it, and `SA_PAUSED=1` sets it at
  * boot. The operator's reason is for the log, the alert and `ops status`; a client never sees it.
  */
 export interface Paused {

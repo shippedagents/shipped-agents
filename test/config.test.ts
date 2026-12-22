@@ -222,3 +222,10 @@ test("metered runs may have a smaller model allowance and their own admission li
     assert.throws(load({ ...options, SA_RUN_MODEL_CAP: cap }), /SA_RUN_MODEL_CAP/);
   }
 });
+
+test("Grok QA launches are on unless SA_GROK_LAUNCHES is 0", () => {
+  assert.equal(dev({})().grokLaunches, true);
+  assert.equal(dev({ SA_GROK_LAUNCHES: "1" })().grokLaunches, true);
+  assert.equal(dev({ SA_GROK_LAUNCHES: "0" })().grokLaunches, false);
+  for (const value of ["off", "false", ""]) assert.throws(dev({ SA_GROK_LAUNCHES: value }), /SA_GROK_LAUNCHES/);
+});

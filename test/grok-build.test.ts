@@ -75,9 +75,15 @@ test("the client does not retry or disclose response, redirect or transport deta
   await assert.rejects(grokBuild(net, key, agentId, start), /cut short/);
 });
 
-test("only one run on the launch agent can be read or cancelled", async () => {
+test("status and cancel act on the newest run on the launch agent, after a follow-up too", async () => {
+  const older = { ...run, id: runId.replace(/2$/, "3"), status: "FINISHED" };
+  for (const response of [{ items: [run, older], nextCursor: "next-page" }, { ...listing, nextCursor: null }]) {
+    const { calls, net } = fixture(response, { id: runId });
+    assert.deepEqual(await grokBuild(net, key, agentId, { type: "cancel" }), { agentId, runId, status: "CANCELLED" });
+    assert.deepEqual(calls.map((r) => [r.method, r.url]), [["GET", `${runs}?limit=1`], ["POST", `${runs}/${runId}/cancel`]]);
+  }
   for (const response of [
-    { items: [] }, { items: [run, run] }, { ...listing, nextCursor: "more" },
+    { items: [] }, { items: [run, { ...older, agentId: agentId.replace(/1$/, "2") }] },
     { items: [{ ...run, agentId: agentId.replace(/1$/, "2") }] }, { items: [{ ...run, id: runId + "/../other" }] },
   ]) {
     const { net } = fixture(response);
@@ -97,14 +103,14 @@ test("the run status controls the report and a live run has no final result", as
   for (const status of ["CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"]) {
     const { calls, net } = fixture(listing, { ...run, status, result: "draft" });
     assert.deepEqual(await grokBuild(net, key, agentId, { type: "status" }), { agentId, runId, status });
-    assert.deepEqual(calls.map((r) => [r.method, r.url]), [["GET", `${runs}?limit=2`], ["GET", `${runs}/${runId}`]]);
+    assert.deepEqual(calls.map((r) => [r.method, r.url]), [["GET", `${runs}?limit=1`], ["GET", `${runs}/${runId}`]]);
   }
 });
 
 test("cancellation requires confirmation for the selected run and leaves terminal runs alone", async () => {
   const { calls, net } = fixture(listing, { id: runId });
   assert.deepEqual(await grokBuild(net, key, agentId, { type: "cancel" }), { agentId, runId, status: "CANCELLED" });
-  assert.deepEqual(calls.map((r) => [r.method, r.url]), [["GET", `${runs}?limit=2`], ["POST", `${runs}/${runId}/cancel`]]);
+  assert.deepEqual(calls.map((r) => [r.method, r.url]), [["GET", `${runs}?limit=1`], ["POST", `${runs}/${runId}/cancel`]]);
   for (const response of [new Response("", { status: 409 }), { id: runId.replace(/2$/, "1") }]) {
     await assert.rejects(grokBuild(fixture(listing, response).net, key, agentId, { type: "cancel" }));
   }

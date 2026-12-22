@@ -55,7 +55,7 @@ for (const mode of ["pilot", "limited"]) test(`one USDG authorization pays two r
   const config = loadConfig({
     SA_DATA_DIR: dataDir, SA_DEV: "1", SA_CHAIN_ID: "4663", SA_RPC_URL: rpc, SA_PAY_CHAINS: "4663", SA_CAPS: "[]",
     SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test",
-    SA_IDLE_SEATS: "0", SA_POOL_AGENTS: "2", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent",
+    SA_IDLE_SEATS: "0", SA_POOL_AGENTS: "2", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5",
     ...(mode === "pilot" ? { SA_RUN_PILOT: buyer.address } : {
       SA_RUN_LIMIT: "1", SA_RUN_MODEL_CAP: "1", SA_TASK_MODEL_CAP: "12.5", SA_MAX_TOKENS_PER_TURN: "8192", SA_MODEL: "claude-sonnet-5-5",
     }),

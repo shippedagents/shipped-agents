@@ -254,7 +254,8 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
       let extra = 0n;
       if (asked) {
         const fee = usdgToUnits(asked.fee, "specialist.fee");
-        if (request.mode !== "task" || !facts.config.runMeter?.specialists || terms.meter?.payout !== "agent" || !second ||
+        const most = facts.config.runMeter?.specialistFeeMax;
+        if (request.mode !== "task" || !facts.config.runMeter?.specialists || !most || fee > BigInt(most) || terms.meter?.payout !== "agent" || !second ||
             second.agentId !== asked.agent || second.agentId === terms.agentId || second.fee !== fee.toString() || fee <= 0n ||
             words.specialistBrief !== asked.brief || [terms.agentWallet, terms.client, terms.provider, ...terms.ownPayees].some((a) => same(a, second.wallet))) {
           fail("agent", "The specialist, wallet, fee or private brief does not match your task. Nothing was signed.");

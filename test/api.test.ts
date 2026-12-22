@@ -461,3 +461,11 @@ test("a hire still being recorded carries what the desk says about its chain, an
   assert.equal(taskView(rows.opening!, sources).notice, said);
   assert.equal(taskView(rows.working!, sources).notice, "The agent is waiting for funds from the desk.");
 });
+
+test("a job's view carries the bond and reviewer fee its terms set, and a run's view has no review", () => {
+  const review = { workerBond: "1000000", reviewerFee: "50000", reviewer: "0x00000000000000000000000000000000000000a1" };
+  const sources = { config: { publicUrl: "https://desk.test" }, store: { quotes: { get: () => ({ terms: JSON.stringify({ review }) }) }, tasks: { get: () => undefined } }, chainNotice: () => null } as never;
+  const job = { id: "a", parent: null, quote_id: "q", product: "job", state: "delivered", notice: null } as TaskRow;
+  assert.deepEqual(taskView(job, sources).review, { workerBond: "1000000", reviewerFee: "50000" });
+  assert.equal("review" in taskView({ ...job, product: "run" }, sources), false);
+});

@@ -53,7 +53,7 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
   const logs: string[] = [];
   const db = new DatabaseSync(join(dir, "s.sqlite"));
   const settings = { ...screenSettings({}), ...over };
-  const screen = createScreen({ db, api, policy, settings, runner, log: (m, level = "info") => logs.push(`${level} ${m}`), now });
+  const screen = createScreen({ verifyForecast: null, db, api, policy, settings, runner, log: (m, level = "info") => logs.push(`${level} ${m}`), now });
   return { screen, requests, retries, logs, db, api, settings };
 }
 
@@ -139,7 +139,7 @@ test("unknown review costs survive reopening and expire only after the rolling t
   const run = setup([async () => { throw new Error("connection lost after sending"); }, answer()], { modelCapNanos: 6_000_000_000 }, () => at);
   const brief = terms({ product: "seat", deadline: null });
   assert.equal((await run.screen.screen(brief)).code, "screen_unavailable");
-  const restored = createScreen({ db: run.db, api: run.api, policy, settings: run.settings, now: () => at });
+  const restored = createScreen({ verifyForecast: null, db: run.db, api: run.api, policy, settings: run.settings, now: () => at });
   at += 29 * 86_400;
   assert.equal((await restored.screen(brief)).code, "screen_budget");
   assert.equal(run.requests.length, 1);
@@ -543,7 +543,7 @@ test("a review that times out or meets a down API fails closed with a retry, and
   assert.match(down.logs[0]!, /^warn screen: the review answered 529/);
   const dir = mkdtempSync(join(tmpdir(), "sa-screen-"));
   dirs.push(dir);
-  const keyless = createScreen({ db: new DatabaseSync(join(dir, "s.sqlite")), api: null, policy, settings: { ...screenSettings({}), perClientHour: 1 }, now: () => NOW });
+  const keyless = createScreen({ verifyForecast: null, db: new DatabaseSync(join(dir, "s.sqlite")), api: null, policy, settings: { ...screenSettings({}), perClientHour: 1 }, now: () => NOW });
   for (let i = 0; i < 3; i++) {
     const verdict = await keyless.screen(terms());
     assert.deepEqual([verdict.decision, verdict.code, verdict.reason, verdict.retryAfter], ["retry", "screen_off", "This desk has no model key, so it cannot review briefs and takes no work.", null], "no API key: nothing is taken unreviewed, and asking again never helps");
@@ -569,7 +569,7 @@ const sharedTask = { product: "run", mode: "task", minutes: 8, brief: "First hir
 const access = { wallet: "client", admit: () => null };
 
 function reviews(request: Extract<DraftInput, { product: "run" }>) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent" });
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PRICE_RUN_MINUTE: "0.1", SA_RUN_PAYOUT: "agent", SA_SPECIALIST_FEE_MAX: "5" });
   const quote = buildQuote(quoteRequest.parse({ ...request, client: terms().client }), {
     config, now: NOW, provider: zeroAddress, agentId: 12n, agentWallet: "0x0000000000000000000000000000000000000012",
     pins: [{ id: "rates", version: 1, skillVersion: "1.0.0", hash: "ab".repeat(32) }],
@@ -629,7 +629,7 @@ test("the rules distinguish desk fees from purchases of the same amount, even wi
   const { drafts, paid } = reviews(task);
   for (const rules of [policy.rules, []]) {
     const run = setup([answer(), answer()]);
-    const { advise, screen } = createScreen({ db: run.db, api: run.api, policy: { ...policy, rules }, settings: run.settings, now: () => NOW });
+    const { advise, screen } = createScreen({ db: run.db, api: run.api, policy: { ...policy, rules }, verifyForecast: null, settings: run.settings, now: () => NOW });
     assert.equal((await advise(drafts[0]!, access)).decision, "accepted");
     assert.equal((await screen(paid[0]!)).decision, "take");
     for (const cost of ["0.2 USDG", "1 USDG", "$1"]) {
@@ -825,4 +825,13 @@ test("verified disclosures do not override the rules, a model decline or a revie
   const limited = createScreen({ ...options, settings: { ...run.settings, modelCapNanos: 0 } });
   assert.equal((await limited.screen({ ...signed, title: "Another report" })).code, "screen_budget");
   assert.equal(run.requests.length, 1);
+});
+
+test("a screen built with no forecast verifier refuses every signed job, so leaving the check out never turns it off", async () => {
+  const run = setup([answer()]);
+  const { screen } = createScreen({ db: run.db, api: run.api, policy, settings: run.settings, now: () => NOW, verifyForecast: null });
+  const signed = terms({ signs: { signer: zeroAddress, domain: "0xaa", type: "0xbb", perWeek: 1 } });
+  await assert.rejects(screen(signed), (error: Error & { code?: string; status?: number }) => error.code === "commission_unavailable" && error.status === 503);
+  assert.equal(run.requests.length, 0, "and no review is paid for");
+  assert.equal((await screen({ ...signed, signs: undefined })).decision, "take");
 });

@@ -290,7 +290,7 @@ function printTask(io: Io, task: TaskView, display: Shown = {}) {
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
     ["Specialist", specialist ? `Agent ${shown(specialist.agentId)} (${shown(specialist.wallet)}), ${usdgText(BigInt(specialist.fee))} USDG approved` : null],
     ["Released", specialist && task.payment ? `${usdgText(BigInt(task.payment.released))} USDG total, including ${usdgText(BigInt(specialist.paid))} USDG to the specialist${specialist.tx ? ` (${shown(specialist.tx)})` : ""}` : null],
-    ["Returned", specialist && task.payment ? `${usdgText(BigInt(task.payment.refunded))} USDG to the payer` : null],
+    ["Returned", specialist && task.payment ? `${usdgText(BigInt(task.payment.refunded))} USDG to the payer${task.payment.refundTx ? ` (${shown(task.payment.refundTx)})` : ""}` : null],
     ["Updated", time(task.updatedAt)],
   ], ""));
   const next = nextFor(task, display);
