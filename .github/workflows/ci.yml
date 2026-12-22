@@ -487,18 +487,32 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Install vfkit and shellcheck
+        if: runner.arch == 'ARM64'
         run: brew install vfkit shellcheck
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      - name: Put vfkit where an Apple silicon Mac has it
-        # Homebrew lives in /usr/local on Intel. The runner, its tests and its scripts expect /opt/homebrew/bin/vfkit,
-        # and the install copies the real file behind the link.
+      - name: Install vfkit, and shellcheck from its release
+        # Homebrew has a bottle of vfkit for Intel but builds shellcheck there from source, Haskell compiler and all, which
+        # outlasts the job, so shellcheck comes from its own release, checked against its digest. Homebrew lives in
+        # /usr/local on Intel; the runner, its tests and its scripts expect /opt/homebrew/bin/vfkit, and the install
+        # copies the real file behind the link.
         if: runner.arch == 'X64'
         run: |
+          brew install vfkit
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/shellcheck.tar.gz" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/shellcheck-v${SHELLCHECK}.darwin.x86_64.tar.gz"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/shellcheck.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/shellcheck.tar.gz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/shellcheck-v${SHELLCHECK}/shellcheck" /usr/local/bin/shellcheck
           sudo mkdir -p /opt/homebrew/bin
           sudo ln -sf "$(brew --prefix)/bin/vfkit" /opt/homebrew/bin/vfkit
           file -L /opt/homebrew/bin/vfkit
+          shellcheck --version
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          SHELLCHECK: 0.12.0
+          SHELLCHECK_SHA256: 5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65
       - name: Test the runner
         # The runner service's own tests, by name: the desk's runner tests need anvil, which this job has no use for.
         run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-wire.test.ts test/runner-egress.test.ts test/runner-host.test.ts test/runner-service.test.ts test/runner-macos.test.ts test/runner-sandbox.test.ts test/runner-browser.test.ts test/runner-image.test.ts
