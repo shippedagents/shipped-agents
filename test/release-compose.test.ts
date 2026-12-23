@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
+import { DOCKER_SETTINGS, renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
 import { USDG } from "../src/chain.ts";
 import { configWith, DEV_PRICES, loadConfig, sealedHash, SEALED_SETTINGS } from "../src/config.ts";
 import { assertMeasured } from "../src/enclave.ts";
 import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
+import { loadRunnerKeys, newRunnerKeys } from "../src/runner/wire.ts";
 import { settingChecks, startRefusal } from "../src/server.ts";
 
 const root = join(import.meta.dirname, "..");
@@ -16,6 +17,10 @@ const recorded = JSON.parse(fixture("release.json")) as Release;
 // The recorded release predates the required prices, operators and invite setting, so they are added here as a release file now names them.
 const release: Release = { ...recorded, settings: { ...recorded.settings, ...DEV_PRICES, SA_OPERATORS: "0x00000000000000000000000000000000000E1e04", SA_INVITE_ONLY: "1" } };
 const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
+const keys = newRunnerKeys();
+const pinned = loadRunnerKeys(keys.signPem, keys.sealPem).pinned;
+// The settings that turn the runner on, as a release names them.
+const runner = { SA_SHELL: "1", SA_SHELL_LAUNCHER: "runner", SA_SHELL_DIR: "/files", SA_RUNNER_KEYS: pinned, SA_RUNNER_IMAGE: "ab".repeat(32) };
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
@@ -43,9 +48,9 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" } }), /SA_BLOCKED_PAYEES is a secret/);
   assert.throws(with_({ settings: { SA_RPC_URL_8453: "https://base.example" } }), /SA_RPC_URL_8453 is a secret/);
   assert.throws(with_({ settings: { SA_DEV: "1" } }), /SA_DEV/);
-  // A release never runs workrooms, so it names none of the shell's settings, not even to turn it off.
+  // Without the runner a release runs no workrooms, so it names none of the shell's settings, not even to turn it off.
   for (const [name, value] of [["SA_SHELL", "1"], ["SA_SHELL", "0"], ["SA_SHELL_COMMANDS", "50"], ["SA_SHELL_MAX_SECONDS", "600"], ["SA_SHELL_LAUNCHER", "docker"], ["SA_SHELL_IMAGE", `sha256:${"a".repeat(64)}`], ["SA_SHELL_SLOTS", "2"], ["SA_SHELL_UID_BASE", "20000"]] as const) {
-    assert.throws(with_({ settings: { [name]: value } }), new RegExp(`^Error: ${name} has no place in a release: a release never runs workrooms\\.$`));
+    assert.throws(with_({ settings: { [name]: value } }), new RegExp(`^Error: ${name} has no place in a release without the runner: a release runs workrooms only on the runner, with SA_SHELL=1, SA_SHELL_LAUNCHER=runner and SA_RUNNER_KEYS\\.$`));
   }
   // Mainnet trading is never in a release file, set or unset; testnet trading may be.
   for (const value of ["1", "0"]) assert.throws(with_({ settings: { SA_TRADING_MAINNET: value } }), /^Error: SA_TRADING_MAINNET has no place in a release/);
@@ -69,6 +74,51 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   const report = JSON.stringify({ ...board, mode: "identity", agentId: 7, wallet: `0x${"22".repeat(20)}`, name: "Desk Seven" });
   assert.throws(with_({ settings: { SA_BOARD_AUTO: auto, SA_REPORT_BOARD: report, SA_PAUSED: "1" } }), /SA_BOARD_AUTO or SA_REPORT_BOARD, not both/);
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
+});
+
+test("a release without the runner renders byte for byte the compose it rendered before the template knew the runner", () => {
+  assert.equal(renderCompose(template, release), fixture("compose-without-runner.yml"));
+});
+
+test("a release with the runner mounts the hires' files at /files, measures the runner's settings and takes its secret encrypted", () => {
+  const offered = { SA_RUNNER_BROWSER: "1", SA_RUNNER_NETWORK: "1", SA_RUNNER_SECRETS: "1", SA_RUNNER_STEPS: "300", SA_RUNNER_PER_CLIENT_DAY: "3", SA_RUNNER_PER_DAY: "20", SA_RUNNER_WAIT_SECONDS: "600" };
+  const settings = { ...runner, ...offered };
+  const rendered = renderCompose(template, { ...release, settings: { ...release.settings, ...settings } });
+  assert.ok(rendered.includes("      - shipped-agents-data:/data\n      - shipped-agents-files:/files\n    networks:\n"), "the desk mounts the files volume beside its data");
+  assert.match(rendered, /^volumes:\n {2}shipped-agents-data:\n {2}shipped-agents-files:\n/m);
+  assert.match(rendered, /^ {6}SA_RUNNER_SECRET: \$\{SA_RUNNER_SECRET\?[^}]+\}$/m, "compose stops when the runner's secret is not set");
+  assert.doesNotMatch(rendered, /^##/m, "the template's own notes stay out of the compose");
+  const environment = measuredEnvironment(rendered, SERVICE)!;
+  for (const [name, value] of Object.entries(settings)) assert.equal(environment.get(name), value, name);
+  const added = [
+    "      - shipped-agents-files:/files\n",
+    "  shipped-agents-files:\n",
+    /^ {6}SA_RUNNER_SECRET: .*\n/m,
+    ...Object.keys(settings).map((name) => new RegExp(`^ {6}${name}: .*\\n`, "m")),
+  ];
+  assert.equal(added.reduce<string>((text, line) => text.replace(line, ""), rendered), fixture("compose-without-runner.yml"), "nothing else changes");
+
+  const secrets = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "http://127.0.0.1:8545", SA_EMAIL_API_KEY: "", SA_EMAIL_WEBHOOK_SECRET: "", SA_BLOCKED_PAYEES: "", SA_BLOCKED_WALLETS: "", SA_RPC_URL_8453: "", SA_RUNNER_SECRET: "cd".repeat(32) };
+  const env = { ...release.settings, ...settings, SA_PROXY_PROTOCOL: "1", SA_TRUSTED_PROXIES: edge, ...secrets };
+  assert.doesNotThrow(() => assertMeasured(JSON.stringify({ docker_compose_file: rendered, allowed_envs: Object.keys(secrets) }), env), "the desk boots with exactly what the release wrote");
+});
+
+test("a release refuses the runner's settings without the runner, and the docker launcher's, a secret or a malformed value with it", () => {
+  const with_ = (extra: Record<string, string>) => () => renderCompose(template, { ...release, settings: { ...release.settings, ...extra } });
+  assert.doesNotThrow(with_(runner));
+  assert.throws(with_({ SA_SHELL: "1", SA_SHELL_DIR: "/files", SA_RUNNER_KEYS: pinned }), /^Error: SA_RUNNER_KEYS has no place in a release without the runner/, "the keys without SA_SHELL_LAUNCHER=runner");
+  assert.throws(with_({ ...runner, SA_SHELL_LAUNCHER: "docker" }), /^Error: SA_RUNNER_[A-Z_]+ has no place in a release without the runner/);
+  assert.throws(with_({ ...runner, SA_SHELL: "0" }), /has no place in a release without the runner/, "the runner off");
+  assert.throws(with_({ ...runner, SA_RUNNER_KEYS: "" }), /has no place in a release without the runner/, "the runner launcher without its keys");
+  for (const dir of ["", "/data/files", "/files/", "/srv/files"]) assert.throws(with_({ ...runner, SA_SHELL_DIR: dir }), /^Error: SA_SHELL_DIR must be \/files with the runner on/, dir);
+  for (const name of DOCKER_SETTINGS) assert.throws(with_({ ...runner, [name]: name === "SA_SHELL_IMAGE" ? `sha256:${"a".repeat(64)}` : "2" }), new RegExp(`^Error: ${name} belongs to the docker launcher, which no release runs`));
+  for (const extra of [runner, {}]) assert.throws(with_({ ...extra, SA_RUNNER_SECRET: "cd".repeat(32) }), /^Error: SA_RUNNER_SECRET is a secret/);
+  for (const image of ["", `sha256:${"ab".repeat(32)}`, "AB".repeat(32), "ab".repeat(31)]) assert.throws(with_({ ...runner, SA_RUNNER_IMAGE: image }), /SA_SHELL_LAUNCHER=runner needs SA_RUNNER_IMAGE/, image);
+  assert.throws(with_({ ...runner, SA_RUNNER_KEYS: pinned.split(".")[0]! }), /SA_RUNNER_KEYS: The pinned runners are <ed25519 public hex>\.<x25519 public hex> entries/);
+  assert.throws(with_({ ...runner, SA_RUNNER_BROWSER: "yes" }), /SA_RUNNER_BROWSER is 1 or 0/);
+  // Each site's proof file is always read: no release can turn that off.
+  assert.throws(with_({ ...runner, SA_RUNNER_PROOF: "0" }), /^Error: SA_RUNNER_PROOF is not a setting the desk reads\.$/);
+  assert.throws(with_({ ...runner, SA_DEADLINE_MARGIN_SECONDS: "600" }), /SA_DEADLINE_MARGIN_SECONDS is 600; with workrooms it must be above/, "the desk's own refusal of a workroom it could not finish in time");
 });
 
 test("a release made from the example takes a sealed backup every day", () => {
@@ -144,7 +194,7 @@ test("the desk takes each client's address from the PROXY protocol header of the
   }
 });
 
-test("the release settings are every name the desk reads but SA_DEV, the shell's and the secrets", () => {
+test("the release settings are every name the desk reads but SA_DEV, the docker launcher's and the secrets", () => {
   const read = new Set<string>();
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -155,10 +205,10 @@ test("the release settings are every name the desk reads but SA_DEV, the shell's
   };
   walk(join(root, "src"));
   // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
-  // The shell's settings run development desks alone, and a release refuses them.
-  // Mainnet trading is refused in a release, like the shell's settings.
+  // The docker launcher runs workrooms beside the desk, on development desks alone, and a release refuses its settings.
+  // Mainnet trading is refused in a release, like the docker launcher's settings.
   // The pinned settings travel sealed in SA_PINNED, whose hash the release names.
-  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && name !== "SA_TRADING_MAINNET" && !isSecretSetting(name) && !(SEALED_SETTINGS as readonly string[]).includes(name)).sort();
+  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !DOCKER_SETTINGS.includes(name) && name !== "SA_TRADING_MAINNET" && !isSecretSetting(name) && !(SEALED_SETTINGS as readonly string[]).includes(name)).sort();
   assert.deepEqual(desk, [...SETTINGS].sort());
 });
 

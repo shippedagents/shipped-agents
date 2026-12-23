@@ -72,7 +72,7 @@ test("the docker settings: an image pinned by digest, 1 to 64 slots, and uids th
   assert.equal(dockerSettings({ SA_SHELL_IMAGE: IMAGE }).image, IMAGE);
   assert.equal(dockerSettings({ SA_SHELL_IMAGE: `registry.test/workroom@${IMAGE}` }).image, `registry.test/workroom@${IMAGE}`);
   assert.throws(() => dockerSettings({ SA_SHELL_IMAGE: "registry.test/workroom:latest" }), /pinned by digest/);
-  assert.throws(() => dockerSettings({ SA_SHELL_LAUNCHER: "podman" }), /docker, the one launcher/);
+  assert.throws(() => dockerSettings({ SA_SHELL_LAUNCHER: "podman" }), /docker or runner/);
   for (const slots of ["0", "65", "1.5"]) assert.throws(() => dockerSettings({ SA_SHELL_SLOTS: slots }), /SA_SHELL_SLOTS is a whole number from 1 to 64/);
   assert.equal(dockerSettings({ SA_SHELL_SLOTS: "64" }).slots, 64);
   assert.throws(() => dockerSettings({ SA_SHELL_UID_BASE: "999" }), /SA_SHELL_UID_BASE/);

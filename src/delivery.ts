@@ -88,6 +88,7 @@ interface ReportLike {
     ledgerHead: Hash;
     deliveredAt: number;
     workroom?: unknown;
+    runner?: unknown;
     parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
     subagents?: Manifest;
     refund?: Refund | null;
@@ -191,6 +192,11 @@ export interface WorkroomStep {
   workrooms: number;
   archive: Hash | null;
   checks: { position: number; result: CheckResult; command: Hash; output: Hash | null }[];
+  /**
+   * A runner hire's: how many browser steps the agent took and evidence files were kept, and the evidence archive's
+   * salted hash, as for the delivered files. Never what a page showed.
+   */
+  runner?: { steps: number; evidenceFiles: number; evidence: Hash | null };
 }
 
 /**
@@ -336,6 +342,8 @@ export function workroomStepOf(report: ReportLike): WorkroomStep {
   const lines = report.transcript;
   const archive = lines.findLast((l) => l.type === "archive");
   const ran = lines.findLast((l) => l.type === "checks");
+  const evidence = lines.findLast((l) => l.type === "evidence");
+  const kept = evidence?.type === "evidence" && evidence.sha256 ? evidence : null;
   return {
     commands: lines.filter((l) => l.type === "tool_call" && l.name === "shell").length,
     workrooms: lines.filter((l) => l.type === "workroom").length,
@@ -349,6 +357,9 @@ export function workroomStepOf(report: ReportLike): WorkroomStep {
             output: r.stdout && r.stderr ? salted(report.salt, `0x${r.stdout.sha256}${r.stderr.sha256}`) : null,
           }))
         : [],
+    ...(report.deliverable.runner !== undefined
+      ? { runner: { steps: lines.filter((l) => l.type === "tool_call" && l.name === "browser").length, evidenceFiles: kept?.files.length ?? 0, evidence: kept ? salted(report.salt, `0x${kept.sha256}`) : null } }
+      : {}),
   };
 }
 

@@ -9,6 +9,10 @@
 #
 # Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
 # reads it only from the edge network the two share.
+##
+## Lines that start with ## are notes on this template, left out of the compose. With the runner on (SA_SHELL=1,
+## SA_SHELL_LAUNCHER=runner and SA_RUNNER_KEYS) the script fills the three runner lines: the volume at /files for the
+## workroom hires' files, and SA_RUNNER_SECRET, an encrypted variable. Without it they are left out, newline and all.
 services:
   shipped-agents:
     image: {{IMAGE}}
@@ -24,6 +28,7 @@ services:
     volumes:
       - /var/run/dstack.sock:/var/run/dstack.sock
       - shipped-agents-data:/data
+{{FILES_MOUNT}}
     networks:
       - edge
     environment:
@@ -38,6 +43,7 @@ services:
       SA_ALERT_WEBHOOK_SECRET: ${SA_ALERT_WEBHOOK_SECRET}
       SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
       SA_BLOCKED_WALLETS: ${SA_BLOCKED_WALLETS?set it to the wallets the desk takes no work from, or empty to block none}
+{{RUNNER_SECRET}}
 {{PINNED}}
 {{CHAIN_RPCS}}
     healthcheck:
@@ -76,6 +82,7 @@ services:
       - edge
 volumes:
   shipped-agents-data:
+{{FILES_VOLUME}}
   cert-data:
   evidences:
 networks:

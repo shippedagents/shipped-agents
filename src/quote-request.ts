@@ -55,6 +55,20 @@ const workroom = z
 const inputs = inputsSchema
   .optional()
   .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+/**
+ * A runner hire: the workroom runs on Shipped's test machine, with a browser on the client's own sites, the hosts the
+ * pages and commands need, and the client's sealed test secrets. The exact limits are the desk's (`/v1/config` runner);
+ * these bounds only keep the request small.
+ */
+const runner = z
+  .strictObject({
+    sites: z.array(z.string().max(253)).max(50).default([]).describe("Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes."),
+    hosts: z.array(z.string().max(253)).max(50).default([]).describe("Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable."),
+    browser: z.boolean().default(false).describe("Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site."),
+    secrets: z.array(z.string().max(64)).max(50).default([]).describe("Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only."),
+  })
+  .optional()
+  .describe("Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.");
 /** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
 const checks = checksSchema
   .optional()
@@ -137,6 +151,31 @@ function validRun(run: { specialist?: z.infer<typeof specialist>; agent?: string
   if (!run.docsUrl || run.skills !== undefined || run.apiBudget !== undefined || run.specialist !== undefined) ctx.addIssue({ code: "custom", message: "Give a commissioned run a docsUrl. Only a task takes skills, a specialist or an API budget." });
 }
 
+/** A run request's fields, before the rules that tie them together, so a desk without the test machine can drop runner. */
+const runRequest = z.strictObject({
+  product: z.literal("run"),
+  client: address,
+  /** The product's public docs: the agent starts from here and nowhere else. */
+  docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }).optional(),
+  mode: z.literal("task").optional().describe("For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl."),
+  skills: skills.removeDefault().optional(),
+  specialist,
+  apiBudget: capAmount.optional().describe("Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero."),
+  minutes: z.number().int().min(1).max(1440).optional().describe("Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run."),
+  brief,
+  agent,
+  visibility,
+  ownPayees,
+  figure,
+  workroom,
+  inputs,
+  // Named here only to be refused with the reason: a run has no reviewer to weigh them.
+  checks,
+  runner,
+  modelKey,
+  notifyEmail,
+});
+
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
     product: z.literal("job"),
@@ -156,39 +195,26 @@ export const quoteRequest = z.discriminatedUnion("product", [
     workroom,
     inputs,
     checks,
+    runner,
     parts,
     notifyEmail,
     subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
     modelKey,
   }),
-  z.strictObject({
-    product: z.literal("run"),
-    client: address,
-    /** The product's public docs: the agent starts from here and nowhere else. */
-    docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }).optional(),
-    mode: z.literal("task").optional().describe("For a one-off task, give minutes and omit docsUrl. Otherwise supply the product's docsUrl."),
-    skills: skills.removeDefault().optional(),
-    specialist,
-    apiBudget: capAmount.optional().describe("Maximum USDG a task may spend on its selected APIs. Included in the minute rate unless a specialist is authorized. Defaults to zero."),
-    minutes: z.number().int().min(1).max(1440).optional().describe("Prepay at most this many minutes at runMeter.perMinute. The desk charges each started minute on delivery and refunds the rest. Omit for a fixed-price run."),
-    brief,
-    agent,
-    visibility,
-    ownPayees,
-    figure,
-    workroom,
-    inputs,
-    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
-    checks,
-    modelKey,
-    notifyEmail,
-  }).superRefine(validRun),
+  runRequest.superRefine(validRun),
   seatQuoteRequest,
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
 
 export type QuoteRequest = z.infer<typeof quoteRequest>;
 
 const [job, run, seat] = quoteRequest.options;
+
+/**
+ * The quote request on a desk whose workrooms do not run on Shipped's test machine: the same fields less runner, so a
+ * request that names one is refused as an unknown field, word for word as before the test machine existed.
+ */
+export const quoteRequestWithoutRunner = z.discriminatedUnion("product", [job.omit({ runner: true }), runRequest.omit({ runner: true }).superRefine(validRun), seat], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
+
 const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
 
 /** A brief as the client has written it before asking for a quote: the same fields, and the same limits, as a quote. */

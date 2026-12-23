@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 
@@ -36,6 +36,26 @@ test("every npm ci in the image build is tried up to three times, so a registry 
   const runs = dockerfile.split("\n").filter((line) => line.startsWith("RUN ") && line.includes("npm ci "));
   assert.equal(runs.length, 2, "the web stage and the build stage");
   for (const line of runs) assert.match(line, /^RUN for try in 1 2 3; do npm ci [^;]* && break; \[ "\$try" = 3 \] && exit 1; sleep 30; done( && npm cache clean --force)?$/, line);
+});
+
+test("every file the desk imports from outside src is in its image", () => {
+  const dockerfile = readFileSync(join(root, "Dockerfile"), "utf8");
+  const build = dockerfile.slice(dockerfile.indexOf(" AS build"), dockerfile.lastIndexOf("FROM "));
+  const copied = [...build.matchAll(/^COPY (\S+) \.\/(\S+)$/gm)].filter((m) => m[1] === m[2]).map((m) => m[1]!);
+  const kept = readFileSync(join(root, ".dockerignore"), "utf8").split("\n").filter((line) => line.startsWith("!")).map((line) => line.slice(1));
+  const seen = new Set<string>();
+  const queue = ["src/bin/desk.ts"];
+  while (queue.length) {
+    const file = queue.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    const text = readFileSync(join(root, file), "utf8");
+    for (const m of text.matchAll(/(?:from |import\()"(\.{1,2}\/[^"]+\.ts)"/g)) queue.push(relative(root, resolve(root, dirname(file), m[1]!)));
+  }
+  const outside = [...seen].filter((file) => !file.startsWith("src/"));
+  assert.ok(outside.length > 0, "the desk imports the workroom's scrubber");
+  const missing = outside.filter((file) => !copied.some((path) => file === path || file.startsWith(`${path}/`)) || !kept.some((path) => file === path || file.startsWith(`${path}/`)));
+  assert.deepEqual(missing, [], "imported by the desk, and not in its image");
 });
 
 test("every path the build context lets in is in the repository", () => {

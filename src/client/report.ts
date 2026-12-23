@@ -4,6 +4,8 @@ import { checkDelivery, type DeliveryFormat } from "../delivery.ts";
 import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
+import { runnerPartOf } from "../runner/part.ts";
+import { ENCLAVE_COVERS, MACHINE_UNCHECKED, TRUST } from "../runner/wording.ts";
 import { readRegistry } from "../registry.ts";
 import { spendLogs, spentIn, type RefundOrder } from "../refund.ts";
 import type { checkRun } from "../runreport.ts";
@@ -172,6 +174,26 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
       w.checks !== undefined && w.checks.evidence !== EVIDENCE && "the sentence on what the checks decide",
     ].filter(Boolean);
     add("workroom", off.length === 0, off.length ? `The deliverable's workroom section differs from the record in ${off.join(", ")}.` : "The deliverable's files, check results and sentences are the ones the record and the terms give.");
+  }
+
+  // A runner hire's section is built from the record alone, so it is built again here: the sentence, the wallet, the
+  // steps, the network the machine reported and each evidence file must all be the record's.
+  if (d.runner) {
+    const r = d.runner;
+    const mine = runnerPartOf(report.transcript);
+    const off = [
+      r.trust !== TRUST && "the trust sentence",
+      !d.workroom && "a workroom section beside it",
+      r.wallet !== mine.wallet && "the test wallet",
+      r.steps !== mine.steps && "the browser steps",
+      r.waited !== mine.waited && "the time waited for the test machine",
+      canonical(r.egress) !== canonical(mine.egress) && "the network the test machine reported",
+      canonical(r.evidence) !== canonical(mine.evidence) && "the evidence files",
+      (r.evidenceNote !== mine.evidenceNote || canonical(r.dropped) !== canonical(mine.dropped) || r.withheld !== mine.withheld) && "what was left out",
+    ].filter(Boolean);
+    add("runner", off.length === 0, off.length ? `The deliverable's runner section differs from the record in ${off.join(", ")}.` : "The test machine's sentence, wallet, steps, time waited, network and evidence files are the ones the record gives.");
+    // That the section is the record's says nothing of whether the machine did what the record says.
+    notChecked.push({ name: "test_machine", detail: MACHINE_UNCHECKED });
   }
 
   // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,
@@ -449,7 +471,9 @@ export async function enclaveChecks(report: Report, context: EnclaveContext): Pr
     return { checks, notChecked, warnings, excused: [] };
   }
   const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
-  checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
+  // On a runner report the attestation covers what the enclave did and signed, never the test machine's own work.
+  const covers = report.deliverable?.runner ? ENCLAVE_COVERS : "The TDX quote carries this report's data under the deliverable tag.";
+  checks.push({ name: "enclave", ok: carries, detail: carries ? covers : "The TDX quote carries other report data than this report's." });
 
   const measuredAs = (quote: Hex | null) => {
     if (!quote) return false;

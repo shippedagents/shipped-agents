@@ -80,6 +80,7 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | `SA_BLOCKED_PAYEES` | the payees agents may never pay |
 | `SA_BLOCKED_WALLETS` | the wallets the desk takes no work from: the EVM addresses on the US Treasury's SDN list |
 | `SA_PINNED` | the sealed pinned settings, in a release that pins holdings or messages or sells a board reward: the release file names their hash, `SA_PINNED_SHA256`, the compose admits `SA_PINNED` only then, and the desk does not start on a value that does not match it ([Pinned holdings and messages](operate/operations.md#pinned-holdings-and-messages)). Such a release adds it to the allowed names and to the prepare command below |
+| `SA_RUNNER_SECRET` | the 32 bytes in hex, also held by the test machine, that key the desk's answers to it, in a release that runs workrooms on the test machine (`SA_SHELL_LAUNCHER=runner`): the compose admits it only then. Such a release adds it to the allowed names and to the prepare command below |
 | `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
 
 Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay. It may be empty: an

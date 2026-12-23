@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
@@ -23,6 +24,10 @@ import { noticePage, type Notices } from "./notices.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
+import type { LauncherRoutes } from "./workroom/launcher.ts";
+import type { RunnerOffers } from "./quote.ts";
+import { mountSecrets as mountTestSecrets } from "./runner/secrets.ts";
+import { CODE_HOSTS, HOSTS_MAX, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -157,6 +162,10 @@ export interface ApiDeps {
   councilMember?: (address: Address) => Promise<boolean>;
   /** Workroom hires' files: the clients' inputs and the delivered archives. Null when the desk runs no workrooms. */
   files?: WorkroomFiles | null;
+  /** The routes the runner polls, on a desk whose workrooms run on the runner's machine. */
+  runnerRoutes?: LauncherRoutes | null;
+  /** What that desk offers of its test machine, and whether a runner checked in lately. */
+  runner?: (RunnerOffers & { steps: number; live: () => boolean }) | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
   /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
@@ -165,7 +174,25 @@ export interface ApiDeps {
   modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
+/** A sealed file's frames as a response body, opened one at a time as the client reads. */
+function streamOf(frames: AsyncGenerator<Buffer>) {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { value, done } = await frames.next();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await frames.return(undefined);
+    },
+  });
+}
+
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, runnerRoutes = null, runner = null, featured = null, trading = null, modelKeys = null, notices = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -278,6 +305,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.use("*", async (c, next) => {
     if (UNLIMITED.has(c.req.path) || c.req.method === "OPTIONS") return next();
+    // A pinned runner polls often: a request its signature shows is the runner's skips the per-address limit.
+    if (runnerRoutes && c.req.path.startsWith("/v1/runner/") && (await runnerRoutes.exempt(c))) return next();
     const ip = callerOf(c);
     const buckets = [[operatorPath(c.req.path) ? "ops" : "ip", config.limits.ip] as const, ...(QUOTING.has(`${c.req.method} ${c.req.path}`) ? [["quote-ip", config.limits.quoteIp] as const] : [])];
     for (const [rule, bucket] of buckets) {
@@ -313,6 +342,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     app.put("/v1/quotes/:id/inputs/:name", none);
     app.get("/v1/quotes/:id/inputs", none);
   }
+  // A stream chunk from the runner may be 4 MiB, so its routes come before the limit too. The runner learns the address
+  // the desk sees it at, by the rules every caller's is read by, so it can keep its workrooms off its own network.
+  runnerRoutes?.mount(app, (c) => {
+    const ip = requests.get(c)?.ip ?? "";
+    const family = isIP(ip);
+    // An address the desk cannot read, or one of its own proxies, says nothing of where the runner is.
+    if (!family || proxies?.check(ip, family === 6 ? "ipv6" : "ipv4")) return null;
+    return ip;
+  });
   app.post("/v1/ops/backup/verify", async (c) => {
     if (!ops.verifyBackup) throw new DeskError(503, "unavailable", "Restore checks are unavailable.");
     c.header("cache-control", "no-store");
@@ -324,6 +362,14 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
+  // A runner hire's test secrets are a few KiB each, under the limit every request has. A desk without the test machine
+  // serves no such route, as before it.
+  if (files?.secrets) mountTestSecrets(app, files.secrets, async (quote, signature) => {
+    const row = store.quotes.get(quote);
+    if (!row) return false;
+    const message = messageFromJson(row.message);
+    return signedEngagement(reads, message.client, engagementTypedData(config.chainId, desk.registry, message), signature as Hex);
+  });
 
   // A bundle is checked whole before x402 is asked for anything: its signatures, its seats and its total. A bundle that
   // is already paid answers with its seats, so a retry never pays twice.
@@ -493,7 +539,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       seats: "/v1/seats",
       sessionHoursMax: SESSION_HOURS,
     };
-    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null && (runner === null || runner.live()), ...(files ? { workroomArchiveMax: files.archiveMax } : {}), ...(runner ? { runner: { live: runner.live(), browser: runner.browser, network: runner.network, secrets: runner.secrets, steps: runner.steps, waitSeconds: runner.waitSeconds, sitesMax: SITES_MAX, hostsMax: HOSTS_MAX, secretsMax: SECRETS_MAX, codeHosts: [...CODE_HOSTS] } } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every
@@ -726,22 +772,19 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (size === undefined || !files?.archives.has(task.id)) throw new DeskError(404, "no_files", "This task delivered no files.");
     unsealed(task);
     if (desk.termsOf(task).visibility === "parties") await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), what: "the files this task delivered" });
-    const frames = files.archives.read(task.id);
-    const body = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const { value, done } = await frames.next();
-          if (done) controller.close();
-          else controller.enqueue(value);
-        } catch (error) {
-          controller.error(error);
-        }
-      },
-      async cancel() {
-        await frames.return(undefined);
-      },
-    });
-    return c.body(body, 200, { "content-type": "application/x-tar", "content-length": String(size), "content-disposition": `attachment; filename="task-${task.id}.tar"`, "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
+    return c.body(streamOf(files.archives.read(task.id)), 200, { "content-type": "application/x-tar", "content-length": String(size), "content-disposition": `attachment; filename="task-${task.id}.tar"`, "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
+  });
+
+  // A runner hire's evidence from its test machine, as the one tar its report's runner section names: under the report's
+  // rule. A desk without the test machine has no such route, as before it.
+  if (runner) app.get("/v1/tasks/:id/evidence", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The evidence comes with the report, which is not ready yet. Follow the task until it is delivered.");
+    const size = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).runner?.evidence?.size;
+    if (size === undefined || !files?.evidence.has(task.id)) throw new DeskError(404, "no_evidence", "This task has no evidence from the test machine.");
+    unsealed(task);
+    if (desk.termsOf(task).visibility === "parties") await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), what: "the evidence from this task's test machine" });
+    return c.body(streamOf(files.evidence.read(task.id)), 200, { "content-type": "application/x-tar", "content-length": String(size), "content-disposition": `attachment; filename="task-${task.id}-evidence.tar"`, "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   });
 
   app.get("/v1/tasks/:id/evidence/:n", async (c) => {

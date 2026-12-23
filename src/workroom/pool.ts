@@ -160,16 +160,17 @@ function tidy(dir: string) {
 }
 
 /**
- * The delivered files of workroom hires, one framed archive per task under `archives/`, within `quota` bytes on disk.
+ * The delivered files of workroom hires, one framed archive per task under `archives/`, within `quota` bytes on disk;
+ * and, as a pool of its own under `evidence/`, a runner workroom's evidence, under the same rules.
  * A task reserves room for the largest archive, `max`, before its workroom opens, and holds it until its work ends, so
  * the archive it delivers always has room. The archive stays until its report is deleted.
  */
-export function archivePool({ dir, quota, max, sealer }: { dir: string; quota: number; max: number; sealer: Sealer }) {
-  const root = join(dir, "archives");
+export function archivePool({ dir, quota, max, sealer, folder = "archives", kind = "workroom-archive" }: { dir: string; quota: number; max: number; sealer: Sealer; folder?: string; kind?: string }) {
+  const root = join(dir, folder);
   tidy(root);
   const reserved = new Set<string>();
   const file = (task: string) => join(root, `${task}.sealed`);
-  const label = (task: string) => `workroom-archive ${task}`;
+  const label = (task: string) => `${kind} ${task}`;
   const room = roomFor(max);
   const tasks = () => readdirSync(root).filter((n) => n.endsWith(".sealed")).map((n) => n.slice(0, -".sealed".length));
   /** What the pool holds and has promised, apart from `except`'s: each task's archive, or its reservation if larger. */

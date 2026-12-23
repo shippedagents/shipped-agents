@@ -173,6 +173,15 @@ export interface Workroom {
   readonly ended: Promise<WorkroomLost | null>;
 }
 
+/**
+ * Takes a runner hire's test secrets out of what its workroom answers, as the desk receives it, before anything counts,
+ * hashes, records or shows it: each output stream through a scrubber of its own, and each browser result whole.
+ */
+export interface Scrub {
+  stream: () => { push(chunk: Buffer): Buffer; end(): Buffer };
+  json: (value: unknown) => unknown;
+}
+
 export interface Stream {
   /** The supervisor's stdin. */
   input: Writable;
@@ -184,7 +193,7 @@ export interface Stream {
  * The desk's end of one workroom's stream. `onLost` runs once, at the first fault, so the launcher can destroy the
  * workroom; the desk stops reading there and holds at most one frame of the stream in memory.
  */
-export function connect(stream: Stream, instance: string, { onLost = () => {}, idleMs = IDLE_MS, answerMs = ANSWER_MS }: { onLost?: (error: WorkroomLost) => void; idleMs?: number; answerMs?: number } = {}): Workroom {
+export function connect(stream: Stream, instance: string, { onLost = () => {}, idleMs = IDLE_MS, answerMs = ANSWER_MS, scrub }: { onLost?: (error: WorkroomLost) => void; idleMs?: number; answerMs?: number; scrub?: Scrub } = {}): Workroom {
   let next = 0;
   let pending: Pending | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -365,21 +374,25 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
       if (lost) throw lost;
     },
     async exec(command, timeoutMs) {
-      const out = new Capture();
-      const err = new Capture();
+      // What arrived on each stream, counted as it came, and what the record keeps of it: the same bytes, or with a
+      // runner hire's secrets the desk found in them taken out.
+      const arrived = { O: 0, E: 0 };
+      const kept = { O: new Capture(), E: new Capture() };
+      const scrubbers = scrub ? { O: scrub.stream(), E: scrub.stream() } : null;
       const onData = (kind: Kind, payload: Buffer) => {
         if (kind !== "O" && kind !== "E") return fault(`a ${kind} frame came while a command ran`);
-        const capture = kind === "O" ? out : err;
-        if (capture.bytes + payload.length > OUTPUT_MAX) return fault(`more than ${OUTPUT_MAX} bytes on one stream`);
-        capture.add(payload);
+        if (arrived[kind] + payload.length > OUTPUT_MAX) return fault(`more than ${OUTPUT_MAX} bytes on one stream`);
+        arrived[kind] += payload.length;
+        kept[kind].add(scrubbers ? scrubbers[kind].push(payload) : payload);
       };
       const exited = await request("exited", { type: "exec", command, timeoutMs }, timeoutMs + EXEC_GRACE_MS, { onData });
       // The supervisor's count is its word; the desk's own count of what reached it is the record.
-      if (exited.bytes.stdout !== out.bytes || exited.bytes.stderr !== err.bytes) {
-        fault(`the workroom said ${exited.bytes.stdout} and ${exited.bytes.stderr} bytes, and ${out.bytes} and ${err.bytes} arrived`);
+      if (exited.bytes.stdout !== arrived.O || exited.bytes.stderr !== arrived.E) {
+        fault(`the workroom said ${exited.bytes.stdout} and ${exited.bytes.stderr} bytes, and ${arrived.O} and ${arrived.E} arrived`);
         throw lost!;
       }
-      return { exit: exited.exit, signal: exited.signal, timedOut: exited.timedOut, killedFor: exited.killedFor, ms: exited.ms, stdout: out.done(), stderr: err.done() };
+      if (scrubbers) for (const kind of ["O", "E"] as const) kept[kind].add(scrubbers[kind].end());
+      return { exit: exited.exit, signal: exited.signal, timedOut: exited.timedOut, killedFor: exited.killedFor, ms: exited.ms, stdout: kept.O.done(), stderr: kept.E.done() };
     },
     async archive(max, sink, dir = "out") {
       if (dir !== "out" && version < RUNNER_PROTOCOL) throw new WorkroomRefused("unsupported");
@@ -438,7 +451,7 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
         fault(`a browser result over ${BROWSED_MAX} bytes`);
         throw lost!;
       }
-      return result;
+      return scrub ? (scrub.json(result) as Record<string, unknown>) : result;
     },
     async close() {
       if (lost || closed) return;

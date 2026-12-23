@@ -6,6 +6,7 @@ import type { RunBill } from "./meter.ts";
 import type { RunPart } from "./runreport.ts";
 import type { Refund } from "./refund.ts";
 import type { Manifest } from "./subagents/manifest.ts";
+import type { RunnerPart } from "./runner/part.ts";
 
 /** The deliverable as the client and anyone they share it with can read it. Its hash is what goes on the Shipped job. */
 export interface Deliverable {
@@ -29,6 +30,8 @@ export interface Deliverable {
   deliveredAt: number;
   /** A workroom hire's: what its record shows, the files it delivered and a job's acceptance checks. */
   workroom?: WorkroomPart;
+  /** A runner hire's: the test machine's trust sentence, its wallet, steps, network and evidence, from the record. */
+  runner?: RunnerPart;
   /** A commissioned run's: its findings, result and stops, from which the desk rendered the body and the stuck list. */
   run?: RunPart;
   /** A run paid by the minute, with its charge and unused prepayment in USDG base units. */

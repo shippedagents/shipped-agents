@@ -5,4 +5,5 @@
 !skills
 !web
 !ops/build-web.ts
+!workroom/scrub.ts
 web/dist

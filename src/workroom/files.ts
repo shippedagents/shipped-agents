@@ -1,11 +1,13 @@
 import type { Context, Hono } from "hono";
 import { DeskError } from "../errors.ts";
 import { termsOf, type InputFile } from "../quote.ts";
+import type { TestSecrets } from "../runner/secrets.ts";
 import type { Sealer } from "../seal.ts";
 import type { QuoteRow, Store, TaskState } from "../store.ts";
 import type { ShellSettings } from "./launcher.ts";
 import { archivePool, inputPool, PoolError } from "./pool.ts";
 import { CALLER_INPUT_BYTES, mib, SIGNATURE_HEADER, sizeText, uploadSeconds, WALLET_INPUT_BYTES } from "./wording.ts";
+import { EVIDENCE_BYTES_MAX } from "../runner/browser.ts";
 
 /** States after which a task's work, its acceptance checks included, is over: its files are not needed again. */
 const OVER: readonly TaskState[] = ["delivered", "paid", "refunded", "ended", "failed"];
@@ -23,9 +25,11 @@ const listOf = (names: string[]) => (names.length === 1 ? names[0]! : `${names.s
  * files are deleted when it lapses unaccepted, and once its task's work is over. `uploadMs` is the longest one file's
  * upload may take.
  */
-export function workroomFiles({ settings, sealer, store, now = () => Math.floor(Date.now() / 1000), uploadMs = (bytes) => uploadSeconds(bytes) * 1000 }: { settings: Pick<ShellSettings, "dir" | "archiveMax" | "archiveQuota" | "inputQuota">; sealer: Sealer; store: Store; now?: () => number; uploadMs?: (bytes: number) => number }) {
+export function workroomFiles({ settings, sealer, store, secrets = null, now = () => Math.floor(Date.now() / 1000), uploadMs = (bytes) => uploadSeconds(bytes) * 1000 }: { settings: Pick<ShellSettings, "dir" | "archiveMax" | "archiveQuota" | "inputQuota">; sealer: Sealer; store: Store; secrets?: TestSecrets | null; now?: () => number; uploadMs?: (bytes: number) => number }) {
   const dir = settings.dir!;
   const archives = archivePool({ dir, quota: settings.archiveQuota, max: settings.archiveMax, sealer });
+  // A runner workroom's evidence is bounded as the delivered files are, in a pool of the same size beside them.
+  const evidence = archivePool({ dir, quota: settings.archiveQuota, max: EVIDENCE_BYTES_MAX, sealer, folder: "evidence", kind: "runner-evidence" });
   const inputs = inputPool({ dir, quota: settings.inputQuota, sealer });
 
   const listed = (row: QuoteRow): InputFile[] => termsOf(row).inputs ?? [];
@@ -53,7 +57,10 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
 
   return {
     archives,
+    evidence,
     inputs,
+    /** A runner hire's test secrets, on a desk whose workrooms run on the runner's machine. */
+    secrets,
     /** The most one delivery's files may be, in bytes. */
     archiveMax: settings.archiveMax,
 
@@ -121,8 +128,11 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
       }
     },
 
-    /** Drops a quote's files once they are no longer wanted. */
-    drop: (quote: string) => inputs.drop(quote),
+    /** Drops a quote's files and test secrets once they are no longer wanted. */
+    drop(quote: string) {
+      inputs.drop(quote);
+      secrets?.drop(quote);
+    },
 
     /** Drops the files of quotes that lapsed or whose task's work is over, and archives whose report is gone. */
     sweep(): number {
@@ -132,14 +142,17 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
         inputs.drop(quote);
         dropped++;
       }
-      // An archive is deleted with its report: a task that has none and is not at work holds no archive.
-      for (const task of archives.tasks()) {
-        const row = store.tasks.get(task);
-        if (row && (row.state === "working" || row.report !== null)) continue;
-        archives.drop(task);
-        dropped++;
+      // An archive, and a runner workroom's evidence, is deleted with its report: a task that has none and is not at work
+      // holds neither.
+      for (const pool of [archives, evidence]) {
+        for (const task of pool.tasks()) {
+          const row = store.tasks.get(task);
+          if (row && (row.state === "working" || row.report !== null)) continue;
+          pool.drop(task);
+          dropped++;
+        }
       }
-      return dropped;
+      return dropped + (secrets?.sweep() ?? 0);
     },
   };
 }

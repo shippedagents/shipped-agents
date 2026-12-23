@@ -28,7 +28,7 @@ import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
 import { NOTICE_ASKED, NOTICES_OFF, type Notices } from "./notices.ts";
-import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, publicTermsOf, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, checkRunner, meteredRunner, RUNNER_METERED, type ClientModel, type RunnerOffers, COUNCIL_UNAVAILABLE, visibilityOf, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, publicTermsOf, QUOTE_TTL, twoStep, QuoteError, quoteRequest, quoteRequestWithoutRunner, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -170,6 +170,8 @@ export interface DeskDeps {
   unstaged?: (quoteId: string) => string[];
   /** Why a workroom quote cannot be accepted or paid yet: files its terms name that the desk has not received. */
   inputsUnsent?: (quoteId: string, route: "accept" | "pay") => string | null;
+  /** The test machine, on a desk whose workrooms run on the runner's machine. Without it, a runner hire is refused. */
+  runner?: RunnerDesk | null;
   /** The operator's pause (src/pause.ts): while it is on, no new quote, accept or paid hire is taken. */
   pause?: Pick<Pause, "refuse">;
   /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
@@ -192,10 +194,25 @@ export interface DeskDeps {
   notices?: Pick<Notices, "check" | "ask"> | null;
 }
 
+/** What the desk knows of its test machine when it quotes, accepts or takes payment for a runner hire. */
+export interface RunnerDesk {
+  offers: RunnerOffers & { perClientDay: number; perDay: number };
+  /** Whether a runner checked in lately, with the image the desk takes. */
+  live: () => boolean;
+  /** Why the client may not have these sites tested, or null when each site's proof file names its wallet. */
+  proof: (sites: readonly string[], client: string) => Promise<string | null>;
+  /** Why a runner quote cannot be accepted or paid yet: test secrets its terms name that the desk has not received. */
+  unsent: (quoteId: string, route: "accept" | "pay") => string | null;
+}
+
+/** How long a refusal for an offline test machine asks the client to wait before asking again, in seconds. */
+const RUNNER_RETRY = 300;
+const RUNNER_OFFLINE = "The desk's test machine, where its workrooms run, is offline right now. Nothing was quoted or charged. Ask again in a few minutes.";
+
 /** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
 const KEY_FRESH = 600;
 
-export function createDesk({ config, pilot, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
+export function createDesk({ config, pilot, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, runner = null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, jobSkill, modelKeys, listed = () => false, notices = null, bondPool = null, quick = chains.reads }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -374,6 +391,11 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
     if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
+    // On a desk whose workrooms run on the test machine, every workroom says so in its terms, and needs the machine checked in.
+    if (request.product !== "seat" && request.workroom === true && runner && !request.runner) throw new DeskError(400, "runner_needed", `Workrooms on this desk run on Shipped's test machine, outside the attested enclave. Nothing was quoted. Ask again with runner in the request: {"sites": [], "hosts": [], "browser": false, "secrets": []} asks for a workroom that reaches only the public code hosts.`);
+    if (request.product !== "seat" && request.workroom === true && runner && !runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE, RUNNER_RETRY);
+    if (meteredRunner(request)) throw new DeskError(400, "runner_metered", RUNNER_METERED);
+    if (request.product !== "seat" && request.runner) await runnerReady(request.runner, request.workroom === true, request.client);
     const email = request.product !== "seat" && request.notifyEmail !== undefined ? noticeAddress(request.notifyEmail, request.client) : null;
     const q = quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true, options.readsTeams !== false));
     if (email === null) return q;
@@ -393,13 +415,40 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
   }
 
   function parseQuote(input: unknown): QuoteRequest {
-    const parsed = quoteRequest.safeParse(input);
+    const parsed = (runner ? quoteRequest : quoteRequestWithoutRunner).safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
       const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
       throw new DeskError(400, caps ? "bad_caps" : mandate ? "bad_mandate" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     }
     return parsed.data;
+  }
+
+  /**
+   * Whether a runner hire can be quoted now: its test machine as the desk offers it, a runner checked in, the day's
+   * limits, and each site's proof file naming the client, read last, once nothing else refuses.
+   */
+  async function runnerReady(asked: NonNullable<Extract<QuoteRequest, { product: "job" | "run" }>["runner"]>, workroom: boolean, client: string) {
+    try {
+      checkRunner(asked, workroom, runner?.offers ?? null);
+    } catch (error) {
+      if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
+      throw error;
+    }
+    runnerTakes(client, "Nothing was quoted.");
+    if (!asked.sites.length) return;
+    const why = await runner!.proof(asked.sites, client);
+    if (why) throw new DeskError(400, "site_unproven", `${why} Nothing was quoted.`);
+  }
+
+  /** Why the test machine takes no more work from this client now: it is offline, or the day's limits are reached. */
+  function runnerTakes(client: string, after: string) {
+    if (!runner) throw new DeskError(400, "runner_unavailable", `This desk does not run hires on a test machine. ${after} Ask without runner.`);
+    if (!runner.live()) throw new DeskError(503, "runner_unavailable", RUNNER_OFFLINE.replace("Nothing was quoted or charged.", after), RUNNER_RETRY);
+    const since = now() - DAY;
+    const own = store.tasks.runnerSince(since, client);
+    if (own >= runner.offers.perClientDay) throw new DeskError(429, "runner_client_limit", `This wallet has had ${own} hires on the test machine in the last day, the most this desk takes from one wallet. ${after} Ask again tomorrow.`, 3_600);
+    if (store.tasks.runnerSince(since) >= runner.offers.perDay) throw new DeskError(503, "runner_desk_limit", `The desk's test machine has taken all the hires it takes in a day. ${after} Ask again later.`, 3_600);
   }
 
   function checkMeter(wallet: string) {
@@ -510,7 +559,7 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, specialistWallet, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent, pins), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
+      const q = buildQuote(request, { config, specialistWallet, provider, shell, archiveMax: shellSet.archiveMax, runner: runner?.offers ?? null, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, single: singleJob(request), signs: signsFor(request, agent, pins), ...(figure ? { figure } : {}), ...(request.product === "job" ? { bond: bondFor(request, priceOf(request, config, singleJob(request))) } : {}) });
       const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
@@ -648,6 +697,12 @@ export function createDesk({ config, pilot, chains, store, pool, books, policy, 
     // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
     const unsent = inputsUnsent(row.id, route);
     if (unsent) throw new DeskError(409, "inputs_missing", unsent);
+    // A runner hire starts only with its test machine there, within the day's limits, and every secret its terms name in.
+    if (termsOfRow(row).runner) {
+      const missing = runner?.unsent(row.id, route) ?? null;
+      if (missing) throw new DeskError(409, "secrets_missing", missing);
+      runnerTakes(client, route === "pay" ? "Nothing was charged." : "Nothing was signed or recorded.");
+    }
   }
 
   function stillOffered(terms: Terms) {

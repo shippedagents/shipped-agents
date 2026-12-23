@@ -1,0 +1,100 @@
+# The one Phala CVM that runs the desk and the agent pool. This is a template: never deploy it. `ops/release-compose.ts`
+# writes the image digest and every setting from a release file into deploy/releases/<release>/docker-compose.yml, and
+# that file is what gets deployed and measured. dstack hashes the app compose built from it, and every agent's
+# evidence names that hash, so anything written here is fixed by the attestation. Only the secrets stay ${...}: they
+# arrive as encrypted environment variables, which are not measured, and each may only take the value of the variable
+# with its own name. The desk refuses to boot, and verify fails settings_measured, if anything else in the compose comes
+# from the environment. SA_BLOCKED_PAYEES and SA_BLOCKED_WALLETS have to be set, empty or not: compose stops when either
+# is missing.
+#
+# Each client's address travels in a PROXY protocol header from the gateway to the ingress and on to the desk, which
+# reads it only from the edge network the two share.
+services:
+  shipped-agents:
+    image: shipped-agents.test/shipped-agents:simulator@sha256:08175a2573bef9538884be01d9b5c9a56f4af0724d40a7896c131bf6993f56bd
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    tmpfs:
+      - /tmp:size=2048m,mode=1777
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - shipped-agents-data:/data
+    networks:
+      - edge
+    environment:
+      SA_PROXY_PROTOCOL: "1"
+      SA_TRUSTED_PROXIES: "172.31.250.0/24"
+      SA_CHAIN_ID: "4663"
+      SA_DATA_DIR: "/data"
+      SA_EFFORT: "high"
+      SA_ENGAGEMENT_REGISTRY: "0x00000000000000000000000000000000000E1e01"
+      SA_IDLE_SEATS: "1"
+      SA_INVITE_ONLY: "1"
+      SA_MODEL: "claude-opus-5-5"
+      SA_OPERATORS: "0x00000000000000000000000000000000000E1e04"
+      SA_PORT: "8080"
+      SA_PRICE_JOB_MAX: "10"
+      SA_PRICE_JOB_MIN: "1"
+      SA_PRICE_RUN: "2"
+      SA_PRICE_SEAT: "3"
+      SA_PUBLIC_URL: "https://agents.shipped.bond"
+      SA_REGISTRY_FROM_BLOCK: "1"
+      SA_REVENUE_WALLET: "0x00000000000000000000000000000000000E1e02"
+      SA_TREASURY: "0x00000000000000000000000000000000000E1e03"
+      SA_ANTHROPIC_API_KEY: ${SA_ANTHROPIC_API_KEY}
+      SA_ANTHROPIC_API_KEY_BACKUP: ${SA_ANTHROPIC_API_KEY_BACKUP}
+      SA_RPC_URL: ${SA_RPC_URL}
+      SA_EMAIL_API_KEY: ${SA_EMAIL_API_KEY}
+      SA_EMAIL_WEBHOOK_SECRET: ${SA_EMAIL_WEBHOOK_SECRET}
+      SA_ALERT_WEBHOOK_SECRET: ${SA_ALERT_WEBHOOK_SECRET}
+      SA_BLOCKED_PAYEES: ${SA_BLOCKED_PAYEES?set it to the payees agents may never pay, or empty to block none}
+      SA_BLOCKED_WALLETS: ${SA_BLOCKED_WALLETS?set it to the wallets the desk takes no work from, or empty to block none}
+      SA_RPC_URL_8453: ${SA_RPC_URL_8453}
+    healthcheck:
+      test: ["CMD", "/nodejs/bin/node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+  # The ingress terminates TLS for the desk's domain with a certificate it requests itself. In dns-01 mode it reads the
+  # app id from the guest agent at startup, so it mounts dstack.sock. It is part of the measured compose, pinned by
+  # digest, and part of what the agents' keys depend on.
+  dstack-ingress:
+    image: ghcr.io/dstack-tee/dstack-ingress:2.8@sha256:60e682449534715a2f2e5b72326ca4229209c8e26c931c6f34d27e02200ac086
+    restart: unless-stopped
+    ports:
+      - "443:443"
+    environment:
+      DOMAIN: "agents.shipped.bond"
+      GATEWAY_DOMAIN: "gateway.dstack-pha-prod9.phala.network"
+      TARGET_ENDPOINT: "shipped-agents:8080"
+      DNS_PROVIDER: "cloudflare"
+      SET_CAA: "true"
+      ACCEPT_PROXY_PROTOCOL: "true"
+      SEND_PROXY_PROTOCOL: "true"
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN}
+    volumes:
+      - /var/run/dstack.sock:/var/run/dstack.sock
+      - cert-data:/etc/letsencrypt
+      - evidences:/evidences
+    networks:
+      - edge
+volumes:
+  shipped-agents-data:
+  cert-data:
+  evidences:
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24

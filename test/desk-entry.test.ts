@@ -153,7 +153,10 @@ test("every route the desk serves is in the API document, or listed with where i
   const pages = new Set((JSON.parse(readFileSync(join(webDir, "manifest.json"), "utf8")) as { routes: string[] }).routes.map((path) => `GET ${path}`));
   assert.ok(served.size > documented.size, "the whole router was read");
   assert.deepEqual([...served].filter((r) => !documented.has(r) && !(r in OUTSIDE_THE_API) && !pages.has(r)), [], "served with no section in docs/api.md and no reason above");
-  assert.deepEqual([...documented].filter((r) => !served.has(r)), [], "in docs/api.md but not served");
+  // A runner hire's test secrets go only to a desk whose workrooms run on the test machine; this one answers as before it.
+  const runnerOnly = ["PUT /v1/quotes/:id/secrets/:name", "GET /v1/quotes/:id/secrets", "GET /v1/tasks/:id/evidence"];
+  assert.deepEqual([...documented].filter((r) => !served.has(r) && !runnerOnly.includes(r)), [], "in docs/api.md but not served");
+  assert.deepEqual(runnerOnly.filter((r) => served.has(r)), [], "the test machine's routes only where it runs");
   assert.deepEqual(Object.keys(OUTSIDE_THE_API).filter((r) => !served.has(r) || documented.has(r)), [], "a reason for a route that is not served or is documented");
 });
 

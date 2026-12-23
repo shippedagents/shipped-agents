@@ -357,7 +357,7 @@ Example:
 ### `report`
 
 ```text
-Usage: npm run cli -- report <taskId> [--out <file>] [--files <file.tar>] [--allow-unattested]
+Usage: npm run cli -- report <taskId> [--out <file>] [--files <file.tar>] [--evidence <file.tar>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -369,6 +369,8 @@ any check fails, unless the only failure is one --allow-unattested allows.
                         with the verdict in place of the report. While the report is sealed, save step one.
   --files <file.tar>    For a workroom hire: save the files the agent delivered, as the one tar the report names,
                         once its size and sha256 match the report's.
+  --evidence <file.tar> For a hire on the test machine: save the browser's screenshots, videos and log, as the one
+                        tar the report names, once its size, its sha256 and each file's match the report's.
   --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:

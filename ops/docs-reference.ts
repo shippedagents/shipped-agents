@@ -29,6 +29,7 @@ import { openapi } from "../src/openapi.ts";
 import { RULES as BOARD_RULES } from "../src/board/rules.ts";
 import { RULES } from "../src/skills/rules.ts";
 import { cell as tableCell, DESK } from "./api-docs.ts";
+import { DOCKER_SETTINGS } from "./release-compose.ts";
 
 export const ROOT = join(import.meta.dirname, "..");
 const at = (...parts: string[]) => join(ROOT, ...parts);
@@ -178,7 +179,8 @@ function kindOf(s: Setting): string {
   if (s.name.startsWith("SHIPPED_AGENTS_") || s.name === "SA_OPERATOR_KEY") return s.secret ? "Client, secret" : "Client";
   if (!s.name.startsWith("SA_") && s.name !== "BLOCKED_PAYEES") return s.secret ? "Tooling, secret" : "Tooling";
   if (s.name === "SA_FORK_TEST") return "Tooling";
-  if (s.name === "SA_DEV" || s.name.startsWith("SA_SHELL")) return "Development only";
+  // The other workroom settings are measured in a release that runs workrooms on the runner.
+  if (s.name === "SA_DEV" || DOCKER_SETTINGS.includes(s.name)) return "Development only";
   if (isSecretSetting(s.name)) return "Desk, secret";
   if ((SEALED_SETTINGS as readonly string[]).includes(s.name)) return "Desk, sealed";
   return "Desk, measured";
@@ -268,6 +270,7 @@ const ROUTES: Record<string, string> = {
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
+  "src/runner/secrets.ts": "`/v1/quotes/{quoteId}/secrets`",
   "src/schedule.ts": "`POST /v1/seats/{agentId}/schedules`",
   "src/seats.ts": "`/v1/seats`",
   "src/sessions.ts": "`/v1/seats` reads and messages on a read session or a session over your seats",
@@ -301,6 +304,7 @@ const API_ROUTES: Record<string, string | null> = {
   no_inbox: "`POST /v1/inbound/email`",
   no_workrooms: "`/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom",
   no_files: "`GET /v1/tasks/{taskId}/files`",
+  no_evidence: "`GET /v1/tasks/{taskId}/evidence`",
   no_part: "`GET /v1/tasks/{taskId}/parts/{n}/transcript`",
   name_the_part: "`POST /v1/tasks/{taskId}/revisions` on a hire worked by subagents",
   not_opened: "`POST /v1/quotes/{quoteId}/pay`",

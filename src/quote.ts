@@ -3,6 +3,7 @@ import { keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } fr
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
+import { hostRefusal, HOSTS_MAX, hostsOutside, RESERVED_NAMES, SECRET_NAME, SECRETS_MAX, SITES_MAX } from "./runner/wire.ts";
 import { caip10, USDG } from "./chain.ts";
 import { DELIVERY_V2, DELIVERY_V4, type DELIVERY_V3 } from "./delivery.ts";
 import { PART_REFUND, REFUND_AFTER, REFUND_FEE_FROM, type RefundRule } from "./refund.ts";
@@ -24,7 +25,7 @@ const FUND_WINDOW = 600;
 /** The most one delivery's files may take on any desk: what a quote assumes when it is not told the desk's own limit. */
 const ARCHIVE_MAX = 256 * 1024 * 1024;
 
-export { address, quoteRequest, seatQuoteRequest, type QuoteRequest, type Visibility } from "./quote-request.ts";
+export { address, quoteRequest, quoteRequestWithoutRunner, seatQuoteRequest, type QuoteRequest, type Visibility } from "./quote-request.ts";
 
 /** Terms quoted before the client's words were kept private: every field is in the served document. */
 export const TERMS_V1 = "shipped-agents/terms/v1";
@@ -104,6 +105,11 @@ export interface Terms {
   inputs?: InputFile[];
   /** A workroom job's acceptance checks, from the private part. Absent when it names none. */
   checks?: Check[];
+  /**
+   * A runner hire's test machine, from the private part: the served terms say only `runner: true`. Absent from every
+   * other hire.
+   */
+  runner?: RunnerHire;
   /** A job hire's parts, from the private part. Absent from a hire of one part. */
   parts?: HirePart[];
   /** The parts are worked at the same time, each by a subagent of its own. */
@@ -162,8 +168,31 @@ export interface Check {
   timeoutSeconds: number;
 }
 
+/**
+ * A runner hire's test machine: the sites the agent opens as pages and tests, other hosts it may reach, whether it has
+ * a browser, the names of the client's sealed test secrets, and how long each of its workrooms may wait for the
+ * machine, bound when it is quoted.
+ */
+export interface RunnerHire {
+  sites: string[];
+  hosts: string[];
+  browser: boolean;
+  secrets: string[];
+  /** Seconds each of the hire's workrooms may wait for the test machine to open it: SA_RUNNER_WAIT_SECONDS at quote. */
+  wait: number;
+}
+
+/** What a desk offers of the test machine, from its runner settings. */
+export interface RunnerOffers {
+  browser: boolean;
+  network: boolean;
+  secrets: boolean;
+  /** The longest a workroom waits for the test machine to open it, in seconds: SA_RUNNER_WAIT_SECONDS. */
+  waitSeconds: number;
+}
+
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "specialistBrief" | "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "specialistBrief" | "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "subagents" | "trading" | "model" | "runner"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">> & { runner?: true };
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -183,6 +212,8 @@ export interface PrivateTerms {
   /** A workroom job's acceptance checks, with `evidence` beside them. Absent when it names none. */
   checks?: Check[];
   evidence?: typeof EVIDENCE;
+  /** A runner hire's test machine, its secrets by name only. Absent from every other hire, so they hash as they did. */
+  runner?: RunnerHire;
   /** A seat's caps on its month's usage. Absent from every other hire, and from seats quoted before them. */
   caps?: SeatCaps;
   /** A seat's trading mandate. Absent from every other hire, and from seats that do not trade. */
@@ -238,9 +269,9 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const served = JSON.parse(row.terms) as Terms;
   if (!row.private) return served;
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
-  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true, served.mode, !!served.meter?.specialist)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
+  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true, served.mode, !!served.meter?.specialist, (served as { runner?: unknown }).runner === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, ...(part.specialistBrief ? { specialistBrief: part.specialistBrief } : {}), title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}), ...(part.invitedSingle ? { invitedSingle: true as const } : {}) };
+  return { ...served, ...(part.specialistBrief ? { specialistBrief: part.specialistBrief } : {}), title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.runner ? { runner: part.runner } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.subagents ? { subagents: part.subagents } : {}), ...(part.trading ? { trading: part.trading } : {}), ...(part.model ? { model: part.model } : {}), ...(part.signs ? { signs: part.signs } : {}), ...(part.invitedSingle ? { invitedSingle: true as const } : {}) };
 }
 
 /**
@@ -372,6 +403,13 @@ export function runMeterFor(request: Pick<Run, "mode" | "minutes" | "apiBudget" 
 }
 
 export const runTitle = (run: Pick<Run, "docsUrl" | "mode">) => run.mode === "task" ? "One-off task" : `Commissioned run of ${new URL(run.docsUrl!).host}`;
+
+/**
+ * A metered run is not taken on the test machine yet: the meter runs through the wait for the machine to open the
+ * workroom and the minutes its evidence takes, which the client would pay for without the agent working.
+ */
+export const RUNNER_METERED = "A run on the test machine is fixed-price for now, since the meter would count the wait for the machine and the time its evidence takes. Ask without minutes.";
+export const meteredRunner = (request: QuoteRequest) => request.product === "run" && request.minutes !== undefined && request.runner !== undefined;
 
 /** A job's price. `single`: an invited wallet's private job of one part, which the hire minimum does not apply to. */
 export function priceOf(request: QuoteRequest, config: Config, single = false): bigint {
@@ -511,23 +549,29 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; specialistWallet?: Address; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; specialistWallet?: Address; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; runner?: RunnerOffers | null; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null; model?: ClientModel | null; single?: boolean; signs?: Signs | null; bond?: bigint }): Quote {
   const { config, now } = ctx;
+  if (meteredRunner(request)) throw new QuoteError("runner_metered", RUNNER_METERED);
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
   const price = request.product === "seat" && ctx.seat ? BigInt(ctx.seat.bill.total) : priceOf(request, config, ctx.single === true);
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
+  // A runner hire's workrooms may each wait for the test machine before they open: the work's comes out of its time,
+  // and the checks' out of theirs.
+  const wait = request.product !== "seat" && request.runner && ctx.runner ? ctx.runner.waitSeconds : 0;
   // A job's acceptance checks run after its work and before its deadline, so they push the time to fund it earlier.
-  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX) : 0;
+  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX, wait) : 0;
+  const workTime = config.minWorkSeconds + wait;
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
     const hours = hoursFor(request, config);
     if (request.deadline < now + hours * MIN_JOB_LEAD) throw new QuoteError("bad_deadline", `The desk works up to ${config.hire!.subagents!.atOnce} parts at once, so a hire of ${request.parts!.length} is due at least ${hours} hours from now. Nothing was quoted.`);
-    if (request.deadline - config.minWorkSeconds - checksTime < now + FUND_WINDOW) {
-      const lead = Math.ceil((config.minWorkSeconds + checksTime + FUND_WINDOW) / 60);
+    if (request.deadline - workTime - checksTime < now + FUND_WINDOW) {
+      const lead = Math.ceil((workTime + checksTime + FUND_WINDOW) / 60);
       if (checksTime) throw new QuoteError("bad_deadline", `A job with these acceptance checks is due at least ${lead} minutes from now. The checks may take up to ${Math.ceil(checksTime / 60)} minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`);
+      if (wait) throw new QuoteError("bad_deadline", `A job on the test machine is due at least ${lead} minutes from now. Its workroom may wait up to ${Math.ceil(wait / 60)} minutes for the test machine to open it, and the job has to be funded in time for the agent to work after that.`);
       throw new QuoteError("bad_deadline", `A job is due at least ${lead} minutes from now, so it can be funded in time for the agent to take it.`);
     }
     // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
@@ -549,6 +593,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; special
   const tests = request.product !== "seat" && request.checks?.length ? request.checks : null;
   if (tests && request.product === "run") throw new QuoteError("checks_job_only", "Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer. Ask without checks, or hire a job.");
   if ((files || tests) && !workroom) throw new QuoteError("workroom_needed", `${files ? "Files" : "Acceptance checks"} go with a workroom. Ask again with workroom: true.`);
+  const runner = request.product !== "seat" && request.runner ? checkRunner(request.runner, workroom, ctx.runner ?? null) : null;
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   if (request.product === "seat" && request.trading && !ctx.trading) throw new QuoteError("trading_off", "This desk does not take trading mandates. Ask without trading.");
@@ -577,6 +622,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; special
     uploads,
     ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
+    ...(runner ? { runner } : {}),
     ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
     ...(ctx.trading ? { trading: ctx.trading } : {}),
     ...(split ? { parts: split } : {}),
@@ -606,12 +652,13 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; special
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
     ...(request.product === "job" ? { stepOne: part.subagents ? DELIVERY_V4 : DELIVERY_V2 } : {}),
     ...(request.product === "job" && part.subagents ? { refund: { rule: PART_REFUND, from: request.deadline + config.reviewWindow + REFUND_AFTER, feeFrom: REFUND_FEE_FROM } } : {}),
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - workTime - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
     ...(figure ? { figure: { seed: figure.seed, version: figure.version } } : {}),
     ...(workroom ? { workroom: true as const } : {}),
+    ...(runner ? { runner: true as const } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };
@@ -641,6 +688,41 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; special
     deadline: BigInt(terms.validUntil),
   };
   return { terms, private: part, bill, document, termsHash, termsURI, message, typedData: engagementTypedData(config.chainId, ctx.registry, message) };
+}
+
+/**
+ * A runner hire's test machine as its terms will name it, checked against the desk's limits and what it offers. Every
+ * refusal says what to change; none reaches the network.
+ */
+export function checkRunner(asked: Omit<RunnerHire, "wait">, workroom: boolean, offers: RunnerOffers | null): RunnerHire {
+  const bad = (message: string) => new QuoteError("bad_runner", message);
+  if (!workroom) throw new QuoteError("workroom_needed", "A test machine goes with a workroom. Ask again with workroom: true.");
+  if (!offers) throw new QuoteError("runner_unavailable", "This desk does not run hires on a test machine. Ask without runner.");
+  const listed = (names: string[], what: string, max: number) => {
+    if (names.length > max) throw bad(`List at most ${max} ${what}.`);
+    for (const name of names) {
+      const why = hostRefusal(name);
+      if (why) throw bad(`${why} Each of runner.${what} is a public host name, such as app.example.com.`);
+    }
+  };
+  listed(asked.sites, "sites", SITES_MAX);
+  listed(asked.hosts, "hosts", HOSTS_MAX);
+  // A host is reached only under a site the client proved it controls, so the list never opens one no proof covers.
+  const [outside] = hostsOutside(asked);
+  if (outside) throw new QuoteError("host_outside_sites", `${outside} is not one of your sites or a subdomain of one. Each of runner.hosts must be a site or a subdomain of a site, such as api.example.com under example.com. List its site in runner.sites, with its proof file, or leave the host out.`);
+  const twice = [...asked.sites, ...asked.hosts].find((name, i, all) => all.indexOf(name) !== i);
+  if (twice) throw bad(`${twice} is listed twice. Name each host once, as a site or as a host.`);
+  if (asked.secrets.length > SECRETS_MAX) throw bad(`Name at most ${SECRETS_MAX} secrets.`);
+  for (const name of asked.secrets) {
+    if (!SECRET_NAME.test(name)) throw bad(`${JSON.stringify(name.slice(0, 64))} is not a secret's name: capital letters, digits and underscores, starting with a letter, at most 64 characters, such as DEPLOYER_KEY.`);
+    if (RESERVED_NAMES.has(name)) throw bad(`${name} is a name the workroom keeps for itself. Name the secret something else.`);
+  }
+  if (new Set(asked.secrets).size !== asked.secrets.length) throw bad("Name each secret once.");
+  if (asked.browser && !asked.sites.length) throw bad("The browser opens only your own sites. List at least one in runner.sites, or ask without the browser.");
+  if (asked.browser && !offers.browser) throw new QuoteError("runner_browser_off", "This desk's test machine offers no browser now. Ask without it.");
+  if ((asked.sites.length || asked.hosts.length) && !offers.network) throw new QuoteError("runner_network_off", "This desk's test machine reaches no sites or hosts of a hire's own now, only the public code hosts. Ask without sites and hosts.");
+  if (asked.secrets.length && !offers.secrets) throw new QuoteError("runner_secrets_off", "This desk's test machine takes no test secrets now. Ask without secrets.");
+  return { sites: [...asked.sites], hosts: [...asked.hosts], browser: asked.browser, secrets: [...asked.secrets], wait: offers.waitSeconds };
 }
 
 /** A seat month's bill, itemised, from its quote: the terms carry only the totals. */

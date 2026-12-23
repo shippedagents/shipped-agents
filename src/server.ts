@@ -60,11 +60,15 @@ import { createTill, type Submit, type Till } from "./settlement.ts";
 import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
-import { openStore, type Store } from "./store.ts";
+import { LIVE, openStore, type Store } from "./store.ts";
 import { partsNow } from "./subagents/table.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
+import { proofRefusal } from "./runner/proof.ts";
+import { testSecrets } from "./runner/secrets.ts";
+import { runnerSettings } from "./runner/settings.ts";
+import type { RunnerDesk } from "./desk.ts";
 import { INPUT_BYTES_MAX, uploadSeconds } from "./workroom/wording.ts";
 import type { Server as HttpServer } from "node:http";
 import { DSTACK_SOCKET, shellRefusal, shellSettings, workrooms, type Launcher } from "./workroom/launcher.ts";
@@ -140,6 +144,8 @@ export interface BootOptions {
   scripted?: boolean;
   /** Starts the workrooms of hires that ask for one. Without it, SA_SHELL=1 is refused. */
   launcher?: Launcher;
+  /** How a runner hire's sites are proven at its quote: each site's proof file, read through the net guard, unless given. */
+  runnerProof?: RunnerDesk["proof"];
   /** Where a dstack CVM serves its socket; a desk that finds it refuses SA_SHELL=1. Tests point it elsewhere. */
   dstackSocket?: string;
   /** The chain readers whose agreement the bond pool's sends wait for: one per RPC host unless given. Tests only. */
@@ -352,12 +358,24 @@ export async function boot(config: Config, options: BootOptions) {
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause, invites, clientKeys };
   const running = workerSettings(env);
   const { margin, maxSeconds } = running;
+  const runnerSet = runnerSettings(env);
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, verifyForecast: (terms) => verifiedForecast(terms, config, pinned.view, Math.floor(Date.now() / 1000)), api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  // The review knows of the test machine only where workrooms run on it.
+  const screening = createScreen({ db: store.db, verifyForecast: (terms) => verifiedForecast(terms, config, pinned.view, Math.floor(Date.now() / 1000)), api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", runner: runnerSet !== null, log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
-  const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
+  // A runner hire's test secrets are sealed in the store until its workroom closes.
+  const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store, secrets: runnerSet ? testSecrets({ db: store.db, sealer: enclave.sealer, store }) : null }) : null;
+  const runner: RunnerDesk | null =
+    runnerSet && files?.secrets
+      ? {
+          offers: { browser: runnerSet.browser, network: runnerSet.network, secrets: runnerSet.secrets, waitSeconds: runnerSet.waitSeconds, perClientDay: runnerSet.perClientDay, perDay: runnerSet.perDay },
+          live: () => !options.launcher?.offline?.(),
+          proof: options.runnerProof ?? ((sites, client) => proofRefusal(sites, client, { env })),
+          unsent: (quoteId, route) => files.secrets!.unsent(quoteId, route),
+        }
+      : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue, store.db), log });
   wipers.push(trading.wiper);
   // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
@@ -386,7 +404,7 @@ export async function boot(config: Config, options: BootOptions) {
     const forgotten = forgetNotices(store.db);
     if (forgotten) log.info("notices: email updates are off; forgot the requests a desk with them on kept", { requests: forgotten });
   }
-  const desk = createDesk({ config, pilot, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
+  const desk = createDesk({ config, pilot, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), notices: notices?.enabled ? notices : null, inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, runner, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms), jobSkill: seatSkills.jobSkill, modelKeys: clientKeys, listed: (wallet) => invites.invited(wallet), bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -437,7 +455,22 @@ export async function boot(config: Config, options: BootOptions) {
   spent = (wallet) => {
     if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
   };
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
+  /**
+   * The test machine away while runner hires are live and none of them is at its workroom yet: the launcher says so
+   * itself once one waits for a runner.
+   */
+  let awaySince: number | null = null;
+  const runnerAway = () => {
+    if (!runner || runner.live()) {
+      awaySince = null;
+      return [];
+    }
+    const waiting = store.tasks.inState(...LIVE).filter((t) => !t.parent && termsOfRow(store.quotes.get(t.quote_id)!).runner).length;
+    if (!waiting || rooms?.alerts().some((a) => a.kind === "runner_offline")) return [];
+    awaySince ??= Math.floor(Date.now() / 1000);
+    return [{ kind: "runner_offline" as const, key: "runner", detail: `No runner has checked in, and ${plural(waiting, "runner hire")} ${waiting === 1 ? "is" : "are"} live. A workroom waits up to SA_RUNNER_WAIT_SECONDS for a check-in, then its work fails and is refunded. Run shipped-runner doctor on the runner's machine.`, since: awaySince }];
+  };
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => [...(rooms?.alerts() ?? []), ...runnerAway()], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], ...(pinned.on() ? { holdings: () => pinned.alerts() } : {}), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -501,6 +534,8 @@ export async function boot(config: Config, options: BootOptions) {
   const app = createApi({
     trading: config.trading.on ? trading : null,
     files,
+    runnerRoutes: options.launcher?.routes ?? null,
+    runner: runner && runnerSet ? { ...runner.offers, steps: runnerSet.steps, live: runner.live } : null,
     modelKeys: clientKeys,
     config,
     chains,

@@ -810,8 +810,77 @@
                       "description": "Whether this desk's agents can buy prepaid cards while they work: a card seller is set."
                     },
                     "workroom": {
-                      "description": "Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote.",
+                      "description": "Whether this desk offers workrooms now: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote. On a desk whose workrooms run on its test machine, true only while that machine is checked in.",
                       "type": "boolean"
+                    },
+                    "runner": {
+                      "description": "On a desk whose workrooms run on Shipped's test machine: what a hire may ask of it with runner. The machine is outside the attested enclave. Each site a hire names must serve /.well-known/shipped-agents.txt with the client's wallet on a line of its own, read when the hire is quoted and again when its workroom opens.",
+                      "type": "object",
+                      "properties": {
+                        "live": {
+                          "type": "boolean",
+                          "description": "Whether the test machine checked in lately. While it is offline, a quote with runner is refused with runner_unavailable."
+                        },
+                        "browser": {
+                          "type": "boolean",
+                          "description": "Whether a hire may ask for the browser."
+                        },
+                        "network": {
+                          "type": "boolean",
+                          "description": "Whether a hire may name sites and hosts of its own."
+                        },
+                        "secrets": {
+                          "type": "boolean",
+                          "description": "Whether a hire may name test secrets."
+                        },
+                        "steps": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "The most browser steps one run may take."
+                        },
+                        "waitSeconds": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "The longest a workroom waits for the test machine to open it, in seconds. A runner job's fund-by time comes that much earlier, and a job's acceptance checks allow it again for their own workroom."
+                        },
+                        "sitesMax": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "hostsMax": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "secretsMax": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "codeHosts": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          },
+                          "description": "The public code hosts every runner workroom may reach, whatever the hire names."
+                        }
+                      },
+                      "required": [
+                        "live",
+                        "browser",
+                        "network",
+                        "secrets",
+                        "steps",
+                        "waitSeconds",
+                        "sitesMax",
+                        "hostsMax",
+                        "secretsMax",
+                        "codeHosts"
+                      ],
+                      "additionalProperties": false
                     },
                     "workroomArchiveMax": {
                       "description": "On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier.",
@@ -1146,6 +1215,48 @@
                           "additionalProperties": false
                         }
                       },
+                      "runner": {
+                        "description": "Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.",
+                        "type": "object",
+                        "properties": {
+                          "sites": {
+                            "default": [],
+                            "description": "Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 253
+                            }
+                          },
+                          "hosts": {
+                            "default": [],
+                            "description": "Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 253
+                            }
+                          },
+                          "browser": {
+                            "default": false,
+                            "description": "Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site.",
+                            "type": "boolean"
+                          },
+                          "secrets": {
+                            "default": [],
+                            "description": "Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 64
+                            }
+                          }
+                        },
+                        "additionalProperties": false
+                      },
                       "parts": {
                         "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
                         "minItems": 2,
@@ -1373,6 +1484,48 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "runner": {
+                        "description": "Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.",
+                        "type": "object",
+                        "properties": {
+                          "sites": {
+                            "default": [],
+                            "description": "Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 253
+                            }
+                          },
+                          "hosts": {
+                            "default": [],
+                            "description": "Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 253
+                            }
+                          },
+                          "browser": {
+                            "default": false,
+                            "description": "Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site.",
+                            "type": "boolean"
+                          },
+                          "secrets": {
+                            "default": [],
+                            "description": "Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only.",
+                            "maxItems": 50,
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "maxLength": 64
+                            }
+                          }
+                        },
+                        "additionalProperties": false
                       },
                       "modelKey": {
                         "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
@@ -2058,6 +2211,11 @@
                               "type": "boolean",
                               "const": true
                             },
+                            "runner": {
+                              "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                              "type": "boolean",
+                              "const": true
+                            },
                             "issuedAt": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -2509,6 +2667,11 @@
                               "type": "boolean",
                               "const": true
                             },
+                            "runner": {
+                              "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                              "type": "boolean",
+                              "const": true
+                            },
                             "issuedAt": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -2670,6 +2833,57 @@
                               "description": "With checks, and only then: what they decide.",
                               "type": "string",
                               "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                            },
+                            "runner": {
+                              "description": "A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire.",
+                              "type": "object",
+                              "properties": {
+                                "sites": {
+                                  "maxItems": 50,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 253
+                                  },
+                                  "description": "Hosts the agent opens as pages and tests, each proven by its proof file."
+                                },
+                                "hosts": {
+                                  "maxItems": 50,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 253
+                                  },
+                                  "description": "Other hosts the pages or the commands may reach."
+                                },
+                                "browser": {
+                                  "type": "boolean",
+                                  "description": "Whether the agent has a browser on the sites."
+                                },
+                                "secrets": {
+                                  "maxItems": 50,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                                  },
+                                  "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                },
+                                "wait": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 3600,
+                                  "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
+                                }
+                              },
+                              "required": [
+                                "sites",
+                                "hosts",
+                                "browser",
+                                "secrets",
+                                "wait"
+                              ],
+                              "additionalProperties": false
                             },
                             "parts": {
                               "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
@@ -3057,7 +3271,7 @@
             }
           },
           "400": {
-            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request).",
+            "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off), or a key sent with a public hire, which runs on the desk's model (model_key_public), or notifyEmail on a desk that sends no email updates (bad_request). With runner: a test machine the desk does not offer as asked (bad_runner, runner_browser_off, runner_network_off, runner_secrets_off), a host that is not one of the sites or a subdomain of one (host_outside_sites), or a site whose proof file does not name the client (site_unproven). On a desk whose workrooms run on the test machine, a workroom quote without runner (runner_needed). On a desk without one, a request naming runner is refused as an unknown field (bad_request).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3117,7 +3331,7 @@
             }
           },
           "429": {
-            "description": "Too many requests: wait for Retry-After seconds. Or this wallet asked for email updates on as many hires as a day allows (notice_limit): ask again without notifyEmail, or the next day.",
+            "description": "Too many requests: wait for Retry-After seconds. Or this wallet asked for email updates on as many hires as a day allows (notice_limit): ask again without notifyEmail, or the next day. Or this wallet had as many hires on the test machine in the last day as the desk takes from one wallet (runner_client_limit).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3137,7 +3351,7 @@
             }
           },
           "503": {
-            "description": "No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.",
+            "description": "No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present. With runner: the test machine is offline (runner_unavailable, with Retry-After) or took all the hires it takes in a day (runner_desk_limit).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4536,6 +4750,11 @@
                                   "type": "boolean",
                                   "const": true
                                 },
+                                "runner": {
+                                  "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                                  "type": "boolean",
+                                  "const": true
+                                },
                                 "issuedAt": {
                                   "type": "integer",
                                   "minimum": -9007199254740991,
@@ -4987,6 +5206,11 @@
                                   "type": "boolean",
                                   "const": true
                                 },
+                                "runner": {
+                                  "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                                  "type": "boolean",
+                                  "const": true
+                                },
                                 "issuedAt": {
                                   "type": "integer",
                                   "minimum": -9007199254740991,
@@ -5148,6 +5372,57 @@
                                   "description": "With checks, and only then: what they decide.",
                                   "type": "string",
                                   "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                                },
+                                "runner": {
+                                  "description": "A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire.",
+                                  "type": "object",
+                                  "properties": {
+                                    "sites": {
+                                      "maxItems": 50,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 253
+                                      },
+                                      "description": "Hosts the agent opens as pages and tests, each proven by its proof file."
+                                    },
+                                    "hosts": {
+                                      "maxItems": 50,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "maxLength": 253
+                                      },
+                                      "description": "Other hosts the pages or the commands may reach."
+                                    },
+                                    "browser": {
+                                      "type": "boolean",
+                                      "description": "Whether the agent has a browser on the sites."
+                                    },
+                                    "secrets": {
+                                      "maxItems": 50,
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                                      },
+                                      "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                    },
+                                    "wait": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 3600,
+                                      "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
+                                    }
+                                  },
+                                  "required": [
+                                    "sites",
+                                    "hosts",
+                                    "browser",
+                                    "secrets",
+                                    "wait"
+                                  ],
+                                  "additionalProperties": false
                                 },
                                 "parts": {
                                   "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
@@ -6644,6 +6919,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "runner": {
+                          "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                          "type": "boolean",
+                          "const": true
+                        },
                         "issuedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -7095,6 +7375,11 @@
                           "type": "boolean",
                           "const": true
                         },
+                        "runner": {
+                          "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                          "type": "boolean",
+                          "const": true
+                        },
                         "issuedAt": {
                           "type": "integer",
                           "minimum": -9007199254740991,
@@ -7343,6 +7628,57 @@
                       "description": "With checks, and only then: what they decide.",
                       "type": "string",
                       "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                    },
+                    "runner": {
+                      "description": "A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire.",
+                      "type": "object",
+                      "properties": {
+                        "sites": {
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 253
+                          },
+                          "description": "Hosts the agent opens as pages and tests, each proven by its proof file."
+                        },
+                        "hosts": {
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 253
+                          },
+                          "description": "Other hosts the pages or the commands may reach."
+                        },
+                        "browser": {
+                          "type": "boolean",
+                          "description": "Whether the agent has a browser on the sites."
+                        },
+                        "secrets": {
+                          "maxItems": 50,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                          },
+                          "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                        },
+                        "wait": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 3600,
+                          "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
+                        }
+                      },
+                      "required": [
+                        "sites",
+                        "hosts",
+                        "browser",
+                        "secrets",
+                        "wait"
+                      ],
+                      "additionalProperties": false
                     },
                     "parts": {
                       "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
@@ -9084,7 +9420,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or a workroom job's files were not all uploaded first (inputs_missing). Nothing was recorded.",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or a workroom job's files were not all uploaded first (inputs_missing), or a runner job's test secrets were not all sent first (secrets_missing). Nothing was recorded.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9144,7 +9480,7 @@
             }
           },
           "503": {
-            "description": "The desk is paused and takes no new work (paused), the agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.",
+            "description": "The desk is paused and takes no new work (paused), the agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. A runner job: the test machine is offline (runner_unavailable) or took all the hires it takes in a day (runner_desk_limit).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10415,7 +10751,7 @@
             }
           },
           "409": {
-            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing).",
+            "description": "The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), a workroom run's files were not all uploaded first (inputs_missing), or a runner run's test secrets were not all sent first (secrets_missing).",
             "content": {
               "application/json": {
                 "schema": {
@@ -10478,7 +10814,7 @@
             "description": "The x402 payment service failed; error says how."
           },
           "503": {
-            "description": "Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read, the payment's check included (chain_unavailable: the payment was not taken, so send it again after Retry-After).",
+            "description": "Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read, the payment's check included (chain_unavailable: the payment was not taken, so send it again after Retry-After). A runner run: the test machine is offline (runner_unavailable) or took all the hires it takes in a day (runner_desk_limit).",
             "content": {
               "application/json": {
                 "schema": {
@@ -11187,6 +11523,11 @@
                                     "type": "boolean",
                                     "const": true
                                   },
+                                  "runner": {
+                                    "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                                    "type": "boolean",
+                                    "const": true
+                                  },
                                   "issuedAt": {
                                     "type": "integer",
                                     "minimum": -9007199254740991,
@@ -11638,6 +11979,11 @@
                                     "type": "boolean",
                                     "const": true
                                   },
+                                  "runner": {
+                                    "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                                    "type": "boolean",
+                                    "const": true
+                                  },
                                   "issuedAt": {
                                     "type": "integer",
                                     "minimum": -9007199254740991,
@@ -11799,6 +12145,57 @@
                                     "description": "With checks, and only then: what they decide.",
                                     "type": "string",
                                     "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                                  },
+                                  "runner": {
+                                    "description": "A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire.",
+                                    "type": "object",
+                                    "properties": {
+                                      "sites": {
+                                        "maxItems": 50,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "maxLength": 253
+                                        },
+                                        "description": "Hosts the agent opens as pages and tests, each proven by its proof file."
+                                      },
+                                      "hosts": {
+                                        "maxItems": 50,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "maxLength": 253
+                                        },
+                                        "description": "Other hosts the pages or the commands may reach."
+                                      },
+                                      "browser": {
+                                        "type": "boolean",
+                                        "description": "Whether the agent has a browser on the sites."
+                                      },
+                                      "secrets": {
+                                        "maxItems": 50,
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                                        },
+                                        "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                                      },
+                                      "wait": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 3600,
+                                        "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
+                                      }
+                                    },
+                                    "required": [
+                                      "sites",
+                                      "hosts",
+                                      "browser",
+                                      "secrets",
+                                      "wait"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "parts": {
                                     "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
@@ -15380,6 +15777,125 @@
           },
           "404": {
             "description": "No report yet, or the report lists no delivered part with that number (no_part).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/evidence": {
+      "get": {
+        "summary": "A runner hire's evidence from Shipped's test machine, as one tar: each browser step's screenshot, each session's video, the browser's log and its manifest. Its size and sha256 are the ones the report's runner.evidence names, and each file's too. The test machine is outside the attested enclave, so these files are as it reported them. Same reading rule as the report, and deleted with it.",
+        "tags": [
+          "tasks"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tar, streamed.",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "description": "The read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the client and the reviewer read the evidence (not_a_party), or the report it comes with is sealed until the chain shows the work accepted (sealed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No report yet, or this task has no evidence from the test machine (no_evidence).",
             "content": {
               "application/json": {
                 "schema": {
@@ -28433,6 +28949,270 @@
           },
           "404": {
             "description": "On a desk that offers no workroom, no_workrooms. Otherwise, without the client's signature over the quote, the same not_found for every request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/quotes/{id}/secrets/{name}": {
+      "put": {
+        "summary": "Send one of the test secrets a runner quote's private terms name, by that name, before you accept or pay, with the signature you made over the quote. The value is the request's body, UTF-8, at most 4,096 bytes. The desk seals it, never logs or answers it, hands it to the test machine only inside the hire's workroom, sealed to that machine's own key, and deletes it when the workroom closes, the quote lapses or the work fails. Sending it again before you accept replaces it.",
+        "tags": [
+          "hire"
+        ],
+        "security": [
+          {
+            "engagement": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The secret's value, as UTF-8 text.",
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Sealed and kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "stored": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "stored"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The quote's terms name no test secrets (no_secrets).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Without the client's signature over the quote, the same not_found for every request; with it, the terms name no secret by that name (not_in_terms). A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The hire is accepted, so its secrets are fixed (quote_used).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The quote expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The value is over 4,096 bytes (secret_too_large). Nothing was kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The value is empty (empty_secret) or not UTF-8 text (bad_secret). Nothing was kept.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/quotes/{id}/secrets": {
+      "get": {
+        "summary": "Which of a runner quote's test secrets the desk holds, by name, asked with the signature the client made over the quote. Never a value.",
+        "tags": [
+          "hire"
+        ],
+        "security": [
+          {
+            "engagement": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each secret the terms name, and whether the desk holds it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "secrets": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "received": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "received"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "secrets"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Without the client's signature over the quote, the same not_found for every request. A desk without a test machine serves no such route, so it answers not_found as for any path it does not serve.",
             "content": {
               "application/json": {
                 "schema": {
@@ -42924,6 +43704,11 @@
                     "type": "boolean",
                     "const": true
                   },
+                  "runner": {
+                    "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                    "type": "boolean",
+                    "const": true
+                  },
                   "issuedAt": {
                     "type": "integer",
                     "minimum": -9007199254740991,
@@ -43375,6 +44160,11 @@
                     "type": "boolean",
                     "const": true
                   },
+                  "runner": {
+                    "description": "With workroom: the workroom runs on Shipped's test machine, outside the attested enclave, with the network, browser and test secrets the private part names.",
+                    "type": "boolean",
+                    "const": true
+                  },
                   "issuedAt": {
                     "type": "integer",
                     "minimum": -9007199254740991,
@@ -43536,6 +44326,57 @@
                     "description": "With checks, and only then: what they decide.",
                     "type": "string",
                     "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                  },
+                  "runner": {
+                    "description": "A runner hire's test machine: the sites and hosts it may reach, its browser and the names of its test secrets. Absent from every other hire.",
+                    "type": "object",
+                    "properties": {
+                      "sites": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 253
+                        },
+                        "description": "Hosts the agent opens as pages and tests, each proven by its proof file."
+                      },
+                      "hosts": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 253
+                        },
+                        "description": "Other hosts the pages or the commands may reach."
+                      },
+                      "browser": {
+                        "type": "boolean",
+                        "description": "Whether the agent has a browser on the sites."
+                      },
+                      "secrets": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+                        },
+                        "description": "The names of the client's sealed test secrets: never a value, nor a hash of one."
+                      },
+                      "wait": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3600,
+                        "description": "Seconds each of the hire's workrooms may wait for the test machine to open it, as the desk offered when it quoted. The timings in the terms allow for it."
+                      }
+                    },
+                    "required": [
+                      "sites",
+                      "hosts",
+                      "browser",
+                      "secrets",
+                      "wait"
+                    ],
+                    "additionalProperties": false
                   },
                   "parts": {
                     "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
@@ -44072,6 +44913,48 @@
                   "additionalProperties": false
                 }
               },
+              "runner": {
+                "description": "Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.",
+                "type": "object",
+                "properties": {
+                  "sites": {
+                    "default": [],
+                    "description": "Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253
+                    }
+                  },
+                  "hosts": {
+                    "default": [],
+                    "description": "Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253
+                    }
+                  },
+                  "browser": {
+                    "default": false,
+                    "description": "Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site.",
+                    "type": "boolean"
+                  },
+                  "secrets": {
+                    "default": [],
+                    "description": "Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
               "parts": {
                 "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
                 "minItems": 2,
@@ -44299,6 +45182,48 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "runner": {
+                "description": "Run the workroom on Shipped's test machine, with network to your sites and hosts and the public code hosts, a browser on your sites, background commands and your sealed test secrets, if the desk's config shows runner. Only with workroom: true. The test machine is outside the attested enclave, and the report says so.",
+                "type": "object",
+                "properties": {
+                  "sites": {
+                    "default": [],
+                    "description": "Hosts the agent opens as pages and tests, at most runner.sitesMax, such as app.example.com. Each must serve https://<site>/.well-known/shipped-agents.txt with your wallet's address on a line of its own: the desk reads it before it quotes.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253
+                    }
+                  },
+                  "hosts": {
+                    "default": [],
+                    "description": "Other hosts the pages or the commands need, such as an API or an RPC endpoint, at most runner.hostsMax. Never opened as pages. The public code hosts in runner.codeHosts are always reachable.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253
+                    }
+                  },
+                  "browser": {
+                    "default": false,
+                    "description": "Give the agent a browser, at desktop and phone sizes, on your sites. Needs at least one site.",
+                    "type": "boolean"
+                  },
+                  "secrets": {
+                    "default": [],
+                    "description": "Names of test credentials you send sealed once you sign, at most runner.secretsMax, each capital letters, digits and underscores, such as DEPLOYER_KEY. Send each with PUT /v1/quotes/{quoteId}/secrets/{name} before you accept or pay. Commands see each as an environment variable of that name; the agent sees the name only.",
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  }
+                },
+                "additionalProperties": false
               },
               "modelKey": {
                 "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused.",
