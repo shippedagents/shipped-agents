@@ -144,6 +144,28 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.equal(sudo("/bin/test", "-d", `${RUNNER_HOME}/.shipped-runner/keys`), "", "and its home with its keys");
   rmSync(home.root, { recursive: true, force: true });
 
+  // Flags the runner sets on its own things come off; a hard link keeps its flag, and the undo stops with the home whole.
+  const scratchDir = `${RUNNER_HOME}/.shipped-runner/tmp/held`;
+  assert.equal(as("/bin/mkdir", scratchDir).status, 0);
+  assert.equal(as("/usr/bin/touch", `${scratchDir}/file`).status, 0);
+  assert.equal(as("/usr/bin/chflags", "uchg", `${scratchDir}/file`).status, 0);
+  assert.equal(as("/usr/bin/chflags", "uchg", scratchDir).status, 0, "a folder the rm could not empty");
+  const outside = "/private/tmp/sar-root-file";
+  sudo("/bin/sh", "-c", `printf 'root\\n' > ${outside} && chmod 644 ${outside}`);
+  cleanups.push(() => void spawnSync("/usr/bin/sudo", ["/bin/sh", "-c", `chflags nouchg ${outside}; rm -f ${outside}`]));
+  assert.equal(as("/bin/ln", outside, `${RUNNER_HOME}/.shipped-runner/tmp/linked`).status, 0);
+  sudo("/usr/bin/chflags", "uchg", outside);
+  const flagged = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  process.stdout.write(flagged.stdout);
+  assert.equal(flagged.status, 1);
+  assert.match(flagged.stderr, /tmp\/linked\. The runner's home was left whole\./);
+  assert.match(flagged.stdout, /^\+ chflags -h 0 \S+\/tmp\/held\/file$/m, "the runner's own file was cleared");
+  assert.equal(execFileSync("/usr/bin/stat", ["-f", "%Xf", outside], { encoding: "utf8" }).trim(), "2", "the linked file keeps its flag");
+  assert.equal(spawnSync("/usr/bin/id", [USER]).status, 0, "the user stays");
+  assert.equal(sudo("/bin/test", "-d", `${RUNNER_HOME}/.shipped-runner/keys`), "", "and its home, whole");
+  sudo("/usr/bin/chflags", "nouchg", outside);
+  assert.equal(as("/bin/rm", `${RUNNER_HOME}/.shipped-runner/tmp/linked`).status, 0);
+
   const undone = sudo(join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath);
   process.stdout.write(undone);
   assert.match(undone, /The runner is stopped, its keys, settings and images in /);

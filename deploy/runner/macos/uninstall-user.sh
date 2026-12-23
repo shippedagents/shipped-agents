@@ -185,6 +185,40 @@ if [ "$vfkit_now" = "$PREFIX/vfkit" ]; then
 fi
 
 echo "The runner's files, user, group and home"
+# A runner that was taken over could set an immutable or append-only flag on something in its home, and the rm at the
+# end would stop halfway. Before anything goes, the flags come off what is the runner's own: its folders, and files of
+# its with one link. A hard link may be someone else's file, so it keeps its flag, and any flag left stops the undo here
+# with the home whole.
+FLAGS=uchg,uappnd,schg,sappnd
+if [ -d "$RUNNER_HOME" ] && [ ! -L "$RUNNER_HOME" ]; then
+  runner_uid=${uid:-}
+  if [ -z "$runner_uid" ]; then
+    # The user is gone from a run cut short: the home's owner is the uid it had, if it is one install-user.sh gives.
+    runner_uid=$(stat -f %u "$RUNNER_HOME")
+    if [ "$runner_uid" -lt 400 ] || [ "$runner_uid" -gt 499 ]; then runner_uid=; fi
+  fi
+  kept=
+  while IFS= read -r -d '' path; do
+    read -r links owner <<<"$(stat -f '%l %u' "$path")"
+    if [ -n "$runner_uid" ] && [ "$owner" = "$runner_uid" ] && { [ "$links" = 1 ] || { [ -d "$path" ] && [ ! -L "$path" ]; }; }; then
+      run chflags -h 0 "$path"
+    else
+      kept="$kept$path"$'\n'
+    fi
+  done < <(find "$RUNNER_HOME" -xdev -flags "+$FLAGS" -print0)
+  if [ -n "$kept" ]; then
+    list=$(printf '%s' "$kept" | head -5 | tr '\n' ' ')
+    list=${list% }
+    if [ "$dry" = 1 ]; then
+      note "would stop here, the home whole: these keep an immutable or append-only flag, as hard links or not the runner's: $list"
+    else
+      die "These keep an immutable or append-only flag, as hard links or files not the runner's: $list. The runner's home was left whole. Check what each is, clear its flag with chflags, then run this again."
+    fi
+  fi
+  if [ "$dry" = 0 ] && left=$(find "$RUNNER_HOME" -xdev -flags "+$FLAGS" | head -5 | tr '\n' ' ') && [ -n "$left" ]; then
+    die "These kept an immutable or append-only flag after it was cleared: ${left% }. The runner's home was left whole. Clear the flag with chflags, then run this again."
+  fi
+fi
 made=
 if [ -f "$PREFIX/made-folders" ]; then made=$(cat "$PREFIX/made-folders"); fi
 if [ -e "$PREFIX" ]; then run rm -rf "$PREFIX"; else note "no $PREFIX"; fi
