@@ -71,10 +71,17 @@ if [ "$check" = 1 ]; then
 fi
 
 tmp=$(dirname "$dst")/.$(basename "$dst").copying-$$
-trap 'rm -rf "$tmp"' EXIT
-# The operator's own, with its mode, and nothing the runner set on the original: no extended attributes, no ACL. macOS
-# keeps com.apple.provenance, which no process sets by choice; anything else left is refused.
+# Its files are this run's own copies, so their flags can go before they do.
+trap 'chflags -R -P 0 "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+# The operator's own, with its mode, and nothing the runner set on the original: no file flags, no extended attributes,
+# no ACL. A clone keeps the original's flags, and an immutable one would stop the chown, so they are cleared first; one
+# that stays immutable or append-only is refused. macOS keeps com.apple.provenance, which no process sets by choice;
+# any other attribute left is refused.
 made() {
+  chflags -h 0 "$1" 2>/dev/null || true
+  local flags
+  flags=$(stat -f %Xf "$1")
+  if (( 0x$flags & 0x60006 )); then die "$1 kept an immutable or append-only flag after copying; nothing was copied."; fi
   chown -h "$owner" "$1"
   chmod "$2" "$1"
   chmod -N "$1"

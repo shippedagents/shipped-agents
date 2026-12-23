@@ -114,6 +114,8 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   const preview = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--dry-run", "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
   assert.equal(preview.status, 1, "the dry run shows the refusal");
   assert.match(preview.stderr, /keys\/sign\.pem has another hard link; nothing was copied\.\n$/);
+  assert.match(preview.stdout, /^\+ launchctl bootout user\/4\d\d\n/m, "and the sweep it would make of what runs as the user");
+  assert.match(preview.stdout, /^\+ kill -TERM \d+\n/m);
   assert.equal(daemonPid(), pid, "and changes nothing: the runner still serves");
   const refused = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
   process.stdout.write(refused.stdout);
@@ -130,6 +132,9 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   // A folder of the operator's where the copy goes, with keys of its own: the runner's home stays.
   mkdirSync(home.keys, { recursive: true, mode: 0o700 });
   for (const key of ["sign.pem", "seal.pem", "desk.secret"]) writeFileSync(join(home.keys, key), "other keys\n", { mode: 0o600 });
+  const otherPreview = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--dry-run", "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  assert.equal(otherPreview.status, 0, otherPreview.stderr);
+  assert.match(otherPreview.stdout, /they differ: the undo would stop here and change nothing more/, "the dry run says the keys would not match");
   const other = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
   process.stdout.write(other.stdout);
   assert.equal(other.status, 1);
@@ -138,6 +143,28 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   assert.ok(existsSync(PREFIX), "and so do its files");
   assert.equal(sudo("/bin/test", "-d", `${RUNNER_HOME}/.shipped-runner/keys`), "", "and its home with its keys");
   rmSync(home.root, { recursive: true, force: true });
+
+  // Flags the runner sets on its own things come off; a hard link keeps its flag, and the undo stops with the home whole.
+  const scratchDir = `${RUNNER_HOME}/.shipped-runner/tmp/held`;
+  assert.equal(as("/bin/mkdir", scratchDir).status, 0);
+  assert.equal(as("/usr/bin/touch", `${scratchDir}/file`).status, 0);
+  assert.equal(as("/usr/bin/chflags", "uchg", `${scratchDir}/file`).status, 0);
+  assert.equal(as("/usr/bin/chflags", "uchg", scratchDir).status, 0, "a folder the rm could not empty");
+  const outside = "/private/tmp/sar-root-file";
+  sudo("/bin/sh", "-c", `printf 'root\\n' > ${outside} && chmod 644 ${outside}`);
+  cleanups.push(() => void spawnSync("/usr/bin/sudo", ["/bin/sh", "-c", `chflags nouchg ${outside}; rm -f ${outside}`]));
+  assert.equal(as("/bin/ln", outside, `${RUNNER_HOME}/.shipped-runner/tmp/linked`).status, 0);
+  sudo("/usr/bin/chflags", "uchg", outside);
+  const flagged = spawnSync("/usr/bin/sudo", [join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath], { encoding: "utf8", timeout: 120_000 });
+  process.stdout.write(flagged.stdout);
+  assert.equal(flagged.status, 1);
+  assert.match(flagged.stderr, /tmp\/linked\. The runner's home was left whole\./);
+  assert.match(flagged.stdout, /^\+ chflags -h 0 \S+\/tmp\/held\/file$/m, "the runner's own file was cleared");
+  assert.equal(execFileSync("/usr/bin/stat", ["-f", "%Xf", outside], { encoding: "utf8" }).trim(), "2", "the linked file keeps its flag");
+  assert.equal(spawnSync("/usr/bin/id", [USER]).status, 0, "the user stays");
+  assert.equal(sudo("/bin/test", "-d", `${RUNNER_HOME}/.shipped-runner/keys`), "", "and its home, whole");
+  sudo("/usr/bin/chflags", "nouchg", outside);
+  assert.equal(as("/bin/rm", `${RUNNER_HOME}/.shipped-runner/tmp/linked`).status, 0);
 
   const undone = sudo(join(SCRIPTS, "uninstall-user.sh"), "--node", process.execPath);
   process.stdout.write(undone);

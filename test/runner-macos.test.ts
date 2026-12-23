@@ -147,12 +147,20 @@ test("the undo copies back only the keys, the settings and the images, each a ne
     execFileSync("/usr/bin/xattr", ["-w", "com.example.planted", "yes", join(src, file)]);
     execFileSync("/bin/chmod", ["+a", "everyone allow read,write", join(src, file)]);
   }
+  // And a file flag: a clone keeps it, and an immutable copy would stop the chown.
+  execFileSync("/usr/bin/chflags", ["uchg", join(src, "config.json")]);
   const dst = join(root, "back");
-  const check = copyBack(src, dst, true);
-  assert.deepEqual([check.status, check.stdout], [0, `  would copy 9 files into ${dst}\n`], check.stderr);
-  assert.equal(existsSync(dst), false, "--check copies nothing");
-  const run = copyBack(src, dst);
+  let run: ReturnType<typeof copyBack>;
+  try {
+    const check = copyBack(src, dst, true);
+    assert.deepEqual([check.status, check.stdout], [0, `  would copy 9 files into ${dst}\n`], check.stderr);
+    assert.equal(existsSync(dst), false, "--check copies nothing");
+    run = copyBack(src, dst);
+  } finally {
+    execFileSync("/usr/bin/chflags", ["nouchg", join(src, "config.json")]);
+  }
   assert.equal(run.status, 0, run.stderr);
+  assert.equal(execFileSync("/usr/bin/stat", ["-f", "%Xf", join(dst, "config.json")], { encoding: "utf8" }).trim(), "0", "the copy carries no file flag");
   assert.equal(run.stdout, `  copied 9 files into ${dst}\n`);
   assert.deepEqual(readdirSync(root).filter((name) => name.includes("copying")), [], "the temporary folder was renamed into place");
   for (const file of ["keys/sign.pem", "config.json", "keys"]) {
