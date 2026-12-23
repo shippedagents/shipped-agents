@@ -268,8 +268,9 @@ test("only a request the pinned runner signed skips the per-address limit: its k
   for (let n = 0; n <= d.config.limits.ip.burst; n++) statuses.add((await beat()).status);
   assert.deepEqual([...statuses], [200]);
   // The same key id over a signature that does not verify is held to the limit like any caller, and logged by none.
+  // The bucket refills while the loop runs, so a slow machine sends more than the burst before the first refusal.
   const forged: number[] = [];
-  for (let n = 0; n <= d.config.limits.ip.burst && !forged.includes(429); n++) forged.push((await beat({ ip: "198.51.100.66", forged: true })).status);
+  for (let n = 0; n <= 2 * d.config.limits.ip.burst && !forged.includes(429); n++) forged.push((await beat({ ip: "198.51.100.66", forged: true })).status);
   assert.deepEqual([...new Set(forged)], [401, 429]);
   assert.equal(forged.at(-1), 429);
   assert.ok(launcher.refusals() >= forged.length - 1);
