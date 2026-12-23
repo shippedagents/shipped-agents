@@ -87,6 +87,11 @@ if [ -e "$DAEMON" ]; then run rm -f "$DAEMON"; else note "no $DAEMON"; fi
 # left. The user is the runner's alone, so all of it stops: its launchd domain first, then each process left, by pid.
 echo "What still runs as $RUNNER_USER"
 if uid=$(id -u "$RUNNER_USER" 2>/dev/null); then
+  # It stops every process of this uid, so only for the user install-user.sh made: an id from 400 to 499 that no other
+  # user has.
+  if [ "$uid" -lt 400 ] || [ "$uid" -gt 499 ]; then die "$RUNNER_USER has id $uid, outside 400 to 499 where install-user.sh makes it, so none of its processes were stopped. Remove it by hand, then run this again."; fi
+  holders=$(dscl . -search /Users UniqueID "$uid" | awk '/UniqueID = \(/ {print $1}' | sort -u | tr '\n' ' ')
+  [ "$holders" = "$RUNNER_USER " ] || die "Id $uid belongs to ${holders:-no user dscl names}, not to $RUNNER_USER alone, so none of its processes were stopped. Remove the others or the runner's user by hand, then run this again."
   left_of() { { pgrep -U "$uid" || true; } | tr '\n' ' '; }
   named() {
     local pid
@@ -106,7 +111,10 @@ if uid=$(id -u "$RUNNER_USER" 2>/dev/null); then
   if [ -z "$left" ]; then
     note "nothing"
   elif [ "$dry" = 1 ]; then
-    note "would stop, once the daemon has: $(named $left)"
+    note "running now, the daemon's own among them: $(named $left)"
+    run launchctl bootout "user/$uid"
+    note "then for each process still left after 10 seconds, and with KILL after 10 more:"
+    for pid in $left; do run kill -TERM "$pid"; done
   else
     run launchctl bootout "user/$uid" 2>/dev/null || true
     if ! settled; then
@@ -137,6 +145,17 @@ if [ -e "$to" ] || [ -L "$to" ]; then
   # A run cut short after the copy, or a folder of the operator's: told apart by its keys before the home goes.
   [ ! -L "$to" ] || die "$to is a symlink. Move it aside, then run this again."
   note "$to is already there; its keys are compared with the runner's before the runner's home goes"
+  if [ "$dry" = 1 ]; then
+    if [ ! -e "$source" ]; then
+      note "the runner's folder is gone: this is a run that stopped after the copy, and the rest would go"
+    elif [ ! -r "$source/keys" ] || [ ! -x "$source/keys" ]; then
+      note "the runner's keys are not readable here; run the dry run with sudo to see whether they match"
+    elif same_keys; then
+      note "they match: the runner's home would go"
+    else
+      note "they differ: the undo would stop here and change nothing more"
+    fi
+  fi
 elif [ "$dry" = 1 ]; then
   # The copy's own checks, copying nothing: what it would copy, or what it would refuse.
   if [ -r "$source" ] && [ -x "$source" ]; then
