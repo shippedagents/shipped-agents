@@ -117,8 +117,8 @@ export interface Words {
   signs?: { signer: string; domain: string; type: string; perWeek: number; skillHash?: string };
   /** The desk priced this private job under its hire minimum for an invited client. */
   invitedSingle?: true;
-  /** A runner hire's test machine: its sites, hosts, browser and the names of its test secrets. */
-  runner?: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] };
+  /** A runner hire's test machine: its sites, hosts, browser, the names of its test secrets and its quoted wait. */
+  runner?: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[]; wait: number };
 }
 
 /**
@@ -238,8 +238,13 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
     const archiveMax = facts.config.workroomArchiveMax ?? ARCHIVE_MAX.most;
     if (request.workroom === true && !(Number.isSafeInteger(archiveMax) && archiveMax >= ARCHIVE_MAX.least && archiveMax <= ARCHIVE_MAX.most)) fail("review", `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`);
-    const checks = request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), archiveMax) : 0;
-    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds - checks))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
+    // On the test machine each workroom may wait for it to open, as long as the quote binds: the work's wait and the
+    // checks' come out of the time. A fresh quote binds the wait the desk publishes.
+    const wait = request.workroom === true && request.runner ? (words.runner?.wait ?? 0) : 0;
+    const offered = facts.config.runner?.waitSeconds;
+    if (wait && !signed && offered !== undefined && wait !== offered) fail("review", `The quote lets each workroom wait ${wait} s for the test machine, not the ${offered} s the desk publishes. Nothing was signed; ask for a new quote.`);
+    const checks = request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), archiveMax, wait) : 0;
+    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds - wait - checks))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
     if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
     if (terms.refund && terms.refund.from !== terms.deadline! + review.window + REFUND_AFTER) fail("review", "The date from which a refund for failed parts could be sent is not three days after the review window. Nothing was signed.");

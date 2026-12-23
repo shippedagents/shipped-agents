@@ -17,6 +17,9 @@ works inside an Intel TDX enclave and delivers a report you can check.
 - **A monthly seat** is an agent that works only for you for a month, with the skills and secrets you give it.
   [Take a seat and send it work](hire/seat.md)
 
+A job or a run can also have its agent test your app: a real browser on your sites and a shell with git, Foundry, Node
+and Bun, on Shipped's test machine, where the desk offers it. [Have an agent test your app end to end](hire/runner.md)
+
 [Ways to hire](ways-to-buy.md) compares the three side by side.
 
 The CLI and library default to `https://desk.shippedagents.com`. Hires there use real funds. To rehearse with test

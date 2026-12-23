@@ -37,6 +37,7 @@ export const SECTIONS = [
       { source: "docs/hire/model-key.md", slug: "hire/model-key", kind: "How-to", label: "Your own model key" },
       { source: "docs/hire/email-updates.md", slug: "hire/email-updates", kind: "How-to", label: "Email when it is done" },
       { source: "docs/hire/workroom.md", slug: "hire/workroom", kind: "How-to", label: "Work on your files" },
+      { source: "docs/hire/runner.md", slug: "hire/runner", kind: "How-to", label: "Test your app end to end" },
       { source: "docs/hire/review.md", slug: "hire/review", kind: "How-to", label: "Review the work" },
       { source: "docs/hire/reports.md", slug: "hire/reports", kind: "How-to", label: "Read and verify a report" },
       { source: "docs/hire/privacy.md", slug: "hire/privacy", kind: "Explanation", label: "Who can read what" },

@@ -57,6 +57,19 @@ const REFUSED: Record<string, string> = {
   no_room: "The desk has no room for files right now",
   uploading: "This file is on its way already",
   no_files: "No files to download",
+  secrets_missing: "Your test secrets have not reached the desk",
+  runner_unavailable: "The test machine is offline",
+  runner_browser_off: "The test machine offers no browser now",
+  runner_network_off: "The test machine reaches only the public code hosts now",
+  runner_secrets_off: "The test machine takes no test secrets now",
+  bad_runner: "The test machine cannot be set up as asked",
+  site_unproven: "A site does not name your wallet",
+  host_outside_sites: "A host is not under one of your sites",
+  runner_needed: "Workrooms on this desk run on the test machine",
+  runner_client_limit: "This wallet has reached today's limit of test machine hires",
+  runner_desk_limit: "The test machine has taken all its hires for today",
+  runner_metered: "A run on the test machine is fixed-price for now",
+  no_evidence: "No evidence to download",
 };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -68,6 +81,7 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof QuoteExpired) return { kind: "expired", ...DESK.quote_expired!, wait: null, code: error.code };
   // Files are checked after the signature, so for them the detail says what was and was not sent.
   if (error instanceof CheckFailed && error.check === "files") return { kind: "check", title: "Your files were not sent", detail: error.message, wait: null, code: error.check };
+  if (error instanceof CheckFailed && error.check === "secrets") return { kind: "check", title: "Your test secrets were not sent", detail: error.message, wait: null, code: error.check };
   // The library's way past a check that could not be made is an option this page does not offer: here it is trying again.
   if (error instanceof CheckFailed && (error.check === "evidence" || error.check === "parts" || error.check === "refund")) return { kind: "check", title: "A check could not be made, so nothing was sent", detail: error.message.replace(/; to accept without that check, [^.]*\./, "."), wait: null, code: error.check };
   if (error instanceof CheckFailed) return { kind: "check", title: "A check failed, so nothing was signed", detail: error.message, wait: null, code: error.check };
@@ -84,6 +98,7 @@ export function problemOf(error: unknown): Problem {
     if (error.code === "not_opened") return { kind: "expired", title: "The job could not be opened", detail: error.message, wait: null, code: error.code };
     // The desk's own words name the upload route; the page sends the files itself when the client continues.
     if (error.code === "inputs_missing") return { kind: "desk", title: REFUSED.inputs_missing!, detail: "The hire stopped before it was recorded, and nothing was charged. Continue, and this page sends the files the desk does not have yet.", wait, code: error.code };
+    if (error.code === "secrets_missing") return { kind: "desk", title: REFUSED.secrets_missing!, detail: "The hire stopped before it was recorded, and nothing was charged. Continue, and this page sends the test secrets the desk does not have yet.", wait, code: error.code };
     return { kind: error.status === 503 ? "busy" : "desk", title: REFUSED[error.code] ?? "The desk said no", detail: error.message, wait, code: error.code };
   }
   if (error instanceof Unreachable) return { kind: "network", title: "The desk could not be reached", detail: "Check your connection and try again. Trying again is safe: nothing is signed or paid twice.", wait: null, code: error.code };

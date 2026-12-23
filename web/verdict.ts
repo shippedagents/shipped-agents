@@ -1,5 +1,9 @@
 import type { Verdict } from "../src/client.ts";
+import type { UNATTESTED } from "../src/client/report.ts";
 import { plural } from "./format.ts";
+
+/** The test machine's work, which a runner report always lists as not checked: typed by the library's own name for it. */
+const TEST_MACHINE: (typeof UNATTESTED)["name"] = "test_machine";
 
 /** Every check the client makes on a report, in reading order, with what a pass establishes in plain words. */
 export const CHECKS: { name: string; label: string; short: string; establishes: string }[] = [
@@ -13,6 +17,8 @@ export const CHECKS: { name: string; label: string; short: string; establishes: 
   { name: "deliverable", short: "the deliverable's hash", label: "The deliverable is unchanged", establishes: "The deliverable hashes to the value the attestation covers." },
   { name: "transcript", short: "the work log", label: "The work log is complete", establishes: "Every line of the work log chains from the brief to the delivery, with nothing dropped, reordered or edited." },
   { name: "workroom", short: "the workroom section", label: "The workroom section matches the work log", establishes: "The delivered files and the check results the deliverable gives are the ones the work log records." },
+  { name: "runner", short: "the test machine section", label: "The test machine section matches the work log", establishes: "The test machine's sentence, test wallet, browser steps, network and evidence files are the ones the work log records." },
+  { name: TEST_MACHINE, short: "the test machine's work", label: "The test machine's work, outside the attestation", establishes: "Listed as not checked on every runner report: the browser and shell work ran on Shipped's test machine, outside the attested enclave, and no attestation covers it." },
   { name: "run", short: "the desk's parts", label: "The desk's parts match the work log", establishes: "The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records." },
   { name: "subagents", short: "the parts and who worked them", label: "Each part signed by its subagent", establishes: "Each part is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly the parts the client signed." },
   { name: "parts", short: "the parts the client signed", label: "The parts the client signed", establishes: "The parts listed are the ones in the signed terms, as many, in their order and under their titles." },
@@ -73,15 +79,19 @@ export function summarize(verdict: Verdict): Summary {
   rows.sort((a, b) => (order.get(a.name) ?? 99) - (order.get(b.name) ?? 99));
   const failed = rows.filter((r) => r.status === "failed");
   const passed = rows.filter((r) => r.status === "passed").length;
-  const open = rows.filter((r) => r.status === "not checked" || r.status === "allowed").length;
+  // The test machine's work is outside the attestation wherever the report is read, so it is said apart, never as an
+  // item this browser could not check.
+  const unattested = rows.some((r) => r.name === TEST_MACHINE && r.status === "not checked");
+  const open = rows.filter((r) => (r.status === "not checked" && r.name !== TEST_MACHINE) || r.status === "allowed").length;
   if (failed.length) {
     return { ok: false, rows, failed, headline: `${plural(failed.length, "check")} failed`, sub: "Do not rely on this report until you know why. Each failed check below says what did not match." };
   }
+  const outside = unattested ? " The browser and shell work ran on Shipped's test machine, outside the attested enclave, and no check covers it." : "";
   return {
     ok: true,
     rows,
     failed,
     headline: `${plural(passed, "check")} passed`,
-    sub: open === 1 ? "1 item could not be checked here. It is listed below, and it does not count as passed." : open ? `${plural(open, "item")} could not be checked here. They are listed below, and none of them counts as passed.` : "Every check was made, and every one passed.",
+    sub: `${open === 1 ? "1 item could not be checked here. It is listed below, and it does not count as passed." : open ? `${plural(open, "item")} could not be checked here. They are listed below, and none of them counts as passed.` : "Every check was made, and every one passed."}${outside}`,
   };
 }

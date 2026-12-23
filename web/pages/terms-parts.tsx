@@ -296,6 +296,8 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
     const meter = config.runMeter;
     const task = oneOff(build);
     const apiMax = taskApiMax(meter);
+    // A workroom on the test machine: its runs are fixed-price until the meter pauses for the wait and the evidence.
+    const machine = room && Boolean(config.runner);
     const set = (patch: Partial<Build["run"]>) => update({ run: { ...run, ...patch } });
     return (
       <fieldset disabled={locked} class="stack">
@@ -314,9 +316,9 @@ export function TermsFields({ build, update, locked, err, now, pool }: StepProps
               </label>
               {meter && (
                 <label class="choice">
-                  <input type="radio" name="c-pricing" disabled={meter.remaining === 0} checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
+                  <input type="radio" name="c-pricing" disabled={meter.remaining === 0 || machine} checked={run.minutes !== undefined} onChange={() => set({ minutes: String(meter.minMinutes) })} />
                   <strong>By the minute</strong>
-                  <span class="muted">{usdg(meter.perMinute)} per started minute. Queue time and the desk’s report checks are free.</span>
+                  <span class="muted">{machine ? "Not with a workroom on the test machine yet. A run there is fixed-price." : `${usdg(meter.perMinute)} per started minute. Queue time and the desk’s report checks are free.`}</span>
                 </label>
               )}
             </div>}

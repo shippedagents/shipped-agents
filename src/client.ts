@@ -28,11 +28,12 @@ import { checkLogs, checkManifest, checkTitles, subagentsCheck, unknownWays } fr
 import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { checkEvidence } from "./runner/evidence-check.ts";
+import { hostsOutside, SECRET_BYTES_MAX } from "./runner/names.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { GROK_COST, grokCommand, isGrok } from "./grok/command.ts";
 import { shown } from "./hostile.ts";
 import { contentHash, grokRequest } from "./client/messages.ts";
-import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, deliveryInForce, latestEvidence, enclaveChecks, offlineChecks, orderSpend, UNATTESTED, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine, partsNamed, refundTerms } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -94,7 +95,7 @@ export interface Hire {
 }
 
 export interface Progress {
-  step: "quoted" | "checked" | "signed" | "uploading" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
+  step: "quoted" | "checked" | "signed" | "uploading" | "secrets" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
   detail: string;
   hire?: Hire;
   task?: TaskView;
@@ -304,12 +305,68 @@ const units = (value: string, name: string) => {
   }
 };
 
+const andList = (names: readonly string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+const utf8 = new TextEncoder();
+
+/**
+ * What is wrong with the test secrets given for a hire whose terms name `named`, said by name and never by value: a
+ * name the terms do not list, a value that is empty or over the desk's limit, or no value for one of `needed`.
+ */
+function secretsProblem(named: readonly string[], given: Record<string, string>, needed: readonly string[]): string | null {
+  const extra = Object.keys(given).filter((name) => !named.includes(name)).map((name) => JSON.stringify(name.slice(0, 64)));
+  if (extra.length) return named.length ? `The hire names no test secret called ${andList(extra)}: it names ${andList(named)}.` : `The hire names no test secrets, and ${andList(extra)} ${extra.length === 1 ? "was" : "were"} given.`;
+  for (const [name, value] of Object.entries(given)) {
+    if (typeof value !== "string" || !value) return `The value given for ${name} is empty.`;
+    if (utf8.encode(value).byteLength > SECRET_BYTES_MAX) return `The value given for ${name} is over the ${SECRET_BYTES_MAX} bytes a test secret may be.`;
+  }
+  const missing = needed.filter((name) => given[name] === undefined);
+  if (missing.length) return `No value was given for ${andList(missing)}, which the hire names.`;
+  return null;
+}
+
+/**
+ * A runner hire's test machine in the words the client confirms before signing. Its network reaches the sites and every
+ * host under them, which is all a hire's hosts may be, and the public code hosts.
+ */
+function machineLine(product: Product, { sites, browser, secrets }: { sites: string[]; hosts: string[]; browser: boolean; secrets: string[] }) {
+  const one = sites.length === 1;
+  const reach = sites.length ? `Its network reaches ${andList(sites)} and the hosts under ${one ? "it" : "them"}, and the public code hosts.` : "Its network reaches the public code hosts only.";
+  const pages = browser ? ` The agent has a browser on ${andList(sites)}.` : "";
+  const sealed = secrets.length ? ` Your test ${secrets.length === 1 ? "secret" : "secrets"} ${andList(secrets)} ${secrets.length === 1 ? "goes" : "go"} to the desk sealed once you sign.` : "";
+  const proof = sites.length && product === "job" ? ` ${one ? "The site" : "Each site"} must still serve its proof file when the work starts. If ${one ? "it does" : "one does"} not, the work does not start, and the job is delivered with the reason for your reviewer to rule on.` : "";
+  return `Test machine: the workroom runs on Shipped's test machine, outside the attested enclave, and the report says so. ${reach}${pages}${sealed}${proof}`;
+}
+
+/** Refuses a test machine with a host that is not one of its sites or under one, as the desk would, before anything is quoted. */
+function refuseHosts(request: QuoteInput) {
+  if (request.product === "seat" || !request.runner) return;
+  const outside = hostsOutside({ sites: request.runner.sites ?? [], hosts: request.runner.hosts ?? [] });
+  if (!outside.length) return;
+  const one = outside.length === 1;
+  throw new CheckFailed("hosts", `${andList(outside)} ${one ? "is" : "are"} not one of the hire's sites or a host under one. A host is a site or a subdomain of one, such as api.app.example.com under app.example.com. List ${one ? "it" : "each"} as a site, with its own proof file, or leave ${one ? "it" : "them"} out. Nothing was signed.`);
+}
+
+/** The test secrets a request names: none for a seat, or a hire without a test machine. */
+const secretNames = (request: QuoteInput) => (request.product === "seat" ? [] : (request.runner?.secrets ?? []));
+
+/** Refuses a hire not yet signed whose test secrets are not exactly the ones its request names, before anything is signed. */
+function refuseSecrets(request: QuoteInput, given: Record<string, string>) {
+  const names = secretNames(request);
+  const problem = secretsProblem(names, given, names);
+  if (problem) throw new CheckFailed("secrets", `${problem} Nothing was signed.`);
+}
+
 export interface HireOptions {
   resume?: Hire;
   onProgress?: (p: Progress) => void;
   signal?: AbortSignal;
   /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
   files?: Record<string, Uint8Array | Blob>;
+  /**
+   * A runner hire's test secrets, a value for each name its request lists in `runner.secrets`: sent once the
+   * engagement is signed, and sealed by the desk. A value is never logged, kept with the hire or returned.
+   */
+  secrets?: Record<string, string>;
 }
 
 export interface PayOptions extends HireOptions {
@@ -431,8 +488,21 @@ export function createClient(options: ClientOptions = {}) {
 
   const getTask = async (taskId: string, signal?: AbortSignal) => api.get<TaskView>(`/v1/tasks/${id(taskId, "task")}`, { signal });
 
+  /**
+   * The request a hire is quoted with. A host outside the test machine's sites is refused before anything is asked. On a
+   * desk whose workrooms run on its test machine (`runner` in /v1/config), every workroom hire carries runner, as the
+   * desk requires: one that names none asks for the public code hosts alone, with no browser or test secrets.
+   */
+  async function machined<T extends QuoteInput>(request: T): Promise<T> {
+    refuseHosts(request);
+    if (request.product === "seat" || request.workroom !== true || request.runner !== undefined) return request;
+    if (!(await facts()).config.runner) return request;
+    return { ...request, runner: { sites: [], hosts: [], browser: false, secrets: [] } };
+  }
+
   /** A renewal goes with the holder's read proof, so its quote carries the seat's own caps; nothing else needs one. */
-  async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
+  async function quote(asked: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
+    const request = await machined(asked);
     const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
     if (!renewal) return api.post<QuoteView>("/v1/quotes", request, { signal });
     return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers: { ...headers, [TEAM_TERMS_HEADER]: TEAM_TERMS } }));
@@ -579,6 +649,7 @@ export function createClient(options: ClientOptions = {}) {
       }
       if (t.refund) lines.push(refundTerms(t.refund.feeFrom, formatTime(t.refund.from)));
     }
+    if (words.runner) lines.push(machineLine(t.product, words.runner));
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
@@ -674,11 +745,48 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
+   * Which of a runner quote's test secrets the desk holds, by name, asked with the signature made over the quote: a hire
+   * picked up again needs only the rest. The desk never answers a value.
+   */
+  async function heldSecrets(quoteId: string, signature: Hex, signal?: AbortSignal): Promise<{ name: string; received: boolean }[]> {
+    const answer = await api.get<{ secrets: { name: string; received: boolean }[] }>(`/v1/quotes/${id(quoteId, "quote")}/secrets`, { headers: { [SIGNATURE_HEADER]: signature }, ...(signal ? { signal } : {}) });
+    return answer.secrets;
+  }
+
+  /**
+   * Sends the runner quote's test secrets the desk does not hold yet, each with the signature made over the quote. Every
+   * value is checked first, so nothing is sent unless all of them can be, and a secret the desk holds already is not
+   * sent again. Progress and errors name a secret, never its value.
+   */
+  async function sendSecrets(view: QuoteView, given: Record<string, string>, { signature, signal, onProgress, hire }: { signature: Hex; signal?: AbortSignal; onProgress?: (p: Progress) => void; hire?: Hire }) {
+    const named = wordsOf(view).runner?.secrets ?? [];
+    const problem = secretsProblem(named, given, []);
+    if (problem) throw new CheckFailed("secrets", `${problem} Nothing was sent.`);
+    if (!named.length) return;
+    const held = new Set((await heldSecrets(view.quoteId, signature, signal)).filter((s) => s.received).map((s) => s.name));
+    const missing = named.filter((name) => !held.has(name));
+    const unvalued = missing.filter((name) => given[name] === undefined);
+    const them = unvalued.length === 1 ? "it" : "them";
+    if (unvalued.length) throw new CheckFailed("secrets", `The hire names ${andList(unvalued)}, the desk does not hold ${them} yet, and no value was given for ${them}. Nothing was sent.`);
+    for (const [n, name] of missing.entries()) {
+      onProgress?.({ step: "secrets", detail: `Sending ${name} (${n + 1} of ${missing.length}).`, hire });
+      const body = utf8.encode(given[name]!);
+      try {
+        await api.send("PUT", `/v1/quotes/${id(view.quoteId, "quote")}/secrets/${encodeURIComponent(name)}`, { bytes: body, headers: { [SIGNATURE_HEADER]: signature, "content-type": "text/plain; charset=utf-8" }, signal });
+      } finally {
+        body.fill(0);
+      }
+    }
+  }
+
+  /**
    * Hires an agent for a job: checks the brief, quotes, checks the quote, signs the engagement, accepts, waits for the
    * agent to open the Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass
    * the Hire from a progress event as `resume` to continue after a crash; nothing is signed or funded twice.
    */
-  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+  async function hireJob(asked: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {}, secrets = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(asked, secrets);
+    const request = await machined(asked);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -691,6 +799,7 @@ export function createClient(options: ClientOptions = {}) {
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);
+      await sendSecrets(view, secrets, { signature, signal, onProgress, hire });
       if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
       const accepted = await api.post<AcceptedView>(`/v1/quotes/${view.quoteId}/accept`, { signature }, { signal });
       hire.taskId = accepted.task.id;
@@ -886,7 +995,9 @@ export function createClient(options: ClientOptions = {}) {
     }
   }
 
-  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+  async function paid(asked: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {}, secrets = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+    if (!resume?.signature) refuseSecrets(asked, secrets);
+    const request = await machined(asked);
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -902,6 +1013,7 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed(hireStep(view, f, till));
     }
     const signature = await sign(hire, s, typedData, onProgress);
+    await sendSecrets(view, secrets, { signature, signal, onProgress, hire });
     if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
     await beforePay?.(hire);
     const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
@@ -1341,6 +1453,7 @@ export function createClient(options: ClientOptions = {}) {
     const named = DELIVERY_FORMATS.includes(doc.format) ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
     const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
     const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
+    if (doc.workroom?.runner) unread.push({ ...UNATTESTED });
     const listed = [];
     if (listsParts(doc.format)) {
       const signed = await signedParts(doc.termsHash, proof);
@@ -2204,6 +2317,7 @@ export function createClient(options: ClientOptions = {}) {
     stageSkill,
     uploadInputs,
     heldInputs,
+    heldSecrets,
     quote,
     hireJob,
     commissionRun,
