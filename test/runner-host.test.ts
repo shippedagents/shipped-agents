@@ -12,7 +12,7 @@ import { homeOf, jobDir, socketsOf } from "../runner/home.ts";
 import { addImage, imageCheck, removeImage, verifyImage } from "../runner/images.ts";
 import { imageDir } from "./runner-image-dir.ts";
 import { loadKeys } from "../runner/keys.ts";
-import { CMDLINE, vfkitArgs, vfkitLauncher } from "../runner/launcher.ts";
+import { CMDLINE, vfkitArgs, vfkitLauncher, vfkitSaid } from "../runner/launcher.ts";
 import { logger, memoryLog } from "../runner/log.ts";
 import { caffeinate, parseSwapUsed, processStart } from "../runner/machine.ts";
 import { installPlan, plistArguments, plistText, uninstallPlan } from "../runner/plist.ts";
@@ -416,4 +416,13 @@ test("swap use and rehearsal maps are read as the Mac and the operator write the
   assert.deepEqual([...parseMaps(["app.example.com=127.0.0.1:8443"])], [["app.example.com", { address: "127.0.0.1", port: 8443 }]]);
   assert.throws(() => parseMaps(["app.example.com=localhost:8443"]), /host=address:port/);
   assert.throws(() => parseMaps(["printer.local=127.0.0.1:80"]), /not a public internet host/);
+});
+
+test("what vfkit said last is its last line with words in it, not the brace that closes a long error", () => {
+  const dir = scratch();
+  assert.equal(vfkitSaid(dir), null, "no log yet");
+  writeFileSync(join(dir, "vfkit.log"), 'time="2026-12-23T00:45:12Z" level=info msg="starting"\ntime="2026-12-23T00:45:13Z" level=error msg="VM failed to start" error=Error Domain=VZErrorDomain Code=1 {\n  NSLocalizedFailure = "Internal Virtualization error.";\n}\n\n');
+  assert.equal(vfkitSaid(dir), 'NSLocalizedFailure = "Internal Virtualization error.";');
+  writeFileSync(join(dir, "vfkit.log"), "}\n\n");
+  assert.equal(vfkitSaid(dir), null, "nothing worth quoting");
 });
