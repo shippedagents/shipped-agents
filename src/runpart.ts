@@ -98,6 +98,23 @@ export function whyOf(x: Exchange | undefined, last: number | null, timeUp: bool
   return timeUp && x.request === last && x.status < 400 ? "time" : null;
 }
 
+function callsItPaid(summary: string): boolean {
+  const own = summary.replace(/"[^"]*"|“[^”]*”/g, " ");
+  const denied = /\b(?:would|could|might|may|will|if|unless|whether|never|not|neither|without|no)\b|n['’]t\b/i;
+  return own.split(/[.!?;,](?!\d)|\b(?:and|but|yet)\b/i).some((clause) => {
+    const charge = /\b(?:was|were)\s+(?:paid|charged)\b|\b(?:we|run|agent)\s+paid\b/i.exec(clause);
+    if (charge && !denied.test(clause.slice(0, charge.index))) {
+      const after = clause.slice(charge.index + charge[0].length);
+      return !/^\s+(?:nothing\b|zero\b|\$?0(?:\.0+)?(?:\s|$))/i.test(after);
+    }
+    // A quoted price or a feature of a paid tier says nothing about which offer succeeded.
+    const call = /\bpaid\s+(?!(?:offers?|plans?|options?)\b)(?:[\w-]+\s+){0,3}(?:call|request|query|response|answer)\b/i.exec(clause);
+    if (!call) return false;
+    const event = /\b(?:returned|answered|succeeded|completed|produced|yielded|delivered|went through|was made|was sent)\b/i.exec(clause.slice(call.index));
+    return event !== null && !denied.test(clause.slice(0, call.index + event.index));
+  });
+}
+
 export interface RunReport {
   summary: string;
   body: string;
@@ -115,6 +132,12 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
   const byRequest = new Map(exchanges.flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
   const run = { ...delivery.run, findings: delivery.run.findings.map(withGuessMark) };
+  const written = summaryWords(lines)(delivery.summary);
+  // Check the final wording even when the editor was unavailable. The desk's summary uses the last cited result.
+  const result = run.result.reached === "yes" ? byRequest.get(run.result.requests.at(-1) ?? -1) : undefined;
+  const free = result?.paid?.units === "0" && result.status !== null && result.status >= 200 && result.status < 300 &&
+    !exchanges.some((x) => x.paid && x.paid.units !== "0") && payments.every((p) => p.amount === "0");
+  const fromRecord = run.summaryFromRecord || (free && callsItPaid(written));
   const mask = maskerFor(lines);
   // A finding explains a stop only where the stop is the product's; one at a stop of the run's own stays a finding.
   const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined || runsOwn(whyOf(byRequest.get(s.request), last, timeUp)) ? [] : [s.finding - 1])));
@@ -143,8 +166,8 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
     ...(run.unrendered ? { unrendered: mask(run.unrendered) } : {}),
     // Masked as the agent's words are: what went into the edit and what came back.
     ...(run.edit ? { edit: { ...run.edit, before: { summary: mask(run.edit.before.summary), findings: run.edit.before.findings.map(mask) }, after: run.edit.after && { summary: mask(run.edit.after.summary), findings: run.edit.after.findings.map(mask) }, why: run.edit.why && mask(run.edit.why) } } : {}),
-    check: { sentBack, code: unbacked ? "found" : "passed", reading: reading ?? { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: run.summaryFromRecord ? "desk" : "written" },
+    check: { sentBack, code: unbacked ? "found" : "passed", reading: reading ?? { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: fromRecord ? "desk" : "written" },
   };
   const { body, stuck } = renderRun(lines, payments, part);
-  return { summary: run.summaryFromRecord ? fallbackSummary(lines, part) : summaryWords(lines)(delivery.summary), body, stuck, run: part };
+  return { summary: fromRecord ? fallbackSummary(lines, part) : written, body, stuck, run: part };
 }
