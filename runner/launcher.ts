@@ -90,7 +90,8 @@ export const consoleOf = (dir: string) => join(dir, "console.log");
 /** The last line vfkit wrote to its log in the job folder, cut to 200 characters, or null. */
 export function vfkitSaid(dir: string): string | null {
   try {
-    const last = readFileSync(join(dir, "vfkit.log"), "utf8").trim().split("\n").at(-1)?.trim();
+    // The last line with words in it: an error vfkit prints over several lines ends in a lone brace.
+    const last = readFileSync(join(dir, "vfkit.log"), "utf8").split("\n").map((line) => line.trim()).findLast((line) => /[a-z]/i.test(line));
     return last ? last.slice(0, 200) : null;
   } catch {
     return null;
