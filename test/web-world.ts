@@ -240,6 +240,15 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
     };
+    // Every way a test leaves a page waits for it to settle first, so no test can leave one mid-load.
+    const leaving = async () => {
+      if (page.url() !== "about:blank") await settled();
+    };
+    const { goto, reload, goBack, goForward } = { goto: page.goto.bind(page), reload: page.reload.bind(page), goBack: page.goBack.bind(page), goForward: page.goForward.bind(page) };
+    page.goto = async (url, options) => (await leaving(), goto(url, options));
+    page.reload = async (options) => (await leaving(), reload(options));
+    page.goBack = async (options) => (await leaving(), goBack(options));
+    page.goForward = async (options) => (await leaving(), goForward(options));
     // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
     page.on("console", (message) => {
       const text = message.text();
