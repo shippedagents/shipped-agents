@@ -1558,7 +1558,11 @@ it("the console shows the order as a figure beside the sheet once the page is id
 });
 
 it("a picture another order shows costs nothing: a link to it keeps it, and the build is quoted, signed and recorded with it", async () => {
-  const seedOf = (page: import("playwright-core").Page) => page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id") as Promise<string>;
+  // The build sheet stores its build in an effect after it renders, so its heading can show before the build is kept.
+  const seedOf = async (page: import("playwright-core").Page) => {
+    await page.waitForFunction("sessionStorage.getItem('sa:build:console') !== null");
+    return (await page.evaluate("JSON.parse(sessionStorage.getItem('sa:build:console')).figure.id")) as string;
+  };
   const hirer = await world.client(10_000_000n);
   const other = await world.client();
   const shared = crypto.randomUUID();
