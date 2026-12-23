@@ -119,6 +119,9 @@ test("the runner moves to its own user, serves as it in its sandbox, cannot read
   process.stdout.write(refused.stdout);
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /keys\/sign\.pem has another hard link; nothing was copied\.\n$/);
+  // The boot check leaves macOS helpers running as the user for a while; the undo stops them with the daemon.
+  const uid = execFileSync("/usr/bin/id", ["-u", USER], { encoding: "utf8" }).trim();
+  assert.equal(spawnSync("/usr/bin/pgrep", ["-U", uid], { encoding: "utf8" }).stdout.trim(), "", "nothing runs as the runner's user once the undo has stopped it");
   assert.equal(existsSync(home.root), false, "nothing came back");
   assert.deepEqual([statSync("/etc/hosts").uid, statSync("/etc/hosts").nlink], [0, 2], "and /etc/hosts is still root's, linked as the runner left it");
   assert.equal(as("/bin/rm", planted).status, 0);

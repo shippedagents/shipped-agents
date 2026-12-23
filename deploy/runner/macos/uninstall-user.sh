@@ -81,8 +81,46 @@ fi
 echo "The LaunchDaemon"
 if launchctl print "system/$LABEL" >/dev/null 2>&1; then run launchctl bootout "system/$LABEL"; else note "not loaded"; fi
 if [ -e "$DAEMON" ]; then run rm -f "$DAEMON"; else note "no $DAEMON"; fi
-if [ "$dry" = 0 ] && uid=$(id -u "$RUNNER_USER" 2>/dev/null) && left=$(pgrep -U "$uid"); then
-  die "Processes of $RUNNER_USER still run (pid $(echo "$left" | tr '\n' ' ')). Stop them, then run this again."
+
+# With the daemon stopped, what may still run as the runner's user is macOS's own helpers for it, which a VM starts and
+# leaves for a while (the agents of that user's launchd domain, the Virtualization service), and anything the daemon
+# left. The user is the runner's alone, so all of it stops: its launchd domain first, then each process left, by pid.
+echo "What still runs as $RUNNER_USER"
+if uid=$(id -u "$RUNNER_USER" 2>/dev/null); then
+  left_of() { { pgrep -U "$uid" || true; } | tr '\n' ' '; }
+  named() {
+    local pid
+    for pid in "$@"; do printf '%s (%s) ' "$pid" "$(ps -o comm= -p "$pid" 2>/dev/null || echo gone)"; done
+  }
+  settled() {
+    local second
+    for second in 1 2 3 4 5 6 7 8 9 10; do
+      [ -n "$(left_of)" ] || return 0
+      [ "$second" = 10 ] || sleep 1
+    done
+    return 1
+  }
+  left=$(left_of)
+  # The pids are digits and spaces, split on purpose.
+  # shellcheck disable=SC2086,SC2046
+  if [ -z "$left" ]; then
+    note "nothing"
+  elif [ "$dry" = 1 ]; then
+    note "would stop, once the daemon has: $(named $left)"
+  else
+    run launchctl bootout "user/$uid" 2>/dev/null || true
+    if ! settled; then
+      left=$(left_of)
+      note "still running: $(named $left)"
+      for pid in $left; do run kill -TERM "$pid" 2>/dev/null || true; done
+      if ! settled; then
+        for pid in $(left_of); do run kill -KILL "$pid" 2>/dev/null || true; done
+        settled || die "Processes of $RUNNER_USER still run: $(named $(left_of)). Stop them, then run this again."
+      fi
+    fi
+  fi
+else
+  note "no user $RUNNER_USER"
 fi
 
 # Whether $to holds the runner's own keys, byte for byte: only then does the runner's home go.
