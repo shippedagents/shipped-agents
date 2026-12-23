@@ -2109,7 +2109,7 @@ it("a test's reload waits until the page has nothing on the way, so leaving cuts
 });
 
 it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
-  const { page, problems, context } = await world.open();
+  const { page, problems, context, settled } = await world.open();
   await page.goto(`${DESK}/`);
   await heading(page, "Hire an agent");
   assert.equal(await page.locator(".topline .dev").textContent(), "Development desk: reports are not attested");
@@ -2117,6 +2117,9 @@ it("the top strip says a development desk's reports are not attested, and a scri
     const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...config, work: "scripted" } });
   });
+  // Firefox reports a module whose load the reload cuts short as failing its integrity check, with the hash of no
+  // bytes, so the page settles before the reload leaves it.
+  await settled();
   await page.reload();
   await heading(page, "Hire an agent");
   assert.equal(await page.locator(".topline .dev").textContent(), "Scripted development desk: the work is canned and reports are not attested");

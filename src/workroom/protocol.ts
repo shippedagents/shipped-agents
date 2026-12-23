@@ -10,6 +10,13 @@ import { z } from "zod";
  */
 
 export const PROTOCOL = 1;
+/**
+ * A runner workroom's protocol (src/runner/wire.ts): version 1, and background commands, browser actions, the evidence
+ * archive, delivered files withheld for holding a secret, and output scrubbed of the hire's secrets.
+ */
+export const RUNNER_PROTOCOL = 2;
+/** The most a browser action's result may be, as its JSON. */
+export const BROWSED_MAX = 256 << 10;
 export const FRAME_MAX = 1 << 20;
 /** The most of one stream a command may print. The supervisor kills it there; the desk faults past it. */
 export const OUTPUT_MAX = 64 << 20;
@@ -101,7 +108,7 @@ const id = z.number().int().nonnegative();
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const count = z.number().int().nonnegative();
 const answers = {
-  ready: z.strictObject({ type: z.literal("ready"), id, instance: z.string(), protocol: z.literal(PROTOCOL) }),
+  ready: z.strictObject({ type: z.literal("ready"), id, instance: z.string(), protocol: z.union([z.literal(PROTOCOL), z.literal(RUNNER_PROTOCOL)]) }),
   stored: z.strictObject({ type: z.literal("stored"), id, instance: z.string(), name: z.string(), size: count, sha256 }),
   exited: z.strictObject({
     type: z.literal("exited"),
@@ -114,11 +121,15 @@ const answers = {
     ms: count,
     bytes: z.strictObject({ stdout: count, stderr: count }),
   }),
-  archive: z.strictObject({ type: z.literal("archive"), id, instance: z.string(), size: count, sha256, entries: count, skipped: count }),
+  /** `withheld`, from a runner workroom only: files left out because they hold one of the hire's secrets. */
+  archive: z.strictObject({ type: z.literal("archive"), id, instance: z.string(), size: count, sha256, entries: count, skipped: count, withheld: count.optional() }),
   unpacked: z.strictObject({ type: z.literal("unpacked"), id, instance: z.string(), entries: count, skipped: count }),
   closed: z.strictObject({ type: z.literal("closed"), id, instance: z.string() }),
+  spawned: z.strictObject({ type: z.literal("spawned"), id, instance: z.string(), n: z.number().int().positive(), pid: z.number().int().positive() }),
+  browsed: z.strictObject({ type: z.literal("browsed"), id, instance: z.string(), result: z.record(z.string(), z.unknown()) }),
 };
-const refused = z.strictObject({ type: z.literal("refused"), id, instance: z.string(), code: z.enum(["name", "hash", "size", "busy"]) });
+/** `limit`: a background command over the workroom's limit. `unsupported`: a request a version 1 workroom does not take. */
+const refused = z.strictObject({ type: z.literal("refused"), id, instance: z.string(), code: z.enum(["name", "hash", "size", "busy", "limit", "unsupported"]) });
 
 type Answer<K extends keyof typeof answers> = z.infer<(typeof answers)[K]>;
 
@@ -141,11 +152,19 @@ interface Pending {
 
 export interface Workroom {
   readonly instance: string;
-  hello(limits: Record<string, number>): Promise<void>;
+  /** Opens the protocol at `protocol`: 1, or 2 for a runner workroom. The supervisor must answer the same. */
+  hello(limits: Record<string, number>, protocol?: 1 | 2): Promise<void>;
   put(name: string, size: number, digest: string, chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<void>;
   exec(command: string, timeoutMs: number): Promise<Exited>;
-  /** The archive of `/work/out`, its bytes handed to `sink` frame by frame; `size` alone when it is over `max`. */
-  archive(max: number, sink: (chunk: Buffer) => void | Promise<void>): Promise<Answer<"archive"> & { sent: boolean }>;
+  /**
+   * The archive of `/work/out`, or of the browser's `/evidence` on a runner workroom, its bytes handed to `sink` frame
+   * by frame; `size` alone when it is over `max`.
+   */
+  archive(max: number, sink: (chunk: Buffer) => void | Promise<void>, dir?: "out" | "evidence"): Promise<Answer<"archive"> & { sent: boolean }>;
+  /** Protocol 2: starts `command` in the background, its output in /work/.bg/<n>.log; it lives until the workroom closes. */
+  spawn(command: string): Promise<{ n: number; pid: number }>;
+  /** Protocol 2: one browser action, answered with its result as the browser service gave it. */
+  browse(action: Record<string, unknown>, timeoutMs: number): Promise<Record<string, unknown>>;
   unpack(size: number, digest: string, max: number, chunks: AsyncIterable<Uint8Array> | Iterable<Uint8Array>): Promise<Answer<"unpacked">>;
   close(): Promise<void>;
   /** Set once the workroom is lost; every later request fails with it. */
@@ -172,6 +191,7 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
   let idleTimer: NodeJS.Timeout | null = null;
   let lost: WorkroomLost | null = null;
   let closed = false;
+  let version: 1 | 2 = PROTOCOL;
   let end!: (why: WorkroomLost | null) => void;
   const ended = new Promise<WorkroomLost | null>((resolve) => (end = resolve));
 
@@ -331,8 +351,13 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
       return lost;
     },
     ended,
-    async hello(limits) {
-      await request("ready", { type: "hello", protocol: PROTOCOL, instance, limits }, answerMs);
+    async hello(limits, protocol = PROTOCOL) {
+      const ready = await request("ready", { type: "hello", protocol, instance, limits }, answerMs);
+      if (ready.protocol !== protocol) {
+        fault(`the workroom answered protocol ${ready.protocol} to a hello at ${protocol}`);
+        throw lost!;
+      }
+      version = protocol;
     },
     async put(name, size, digest, chunks) {
       const stored = await request("stored", { type: "put", name, size, sha256: digest }, transferMs(size, answerMs), { idle: true }, () => sendAll(chunks, size));
@@ -356,7 +381,8 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
       }
       return { exit: exited.exit, signal: exited.signal, timedOut: exited.timedOut, killedFor: exited.killedFor, ms: exited.ms, stdout: out.done(), stderr: err.done() };
     },
-    async archive(max, sink) {
+    async archive(max, sink, dir = "out") {
+      if (dir !== "out" && version < RUNNER_PROTOCOL) throw new WorkroomRefused("unsupported");
       let received = 0;
       let declared: Answer<"archive"> | null = null;
       const hash = createHash("sha256");
@@ -387,7 +413,7 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
         done(declared);
       };
       // The supervisor packs and hashes /work/out before it answers, up to `max` bytes of it.
-      const answering = request("archive", { type: "archive", max }, transferMs(max, answerMs), { onData, onAnswer });
+      const answering = request("archive", { type: "archive", max, ...(dir === "out" ? {} : { dir }) }, transferMs(max, answerMs), { onData, onAnswer });
       const answer = await Promise.race([answering, all]);
       if (answer.size === 0 || answer.size > max) return { ...answer, sent: false };
       await all;
@@ -399,6 +425,20 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
     },
     async unpack(size, digest, max, chunks) {
       return request("unpacked", { type: "unpack", size, sha256: digest, max }, transferMs(size, answerMs), { idle: true }, () => sendAll(chunks, size));
+    },
+    async spawn(command) {
+      if (version < RUNNER_PROTOCOL) throw new WorkroomRefused("unsupported");
+      const { n, pid } = await request("spawned", { type: "spawn", command }, answerMs);
+      return { n, pid };
+    },
+    async browse(action, timeoutMs) {
+      if (version < RUNNER_PROTOCOL) throw new WorkroomRefused("unsupported");
+      const { result } = await request("browsed", { type: "browse", action, timeoutMs }, timeoutMs + EXEC_GRACE_MS);
+      if (JSON.stringify(result).length > BROWSED_MAX) {
+        fault(`a browser result over ${BROWSED_MAX} bytes`);
+        throw lost!;
+      }
+      return result;
     },
     async close() {
       if (lost || closed) return;

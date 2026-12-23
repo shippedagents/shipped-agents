@@ -257,6 +257,75 @@ jobs:
           fi
           echo "workroom image $WORKROOM_IMAGE" >> "$GITHUB_STEP_SUMMARY"
 
+  # The runner's VM image (deploy/runner/), built on arm64 like the machine that boots it, and its guest tested inside
+  # it as root, the way the VM runs it: protocol 2 under the VM's uids, real Chromium against a local site through a
+  # stand-in for the runner's proxy, and a Foundry project built, tested and driven on a local chain, all with no
+  # network. The files go up as the runner-image artifact for the test machine. Then it is booted under QEMU, and built
+  # again from scratch: a different id fails the job, with what differed in the summary.
+  runner:
+    name: Runner image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Isolate public pulls from the runner's Docker Hub login
+        run: |
+          config=$(mktemp -d)
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
+      - name: Build the runner image
+        run: |
+          id=$(deploy/runner/build.sh "$RUNNER_TEMP/image")
+          echo "RUNNER_IMAGE=$id" >> "$GITHUB_ENV"
+          ls -l "$RUNNER_TEMP/image"
+          df -h / "$RUNNER_TEMP"
+          { echo "runner image $id"; echo '```'; cat "$RUNNER_TEMP/image/SHA256SUMS" "$RUNNER_TEMP/image/image.json"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # As root, without Docker's seccomp and AppArmor profiles, as the supervisor runs in the VM.
+      - name: Test the guest inside the image
+        run: |
+          docker run --rm --init --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+            --tmpfs /work:rw,exec,nosuid,nodev,size=3g --tmpfs /in:rw,noexec,nosuid,nodev,size=256m \
+            -v "$PWD:/repo:ro" -w /repo -e RUNNER_GUEST=vm shipped-agents-runner \
+            node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-guest.ts
+      - name: Compress the image
+        run: |
+          mkdir "$RUNNER_TEMP/artifact"
+          cp "$RUNNER_TEMP/image/SHA256SUMS" "$RUNNER_TEMP/image/image.json" "$RUNNER_TEMP/artifact/"
+          echo "$RUNNER_IMAGE" > "$RUNNER_TEMP/artifact/IMAGE_ID"
+          zstd -q -T0 -12 --output-dir-flat "$RUNNER_TEMP/artifact" "$RUNNER_TEMP/image/rootfs.img" "$RUNNER_TEMP/image/vmlinux" "$RUNNER_TEMP/image/initrd.img"
+          ls -l "$RUNNER_TEMP/artifact"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner-image
+          path: ${{ runner.temp }}/artifact
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      # The image as the runner boots it, under QEMU: the kernel and initrd given directly, systemd, the work disk
+      # formatted at boot, no user namespaces for the job, Chromium, and the supervisor over vsock.
+      - name: Boot the image and speak to its supervisor
+        run: |
+          sudo modprobe vhost_vsock
+          docker build --quiet --target boot --tag shipped-agents-runner-boot --file deploy/runner/Dockerfile .
+          RUNNER_IMAGE_DIR="$RUNNER_TEMP/image" node --disable-warning=ExperimentalWarning --test test/runner-boot.ts
+      - name: Build the image again from scratch and compare
+        run: |
+          rm -rf "$RUNNER_TEMP/artifact"
+          again=$(deploy/runner/build.sh "$RUNNER_TEMP/again" --no-cache)
+          if [ "$again" = "$RUNNER_IMAGE" ]; then
+            echo "A second build from scratch gave the same runner image, $again." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::error::Two builds of this commit gave different runner images: $RUNNER_IMAGE, the one tested, and $again."
+          { echo "### A second build gave $again"; echo '```'; deploy/runner/compare.sh "$RUNNER_TEMP/image" "$RUNNER_TEMP/again" || true; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+
   docker:
     name: Docker image
     runs-on: ubuntu-24.04
@@ -389,3 +458,65 @@ jobs:
           done
         env:
           SA_FORK_TEST: "1"
+
+  # The runner service on a Mac like the one it serves from: its tests, the sandbox ones under sandbox-exec among them,
+  # and its macOS scripts' dry runs and shellcheck. Then the move onto a hidden user of its own, done for real (sudo
+  # needs no password here): the LaunchDaemon serves a scripted desk as that user in its sandbox, that user cannot read
+  # this one's files, and the undo script puts everything back. No VM boots: hosted Apple silicon runners have no nested
+  # virtualization, and the image is arm64, which an Intel Mac cannot run. The Intel runner repeats the same tests for
+  # the hours GitHub has no Apple silicon machine; the runner itself serves from Apple silicon only.
+  runner-macos:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Runner on macOS
+            os: macos-15
+          - name: Runner on macOS (Intel)
+            os: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Install vfkit and shellcheck
+        if: runner.arch == 'ARM64'
+        run: brew install vfkit shellcheck
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      - name: Install vfkit, and shellcheck from its release
+        # Homebrew has a bottle of vfkit for Intel but builds shellcheck there from source, Haskell compiler and all, which
+        # outlasts the job, so shellcheck comes from its own release, checked against its digest. Homebrew lives in
+        # /usr/local on Intel; the runner, its tests and its scripts expect /opt/homebrew/bin/vfkit, and the install
+        # copies the real file behind the link.
+        if: runner.arch == 'X64'
+        run: |
+          brew install vfkit
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/shellcheck.tar.gz" "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/shellcheck-v${SHELLCHECK}.darwin.x86_64.tar.gz"
+          echo "${SHELLCHECK_SHA256}  $RUNNER_TEMP/shellcheck.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/shellcheck.tar.gz" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/shellcheck-v${SHELLCHECK}/shellcheck" /usr/local/bin/shellcheck
+          sudo mkdir -p /opt/homebrew/bin
+          sudo ln -sf "$(brew --prefix)/bin/vfkit" /opt/homebrew/bin/vfkit
+          file -L /opt/homebrew/bin/vfkit
+          shellcheck --version
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          SHELLCHECK: 0.12.0
+          SHELLCHECK_SHA256: 5d7d970bb3b1f4bbc085bb832931732628969873df9e13678cd0204ab540fc65
+      - name: Test the runner
+        # The runner service's own tests, by name: the desk's runner tests need anvil, which this job has no use for.
+        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/runner-wire.test.ts test/runner-egress.test.ts test/runner-host.test.ts test/runner-service.test.ts test/runner-macos.test.ts test/runner-sandbox.test.ts test/runner-browser.test.ts test/runner-image.test.ts
+      - name: Move the runner to its own user and back
+        run: node --disable-warning=ExperimentalWarning --test test/runner-daemon.ts
+        env:
+          RUNNER_DAEMON: "1"
